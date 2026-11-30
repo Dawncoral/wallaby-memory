@@ -1,0 +1,351 @@
+#!/usr/bin/env python3
+# wallaby-agent-rules 1.4.6 (memory-cli draft, not released)
+"""wallaby_memory.py — one command to set up wallaby-agent-rules in a project.
+
+  wallaby-memory init      [--target DIR] [--hosts auto|none|claude,cursor,codex,antigravity] [--dry-run]
+  wallaby-memory connect   [--target DIR] [--hosts ...] [--dry-run]     # only the MCP part of init
+  wallaby-memory doctor    [--target DIR]
+  wallaby-memory restore   [--target DIR]                               # undo what connect wrote
+
+`init` runs the existing quickstart init (memory files + governance CLI, never overwriting), copies the Memory MCP
+server into the project, writes a `wallaby-memory` entry into each detected client's PROJECT-LEVEL config, and runs the
+checks. It ends with `Doctor: PASS` or `Doctor: FAIL`.
+
+What it will not do:
+- It never touches a user-global client config. Only files inside the target project are written.
+- It never overwrites an existing `wallaby-memory` entry that differs, and never rewrites a config it cannot parse;
+  in both cases it prints the snippet and the path and leaves the file alone.
+- Before the first change to an existing config it keeps one backup next to it (`<name>.wallaby-backup`); `restore`
+  puts those back and removes the files this tool created.
+
+Running it twice changes nothing the second time. Standard library only; no model, API key, or network.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+REPO_ROOT = HERE.parents[1]
+QUICKSTART_DIR = REPO_ROOT / "extras" / "memory-governance"
+MCP_SERVER_SRC = REPO_ROOT / "extras" / "memory-mcp" / "wallaby_memory_mcp.py"
+SERVER_NAME = "wallaby-memory"
+SERVER_REL = Path("scripts") / "wallaby_memory_mcp.py"
+MANIFEST_REL = Path(".memory") / "wallaby_memory_cli.json"
+BACKUP_SUFFIX = ".wallaby-backup"
+SIGNUP_URL = "https://wallabytoken.com/?utm_source=wallaby-memory-cli"
+
+# host -> (project-level config path, format, markers that show the project uses this host)
+HOSTS = {
+    "claude": (Path(".mcp.json"), "json", (".claude", "CLAUDE.md", ".mcp.json")),
+    "cursor": (Path(".cursor") / "mcp.json", "json", (".cursor",)),
+    "antigravity": (Path(".agents") / "mcp_config.json", "json", (".agents",)),
+    "codex": (Path(".codex") / "config.toml", "toml", (".codex",)),
+}
+
+
+class CliError(Exception):
+    pass
+
+
+def _write_atomic(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=path.name + ".", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
+def _inside(root: Path, path: Path) -> bool:
+    try:
+        path.resolve().relative_to(root.resolve())
+        return True
+    except ValueError:
+        return False
+
+
+def _manifest(root: Path) -> dict:
+    p = root / MANIFEST_REL
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            data.setdefault("created", [])
+            data.setdefault("modified", [])
+            return data
+    except (OSError, ValueError):
+        pass
+    return {"created": [], "modified": []}
+
+
+def _save_manifest(root: Path, data: dict) -> None:
+    _write_atomic(root / MANIFEST_REL, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+
+
+def server_entry(root: Path) -> dict:
+    return {"command": str(Path(sys.executable).resolve()),
+            "args": [str((root / SERVER_REL).resolve()), "--root", str(root.resolve())]}
+
+
+def detect_hosts(root: Path) -> list[str]:
+    return [h for h, (_, _, markers) in HOSTS.items() if any((root / m).exists() for m in markers)]
+
+
+def pick_hosts(root: Path, spec: str) -> list[str]:
+    spec = (spec or "auto").strip().lower()
+    if spec == "auto":
+        return detect_hosts(root)
+    if spec == "none":
+        return []
+    names = [x.strip() for x in spec.split(",") if x.strip()]
+    unknown = [n for n in names if n not in HOSTS]
+    if unknown:
+        raise CliError("unknown host: %s (known: %s)" % (", ".join(unknown), ", ".join(HOSTS)))
+    return names
+
+
+def install_server(root: Path, dry_run: bool, manifest: dict) -> str:
+    """Copy the MCP server into the project so the config can point at a path that stays put."""
+    dst = root / SERVER_REL
+    if not MCP_SERVER_SRC.is_file():
+        raise CliError("the Memory MCP server is missing from this install: %s" % MCP_SERVER_SRC)
+    if dst.is_file():
+        same = dst.read_bytes() == MCP_SERVER_SRC.read_bytes()
+        return "KEEP %s%s" % (SERVER_REL.as_posix(), "" if same else " (differs from this version; left as is)")
+    if dst.exists() or dst.is_symlink():
+        raise CliError("%s exists and is not a regular file" % SERVER_REL.as_posix())
+    if not dry_run:
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(MCP_SERVER_SRC, dst)
+        if SERVER_REL.as_posix() not in manifest["created"]:
+            manifest["created"].append(SERVER_REL.as_posix())
+    return "%s %s" % ("WOULD CREATE" if dry_run else "CREATE", SERVER_REL.as_posix())
+
+
+def _snippet_json(entry: dict) -> str:
+    return json.dumps({"mcpServers": {SERVER_NAME: entry}}, ensure_ascii=False, indent=2)
+
+
+def _toml_str(value: str) -> str:
+    return json.dumps(value, ensure_ascii=False)      # a JSON string is a valid TOML basic string
+
+
+def _snippet_toml(entry: dict) -> str:
+    return "[mcp_servers.%s]\ncommand = %s\nargs = [%s]\n" % (
+        SERVER_NAME, _toml_str(entry["command"]), ", ".join(_toml_str(a) for a in entry["args"]))
+
+
+def _backup_once(root: Path, path: Path, manifest: dict) -> None:
+    backup = path.with_name(path.name + BACKUP_SUFFIX)
+    rel = path.relative_to(root).as_posix()
+    if not backup.exists():
+        shutil.copyfile(path, backup)
+    if not any(m.get("file") == rel for m in manifest["modified"]):
+        manifest["modified"].append({"file": rel, "backup": backup.relative_to(root).as_posix()})
+
+
+def write_host(root: Path, host: str, entry: dict, dry_run: bool, manifest: dict) -> tuple[str, str]:
+    """Returns (status, message). status: created | added | unchanged | skipped."""
+    rel, fmt, _ = HOSTS[host]
+    path = root / rel
+    if not _inside(root, path):
+        raise CliError("refusing to write outside the project: %s" % path)
+    if path.is_symlink():
+        return "skipped", "%s is a symlink; left alone. Add this yourself:\n%s" % (
+            rel.as_posix(), _snippet_json(entry) if fmt == "json" else _snippet_toml(entry))
+    would = "WOULD " if dry_run else ""
+    if fmt == "json":
+        if not path.exists():
+            if not dry_run:
+                _write_atomic(path, _snippet_json(entry) + "\n")
+                manifest["created"].append(rel.as_posix())
+            return "created", "%sCREATE %s" % (would, rel.as_posix())
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(data, dict) or not isinstance(data.get("mcpServers", {}), dict):
+                raise ValueError("unexpected structure")
+        except (OSError, ValueError) as e:
+            return "skipped", "%s could not be parsed (%s); left alone. Add this yourself:\n%s" % (
+                rel.as_posix(), e, _snippet_json(entry))
+        servers = data.setdefault("mcpServers", {})
+        if SERVER_NAME in servers:
+            if servers[SERVER_NAME] == entry:
+                return "unchanged", "KEEP %s (entry already there)" % rel.as_posix()
+            return "skipped", "%s already has a different %s entry; left alone. This version would write:\n%s" % (
+                rel.as_posix(), SERVER_NAME, _snippet_json(entry))
+        if not dry_run:
+            _backup_once(root, path, manifest)
+            servers[SERVER_NAME] = entry
+            _write_atomic(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+        return "added", "%sADD entry to %s (backup: %s%s)" % (would, rel.as_posix(), rel.name, BACKUP_SUFFIX)
+    # toml: no TOML writer in the standard library, so append one table and never rewrite what is there
+    block = _snippet_toml(entry)
+    if not path.exists():
+        if not dry_run:
+            _write_atomic(path, block)
+            manifest["created"].append(rel.as_posix())
+        return "created", "%sCREATE %s" % (would, rel.as_posix())
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as e:
+        return "skipped", "%s could not be read (%s); left alone. Add this yourself:\n%s" % (rel.as_posix(), e, block)
+    header = re.compile(r"(?m)^\s*\[\s*mcp_servers\s*\.\s*(?:\"%s\"|%s)\s*\]" % (re.escape(SERVER_NAME), re.escape(SERVER_NAME)))
+    if header.search(text):
+        if block.strip() in text:
+            return "unchanged", "KEEP %s (entry already there)" % rel.as_posix()
+        return "skipped", "%s already has a different %s table; left alone. This version would write:\n%s" % (
+            rel.as_posix(), SERVER_NAME, block)
+    if not dry_run:
+        _backup_once(root, path, manifest)
+        _write_atomic(path, text + ("" if text.endswith("\n") or not text else "\n") + ("\n" if text.strip() else "") + block)
+    return "added", "%sADD table to %s (backup: %s%s)" % (would, rel.as_posix(), rel.name, BACKUP_SUFFIX)
+
+
+def connect(root: Path, hosts_spec: str, dry_run: bool) -> int:
+    manifest = _manifest(root)
+    hosts = pick_hosts(root, hosts_spec)
+    print(install_server(root, dry_run, manifest))
+    entry = server_entry(root)
+    if not hosts:
+        print("No client detected in this project (looked for: %s)." % ", ".join(
+            "/".join(m) for _, _, m in HOSTS.values()))
+        print("Nothing was written. Pass --hosts claude,cursor,codex,antigravity, or add this to your client:")
+        print(_snippet_json(entry))
+    for host in hosts:
+        status, message = write_host(root, host, entry, dry_run, manifest)
+        print("[%s] %s" % (host, message))
+    if not dry_run:
+        manifest["created"] = sorted(set(manifest["created"]))
+        _save_manifest(root, manifest)
+    return 0
+
+
+def restore(root: Path) -> int:
+    manifest = _manifest(root)
+    for m in manifest["modified"]:
+        path, backup = root / m["file"], root / m["backup"]
+        if backup.is_file() and _inside(root, path):
+            shutil.copyfile(backup, path)
+            backup.unlink()
+            print("RESTORE %s" % m["file"])
+        else:
+            print("SKIP %s (no backup found)" % m["file"])
+    for rel in manifest["created"]:
+        path = root / rel
+        if path.is_file() and _inside(root, path):
+            path.unlink()
+            print("REMOVE %s" % rel)
+    mp = root / MANIFEST_REL
+    if mp.is_file():
+        mp.unlink()
+    return 0
+
+
+def doctor(root: Path) -> int:
+    ok = True
+    gov = root / "scripts" / "memory_governance.py"
+    if gov.is_file():
+        r = subprocess.run([sys.executable, str(gov), "--target", str(root), "doctor"],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180)
+        tail = (r.stdout or r.stderr or "").strip().splitlines()
+        print("governance doctor: %s" % (tail[-1] if tail else "exit %d" % r.returncode))
+        ok = ok and r.returncode == 0
+    else:
+        print("governance doctor: scripts/memory_governance.py is missing (run init first)")
+        ok = False
+    entry = server_entry(root)
+    if not (root / SERVER_REL).is_file():
+        print("mcp server: %s is missing" % SERVER_REL.as_posix())
+        ok = False
+    for host, (rel, fmt, _) in HOSTS.items():
+        path = root / rel
+        if not path.is_file():
+            continue
+        text = path.read_text(encoding="utf-8", errors="replace")
+        if fmt == "json":
+            try:
+                found = (json.loads(text).get("mcpServers") or {}).get(SERVER_NAME)
+            except ValueError:
+                print("[%s] %s is not valid JSON" % (host, rel.as_posix()))
+                ok = False
+                continue
+            if found is None:
+                continue
+            good = found == entry
+        else:
+            if "[mcp_servers.%s]" % SERVER_NAME not in text:
+                continue
+            good = _snippet_toml(entry).strip() in text
+        print("[%s] %s: %s" % (host, rel.as_posix(), "entry points at this project" if good else "entry differs from this project"))
+        ok = ok and good
+    print("Doctor: PASS" if ok else "Doctor: FAIL")
+    return 0 if ok else 1
+
+
+def init(root: Path, hosts_spec: str, dry_run: bool) -> int:
+    if dry_run:
+        print("Dry run: quickstart init is skipped; showing what connect would write.")
+        return connect(root, hosts_spec, True)
+    sys.path.insert(0, str(QUICKSTART_DIR))
+    import quickstart  # noqa: E402
+    rc = quickstart.init_project(root, REPO_ROOT)
+    if rc:
+        return rc
+    connect(root, hosts_spec, False)
+    return doctor(root)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="wallaby-memory", description="One-command setup for wallaby-agent-rules.")
+    sub = parser.add_subparsers(dest="command", required=True)
+    for name, text in (("init", "create the memory files, connect the Memory MCP server, run the checks"),
+                       ("connect", "copy the MCP server into the project and write project-level client configs"),
+                       ("doctor", "run the checks"),
+                       ("restore", "undo what connect wrote")):
+        p = sub.add_parser(name, help=text)
+        p.add_argument("--target", default=".", help="project root (default: current directory)")
+        if name in ("init", "connect"):
+            p.add_argument("--hosts", default="auto",
+                           help="auto (clients detected in the project), none, or a list: " + ",".join(HOSTS))
+            p.add_argument("--dry-run", action="store_true", help="show what would be written; write nothing")
+        if name == "init":
+            p.add_argument("--connect-wallaby", action="store_true",
+                           help="print the sign-up link for a Wallaby API key; nothing is registered for you")
+    return parser
+
+
+def main(argv=None) -> int:
+    args = build_parser().parse_args(argv)
+    root = Path(args.target).expanduser().resolve()
+    try:
+        if not root.is_dir():
+            raise CliError("the target is not a directory: %s" % root)
+        if args.command == "init":
+            rc = init(root, args.hosts, args.dry_run)
+            if getattr(args, "connect_wallaby", False):
+                print("Wallaby API key (optional): sign up at %s" % SIGNUP_URL)
+            return rc
+        if args.command == "connect":
+            return connect(root, args.hosts, args.dry_run)
+        if args.command == "doctor":
+            return doctor(root)
+        if args.command == "restore":
+            return restore(root)
+    except CliError as e:
+        print("wallaby-memory: %s" % e, file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

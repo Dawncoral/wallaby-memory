@@ -1,0 +1,9 @@
+{
+  "name": "wallaby-memory",
+  "version": "0.0.0-local",
+  "description": "One-command setup for wallaby-agent-rules. Thin launcher for the Python core; no logic lives here.",
+  "bin": {
+    "wallaby-memory": "bin/wallaby-memory.js"
+  },
+  "private": true
+}

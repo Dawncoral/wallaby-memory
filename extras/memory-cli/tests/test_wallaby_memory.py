@@ -1,0 +1,157 @@
+#!/usr/bin/env python3
+"""wallaby_memory.py: empty-directory smoke, idempotent re-run, backup and restore, and the things it must leave alone.
+Everything runs in temporary directories."""
+import contextlib
+import io
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+CLI_DIR = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(CLI_DIR))
+import wallaby_memory as wm  # noqa: E402
+
+SHIM = CLI_DIR / "npm" / "bin" / "wallaby-memory.js"
+
+
+def run(*argv):
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        rc = wm.main(list(argv))
+    return rc, out.getvalue(), err.getvalue()
+
+
+def tree(root: Path) -> dict:
+    return {p.relative_to(root).as_posix(): p.read_bytes() for p in sorted(root.rglob("*")) if p.is_file()}
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp(prefix="wm-cli-"))
+        self.addCleanup(lambda: shutil.rmtree(self.root, ignore_errors=True))
+
+
+class InitTests(Base):
+    def test_empty_directory_ends_with_doctor_pass_and_second_run_changes_nothing(self):
+        rc, out, _ = run("init", "--target", str(self.root), "--hosts", "claude,cursor,codex,antigravity")
+        self.assertEqual(rc, 0, msg=out)
+        self.assertTrue(out.rstrip().endswith("Doctor: PASS"), msg=out)
+        for rel in ("MEMORY.md", "scripts/memory_governance.py", "scripts/wallaby_memory_mcp.py",
+                    ".mcp.json", ".cursor/mcp.json", ".agents/mcp_config.json", ".codex/config.toml"):
+            self.assertTrue((self.root / rel).is_file(), msg=rel)
+        entry = json.loads((self.root / ".mcp.json").read_text(encoding="utf-8"))["mcpServers"]["wallaby-memory"]
+        self.assertEqual(entry["args"][0], str((self.root / "scripts/wallaby_memory_mcp.py").resolve()))
+        self.assertIn("[mcp_servers.wallaby-memory]", (self.root / ".codex/config.toml").read_text(encoding="utf-8"))
+
+        before = tree(self.root)
+        rc2, out2, _ = run("init", "--target", str(self.root), "--hosts", "claude,cursor,codex,antigravity")
+        self.assertEqual(rc2, 0, msg=out2)
+        self.assertEqual(tree(self.root), before)                      # idempotent: byte for byte
+        self.assertFalse(list(self.root.rglob("*.wallaby-backup")))    # nothing existed before, so nothing to back up
+
+    def test_auto_writes_only_for_clients_the_project_uses(self):
+        (self.root / ".cursor").mkdir()
+        rc, out, _ = run("init", "--target", str(self.root))
+        self.assertEqual(rc, 0, msg=out)
+        self.assertTrue((self.root / ".cursor/mcp.json").is_file())
+        self.assertFalse((self.root / ".codex").exists())
+        self.assertFalse((self.root / ".agents").exists())
+
+    def test_no_client_detected_prints_the_snippet_and_writes_no_config(self):
+        rc, out, _ = run("connect", "--target", str(self.root))
+        self.assertEqual(rc, 0)
+        self.assertIn("Nothing was written", out)
+        self.assertIn('"wallaby-memory"', out)
+        self.assertFalse((self.root / ".mcp.json").exists())
+
+    def test_dry_run_writes_nothing(self):
+        rc, out, _ = run("init", "--target", str(self.root), "--hosts", "claude,codex", "--dry-run")
+        self.assertEqual(rc, 0)
+        self.assertIn("WOULD CREATE .mcp.json", out)
+        self.assertEqual(tree(self.root), {})
+
+
+class ExistingConfigTests(Base):
+    def test_other_servers_are_kept_and_one_backup_is_made_then_restore_puts_it_back(self):
+        original = json.dumps({"mcpServers": {"other": {"command": "x", "args": ["y"]}}, "extra": 1}, indent=2) + "\n"
+        (self.root / ".mcp.json").write_text(original, encoding="utf-8")
+        (self.root / ".codex").mkdir()
+        toml_original = "# mine\n[mcp_servers.other]\ncommand = \"x\"\n"
+        (self.root / ".codex/config.toml").write_text(toml_original, encoding="utf-8")
+
+        rc, out, _ = run("connect", "--target", str(self.root), "--hosts", "claude,codex")
+        self.assertEqual(rc, 0, msg=out)
+        data = json.loads((self.root / ".mcp.json").read_text(encoding="utf-8"))
+        self.assertEqual(data["mcpServers"]["other"], {"command": "x", "args": ["y"]})
+        self.assertEqual(data["extra"], 1)
+        self.assertIn("wallaby-memory", data["mcpServers"])
+        self.assertEqual((self.root / ".mcp.json.wallaby-backup").read_text(encoding="utf-8"), original)
+        toml_now = (self.root / ".codex/config.toml").read_text(encoding="utf-8")
+        self.assertTrue(toml_now.startswith(toml_original))
+        self.assertIn("[mcp_servers.wallaby-memory]", toml_now)
+
+        run("connect", "--target", str(self.root), "--hosts", "claude,codex")          # second run: no second backup
+        self.assertEqual((self.root / ".mcp.json.wallaby-backup").read_text(encoding="utf-8"), original)
+        self.assertEqual(len(list(self.root.rglob("*.wallaby-backup"))), 2)
+
+        rc, out, _ = run("restore", "--target", str(self.root))
+        self.assertEqual(rc, 0)
+        self.assertEqual((self.root / ".mcp.json").read_text(encoding="utf-8"), original)
+        self.assertEqual((self.root / ".codex/config.toml").read_text(encoding="utf-8"), toml_original)
+        self.assertFalse(list(self.root.rglob("*.wallaby-backup")))
+        self.assertFalse((self.root / "scripts/wallaby_memory_mcp.py").exists())
+
+    def test_a_different_existing_entry_is_not_overwritten(self):
+        mine = {"mcpServers": {"wallaby-memory": {"command": "my-python", "args": ["elsewhere.py"]}}}
+        text = json.dumps(mine, indent=2) + "\n"
+        (self.root / ".mcp.json").write_text(text, encoding="utf-8")
+        rc, out, _ = run("connect", "--target", str(self.root), "--hosts", "claude")
+        self.assertEqual(rc, 0)
+        self.assertIn("left alone", out)
+        self.assertEqual((self.root / ".mcp.json").read_text(encoding="utf-8"), text)
+        self.assertFalse((self.root / ".mcp.json.wallaby-backup").exists())
+
+    def test_a_config_that_cannot_be_parsed_is_left_alone(self):
+        (self.root / ".cursor").mkdir()
+        (self.root / ".cursor/mcp.json").write_text("{ not json", encoding="utf-8")
+        rc, out, _ = run("connect", "--target", str(self.root), "--hosts", "cursor")
+        self.assertEqual(rc, 0)
+        self.assertIn("could not be parsed", out)
+        self.assertEqual((self.root / ".cursor/mcp.json").read_text(encoding="utf-8"), "{ not json")
+
+    def test_unknown_host_is_refused(self):
+        rc, _, err = run("connect", "--target", str(self.root), "--hosts", "notepad")
+        self.assertEqual(rc, 2)
+        self.assertIn("unknown host", err)
+
+
+class ScopeTests(Base):
+    def test_every_config_path_is_inside_the_project(self):
+        for host, (rel, _, _) in wm.HOSTS.items():
+            self.assertFalse(rel.is_absolute(), msg=host)
+            self.assertNotIn("..", rel.parts, msg=host)
+            self.assertFalse(str(rel).startswith("~"), msg=host)
+
+
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class ShimTests(Base):
+    def test_shim_runs_the_same_core(self):
+        r = subprocess.run(["node", str(SHIM), "connect", "--target", str(self.root), "--hosts", "claude", "--dry-run"],
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, msg=r.stdout + r.stderr)
+        self.assertIn("WOULD CREATE .mcp.json", r.stdout)
+
+    def test_shim_says_what_is_missing_when_there_is_no_python(self):
+        r = subprocess.run([shutil.which("node"), str(SHIM), "doctor"], capture_output=True, text=True,
+                           env={"PATH": "", "WALLABY_MEMORY_PYTHON": "definitely-not-python"})
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("needs Python 3.9 or newer", r.stderr)
+        self.assertEqual(len(r.stderr.strip().splitlines()), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

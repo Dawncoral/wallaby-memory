@@ -198,7 +198,7 @@ Shipped so far: the closeout ritual, the deeper health check (ten scans: drift, 
 
 - [`templates/`](templates/) — NOW / INDEX / LOG templates, optional MAP / CAPABILITIES / FAILURES / PROFILE templates, and the health check and reconcile scripts, ready to copy.
 - [`templates/integrations/`](templates/integrations/) — per-tool cards: entry file, gotchas, 30-second self-check.
-- [`extras/memory-governance/`](extras/memory-governance/) — conduction, premise checks, contradiction history, verification receipts, change routing, registry audits, map sync, memory splits, checked writes, an event log, and ID counters through one zero-dependency CLI.
+- [`extras/memory-governance/`](extras/memory-governance/) — conduction, premise checks, contradiction history, verification receipts, change routing, registry audits, map sync, memory and domain splits, checked writes, an event log, and ID counters through one zero-dependency CLI.
 - [`extras/memory-cli/`](extras/memory-cli/) — the one-command setup behind `uvx wallaby-memory` and `npx wallaby-memory`: memory files, the governance CLI, the Memory MCP server and project-level client configs in one step, with a handshake check and `restore`.
 - [`extras/memory-mcp/`](extras/memory-mcp/) — the same memory files as an MCP server: read, look up, propose, log, search capabilities, and route a change, with writes redacted and proposals kept out of MEMORY.md.
 - [`extras/benchmarks/longmemeval/`](extras/benchmarks/longmemeval/) — rerun LongMemEval-S with the Memory MCP's two read tools: prepare the questions, answer with your own API key, judge with the official prompts, and report the first-pass and retry scores.

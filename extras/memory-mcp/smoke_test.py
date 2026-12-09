@@ -439,6 +439,30 @@ def main():
             check("read: a trigger word is a maybe", "- Maybe: Export report" in text and "csv report" in text, text[-300:])
             text, err = s4.tool("memory_read")
             check("read: no task, no hints block", "Maybe already there" not in text)
+            # 1.5.0: memory_read with paths= in a project with domains adds each domain's doc and recent lines
+            text, err = s4.tool("memory_read", paths=["docs/p.md"])
+            check("read: no domains, no domain block", not err and "=== Domains" not in text, text[-300:])
+            gov = os.path.join(HERE, os.pardir, "memory-governance", "memory_governance.py")
+            os.makedirs(os.path.join(st, "docs"), exist_ok=True)
+            with open(os.path.join(st, "docs", "p.md"), "w", encoding="utf-8") as f:
+                f.write("# Pricing spec\n")
+            plan = json.loads(subprocess.run([sys.executable, gov, "--target", st, "split", "domain", "plan", "--unit", "docs",
+                                              "--id", "docs", "--brief", "the specs", "--json"],
+                                             capture_output=True, text=True).stdout)
+            subprocess.run([sys.executable, gov, "--target", st, "split", "domain", "apply", "--unit", "docs", "--id", "docs",
+                            "--brief", "the specs", "--plan-sha", plan["plan_sha"], "--confirm"], capture_output=True, text=True)
+            text, err = s4.tool("memory_note", text="Pricing spec reworded")
+            check("note: a project with domains asks which one", err and "docs = the specs" in text, text)
+            text, err = s4.tool("memory_note", text="Pricing spec reworded · domain: docs")
+            check("note: a tag in the text answers it", not err and "· domain: docs" in text, text)
+            text, err = s4.tool("memory_read", paths=["docs/p.md", "src/x.py"])
+            block = text.split("=== Domains", 1)[-1]
+            check("read: paths in a domain bring its doc and recent lines",
+                  not err and "- docs: docs/README.md — the specs" in block and "Pricing spec reworded — agent | LOG.md:" in block
+                  and "now 10-05 | Pricing page rewrite; details: docs/p.md | NOW.md:" in block
+                  and len(block.encode()) <= 2048, block)
+            text, err = s4.tool("memory_read", paths=["src/x.py"])
+            check("read: paths outside every domain, no block", "=== Domains" not in text, text[-300:])
             s4.close()
             # 1.5.0: --call runs one tool for clients without MCP; --describe lists the tools
             call = subprocess.run([sys.executable, SERVER, "--root", st, "--call", "memory_read", "--args",

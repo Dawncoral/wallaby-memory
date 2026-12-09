@@ -287,6 +287,29 @@ Every split, in either mode:
 
 `reconcile.py` and `health_check.py` 1.4.3 read the volumes and INDEX parts. Update both scripts before your first split.
 
+### Promote a directory to a domain
+
+When one part of a project gets a lot of changes and most of them stay inside it, it can become a domain: a directory with its own doc and a row in `.memory/domains.json`. Nothing moves. Agents that work there are pointed to the doc, and `write log` records which domain each line belongs to.
+
+```bash
+python3 scripts/memory_governance.py split domain propose
+python3 scripts/memory_governance.py split domain plan --unit apps/web --id web --brief "the web app"
+python3 scripts/memory_governance.py split domain apply --unit apps/web --id web --plan-sha <sha> --confirm
+```
+
+`propose` reads the commits of the last 30 days; a project without git uses the writes that carried `--files` or a domain. For each top-level directory and each directory inside one (hidden and build directories aside), it counts the changes that touched it and the changes that stayed inside it. It nominates a directory with 20 or more changes a month, at least 70% of them inside it, unless the directory is a domain already, contains one, or is its own repository. The agent's own lines in LOG.md and NOW.md are not part of a change. The other memory and instruction files are: a change that also edits MEMORY.md has left the directory, and counts toward its coupling to the whole project. A domain with fewer than 3 changes a month is nominated to merge back or go dormant. `propose` changes nothing.
+
+`apply` writes the domain doc: `README.md` in the directory, or `DOMAIN.md` when a README is already there. The doc has four parts: boundary and duties, sources and routes, the contract between `<!-- domain-contract:begin -->` and `<!-- domain-contract:end -->`, and a Recent heading that says how to compute it. People write the first three parts; the contract starts from a template. As with the other splits, `apply` keeps a manifest and a receipt. It also refreshes the generated block in MAP.md, if there is one, and the block gains a Domains column. `split domain rollback --tx <id>` takes the domain off the registry and removes the doc, unless someone wrote in it.
+
+Once a project has a domain:
+
+- `write log`, `now` and `close` add `· domain: <id>` to the line. The domain comes from `--domain`, from a tag already in the text, or from the files the work changed (`--files a,b`) and the paths the line names. When none of these leads to a domain, the CLI refuses the write and lists the domains. `--domain none` is the answer for work that belongs to no domain.
+- `domain recent <id>` lists the domain's lines from the last 14 days of LOG.md and its volumes, newest first, at most 15, then its lines in NOW.md. The CLI computes the list when asked and never stores it.
+- `domain of --paths <path>...` names the domains those paths are in. `route` adds a DOMAINS line, and `memory_read` with `paths` adds each domain's doc and recent lines.
+- `domain verify`, which `doctor` also runs, checks that each doc exists and holds its contract, and flags a doc past 150 lines.
+
+A line belongs to the domains its tag names, plus the domains its paths mainly land in. If the number of those paths in a domain, times three, is still below the number in the busiest one, that domain was only touched in passing and does not count. In `owns`, `**/` matches any number of directories and `*` stays within one name. The Wallaby workspace counts changes and assigns lines to domains by these same rules and thresholds, and its tests run both versions on the same input and compare the results.
+
 ### Measure the instructions agents load
 
 ```bash
@@ -472,6 +495,7 @@ python3 scripts/memory_governance.py lookup --registry goal
 | `.memory/contradictions.json` | Old and new statements with append-only history |
 | `.memory/receipts.jsonl` | Pending impact scans, later verifications, and split receipts |
 | `.memory/splits/` | One manifest per split, plus backups of every file a split changed |
+| `.memory/domains.json` | The domains: each one's doc, the paths it owns, and a one-line brief |
 | `.memory/rules_baseline.json` | The always-loaded instructions at first run, plus the user's guardrails answer |
 | `.memory/audit_baseline.json` | Files that were unregistered before the first audit |
 | `.memory/events.jsonl` | One line for each write, receipt, contradiction, split, map sync, rules sync, and ID |

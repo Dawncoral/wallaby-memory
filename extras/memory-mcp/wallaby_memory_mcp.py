@@ -281,8 +281,43 @@ def t_read(mem, args):
             CONFLICT_RULE]
     text = ("\n".join(head) + "\n\n=== MEMORY.md ===\n" + memory.strip() + "\n\n=== NOW.md ===\n" + now.strip()
             + "\n\n" + status_block(mem))
-    hints = hints_block(mem, args)
-    return (text + ("\n\n" + hints if hints else "")), False
+    blocks = [b for b in (hints_block(mem, args), domain_block(mem, args)) if b]
+    return text + "".join("\n\n" + b for b in blocks), False
+
+
+DOMAIN_BLOCK_MAX = 2048
+
+
+def domain_block(mem, args):
+    """1.5.0: with paths= in a project that has domains (.memory/domains.json), the domains those paths are in, each
+    with its doc and what it did lately (computed from LOG.md by the governance CLI; nothing is stored)."""
+    paths = [one_line(x, 300) for x in (args.get("paths") or []) if str(x).strip()][:20]
+    if not paths or not os.path.isfile(os.path.join(mem.root, ".memory", "domains.json")):
+        return ""
+    head = "=== Domains of these paths (.memory/domains.json; read the doc's contract before changing them) ==="
+    r = run_governance(mem, ["domain", "of", "--json", "--recent", "--paths"] + paths)
+    if r is None or r.returncode != 0:
+        return head + "\nNot read: this project's governance CLI has no domain command, or it failed; " \
+                      "update it with its `upgrade --apply`."
+    try:
+        hits = json.loads(r.stdout).get("domains", [])
+    except ValueError:
+        return head + "\nNot read: the governance CLI answered something unreadable."
+    if not hits:
+        return ""
+    lines = [head]
+    for h in hits:
+        rec = h.get("recent") or {}
+        lines.append(f"- {h['id']}: {h['doc']}" + (f" — {h['brief']}" if h.get("brief") else ""))
+        lines += [f"  {x['day'][5:]} | {x['summary']} | {x['ref']}" for x in rec.get("lines", [])]
+        lines += [f"  now {x['day'][5:]} | {x['summary']} | {x['ref']}" for x in rec.get("now", [])]
+        if not rec.get("lines") and not rec.get("now"):
+            lines.append(f"  nothing logged in the last {rec.get('days', 14)} days")
+    block = "\n".join(lines)
+    if len(block.encode()) > DOMAIN_BLOCK_MAX:
+        block = block.encode()[:DOMAIN_BLOCK_MAX - 60].decode("utf-8", "ignore").rsplit("\n", 1)[0] \
+                + "\n… cut at 2 KB: domain recent <id> lists the rest"
+    return block
 
 
 def hints_block(mem, args):

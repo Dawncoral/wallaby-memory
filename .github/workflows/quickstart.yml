@@ -74,6 +74,9 @@ jobs:
       - name: Memory MCP smoke test
         run: python extras/memory-mcp/smoke_test.py
 
+      - name: LongMemEval kit, offline (no key, no network)
+        run: python -m unittest discover -s extras/benchmarks/longmemeval/tests -v
+
       - name: Skill Forge MCP smoke test
         run: python extras/skill-forge/mcp/smoke_test.py
 

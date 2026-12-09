@@ -12,7 +12,13 @@ The tools follow the protocol, not a free search:
   memory_locate   — "look it up, don't search": rows of INDEX.md (and the INDEX/ parts it points to)
                     whose path or note match, plus the topic's latest state in NOW.md, MEMORY.md, LOG.md
                     and PROPOSALS.md (newest first, about 1.5 KB at most); a whole query that finds
-                    nothing returns an explicit miss instead of widening the search
+                    nothing returns an explicit miss instead of widening the search.
+                    With entry files (FAILURES.md, and what .memory/entry_files.json lists) it first gives
+                    the entries that hold all the words, even on different lines of one entry, then the
+                    lines that hold them all (about 3 KB). WALLABY_MEMORY_RELAX=1 lets a query that matches
+                    nothing in the entry files answer for fewer words, and says which it dropped
+  memory_section  — read part of a file: the section under a heading, or up to 400 lines from start_line,
+                    with the fingerprint. Not in --tools all: name it to expose it
   memory_propose  — a new durable fact goes to PROPOSALS.md, dated and sourced, never into MEMORY.md;
                     a person (or an approving tool) promotes it
   memory_note     — "note this": one dated line on top of this month in LOG.md
@@ -450,6 +456,417 @@ def state_text(hits):
     return "\n".join(out)
 
 
+# ---- entries: "### <ID> \u00b7 <date> \u00b7 <title>" blocks (the FAILURES.md format) -----------------------------
+# Entry files are FAILURES.md when it is there, plus the files .memory/entry_files.json lists: {"files": ["decisions.md"]}.
+# memory_locate gives the entries that hold all the words (the words may sit on different lines of one entry),
+# then the lines of those files that hold all the words on one line. A project with no entry file gets the
+# answer it always had. memory_section reads an entry (or any section) back.
+
+ENTRY_FILES_CONFIG = os.path.join(".memory", "entry_files.json")
+ENTRY_HEAD_RE = re.compile(r"^###\s+([A-Z]{1,2}-\d+[a-z]?)\s*\u00b7\s*(\d{4}-\d{2}-\d{2})?\s*\u00b7?\s*(.*)$")
+ENTRY_FIELD_RE = re.compile("^-\\s+\\*\\*([^*\uff1a:]+)\\*\\*\\s*[\uff1a:]\\s*(.*)$")
+STATUS_FIELDS = ("status", "\u72b6\u6001")                      # "Status", and the same field name in Chinese
+STATUS_LINE_RE = re.compile("^\\s*-?\\s*\\**\\s*(?:status|\u72b6\u6001)\\s*\\**\\s*[\uff1a:]", re.I)
+SUPERSEDED_MARKS = ("[superseded", "[\u5df2\u53d6\u4ee3")         # "[superseded", and the Chinese mark
+ID_RE = re.compile(r"(?<![A-Za-z0-9])([A-Za-z]{1,2}-\d+[a-z]?)(?![0-9A-Za-z])")
+ID_EDGE = ("()[],;:?!\"' \uff08\uff09\u3010\u3011\u300c\u300d\u300e\u300f\u300a\u300b"     # brackets, ASCII and full width
+           "\uff0c\u3001\uff1b\uff1a\u3002\uff1f\uff01\u201c\u201d\u2018\u2019")            # full-width punctuation, curly quotes
+SENTENCE_RE = re.compile("[\u4e00-\u9fff]{8,}")                # eight Chinese characters in a row: a sentence, not a word
+LOCATE_DEFAULT, LOCATE_MAX = 8, 50       # lines
+LOCATE_ENTRIES = 3                       # entries listed at most
+LOCATE_WITH_ENTRIES = 5                  # lines given by default when entries are listed
+LOCATE_BUDGET = 3 * 1024                 # bytes for the lines, less what the entries took; never below LOCATE_FLOOR
+LOCATE_FLOOR = 1024
+LOCATE_OUT = 12 * 1024                   # bytes for the lines when the caller gives limit
+LOCATE_SNIPPET, LOCATE_HEAD = 70, 24     # characters of each line, and of its section heading
+ENTRY_TITLE, ENTRY_STATE = 30, 18        # characters of an entry's title and status
+BIG_FILE = 100 * 1024
+MAX_SCAN_FILE = 8 * 1024 * 1024
+RELAX_MARK = "[fewer words]"             # first line of an answer given for fewer words than were asked
+RELAX_HINT_MARK = "[try fewer words]"    # the line that lists groups of fewer words, without lines
+RELAX_WORDS_MAX = 8                      # queries of more words are not widened
+RELAX_SINGLE_MAX = 8                     # a single word left counts only with this many lines or fewer
+RELAX_HINT_GROUPS = 4
+SECTION_ON = False                       # memory_section is exposed: main() sets it from --tools
+
+
+def _relax_on():
+    """Widening is off unless WALLABY_MEMORY_RELAX=1: by default a query that matches nothing says so."""
+    return os.environ.get("WALLABY_MEMORY_RELAX", "").strip().lower() in ("1", "on", "true", "yes")
+
+
+def _cap_int(value, default, hard):
+    try:
+        n = int(value) if value not in (None, "") else default
+    except (TypeError, ValueError):
+        raise ValueError(f"expected a whole number, got {value!r}") from None
+    return max(1, min(n, hard))
+
+
+def _count(n, noun):
+    return f"{n} {noun}" + ("" if n == 1 else "s")
+
+
+def _short(text, n):
+    text = " ".join(str(text or "").split())
+    return text if len(text) <= n else text[:n - 1] + "\u2026"
+
+
+def _read_lines(path):
+    with open(path, encoding="utf-8", errors="replace") as f:
+        return f.read().splitlines()
+
+
+def _clip_lines(lines, max_bytes):
+    """Whole lines up to max_bytes; a single line longer than that is cut."""
+    kept, size = [], 0
+    for line in lines:
+        b = len(line.encode("utf-8")) + 1
+        if size + b > max_bytes:
+            if not kept:
+                kept.append(line.encode("utf-8")[:max_bytes].decode("utf-8", "ignore"))
+            return kept, True
+        kept.append(line)
+        size += b
+    return kept, False
+
+
+def entry_files(mem):
+    """[(path, relative name)]: FAILURES.md when it is there, then what .memory/entry_files.json lists, inside the root."""
+    names = ["FAILURES.md"]
+    try:
+        with open(os.path.join(mem.root, ENTRY_FILES_CONFIG), encoding="utf-8") as f:
+            listed = json.load(f).get("files")
+        if isinstance(listed, list):
+            names += [str(x) for x in listed]
+    except (OSError, ValueError, AttributeError):
+        pass
+    out, seen = [], set()
+    for name in names:
+        try:
+            path, rel = project_file(mem, name)
+        except (ValueError, OSError):
+            continue
+        if rel not in seen:
+            seen.add(rel)
+            out.append((path, rel))
+    return out
+
+
+def heading_entries(lines):
+    """[(line, id, date, title, fields, body)]. An entry runs to the next ## or ### heading; a fenced example is not one."""
+    out, cur, fence = [], None, False
+    for n, line in enumerate(lines, 1):
+        if line.startswith(("```", "~~~")):
+            fence = not fence
+        elif not fence:
+            m = ENTRY_HEAD_RE.match(line)
+            if m:
+                cur = [n, m.group(1), m.group(2) or "", m.group(3).strip(), {}, []]
+                out.append(cur)
+                continue
+            if line.startswith(("## ", "### ")):
+                cur = None
+                continue
+        if cur is None:
+            continue
+        f = ENTRY_FIELD_RE.match(line)
+        if f and f.group(1).strip() not in cur[4]:
+            cur[4][f.group(1).strip()] = f.group(2).strip()
+        cur[5].append(line)
+    return [(n, i, d, title, fields, "\n".join(body)) for n, i, d, title, fields, body in out]
+
+
+def _marked(text):
+    low = str(text or "").lower()
+    return any(m in low for m in SUPERSEDED_MARKS)
+
+
+def _superseded_line(line):
+    s = line.lstrip()
+    return _marked(line) or s.startswith("- ~~") or s.startswith("~~")
+
+
+def _entry_superseded(title, body):
+    """The whole entry is superseded when its title or its status line says so; a mark on another line is partial."""
+    t = str(title or "").lstrip()
+    if _marked(t) or t.startswith("~~"):
+        return True
+    return any(_marked(ln) and STATUS_LINE_RE.match(ln) for ln in str(body or "").splitlines())
+
+
+def _superseded_flags(lines):
+    """Per line: does it sink below current lines? A whole superseded entry sinks; otherwise only the marked
+    lines (a list item with its indented continuation)."""
+    n = len(lines)
+    flags = [False] * n
+    i = 0
+    while i < n:
+        ln = lines[i]
+        if ln.startswith("### "):
+            j = i + 1
+            while j < n and not lines[j].startswith(("### ", "## ")):
+                j += 1
+            if (_superseded_line(ln) or ln[4:].lstrip().startswith("~~")
+                    or any(_marked(lines[k]) and STATUS_LINE_RE.match(lines[k]) for k in range(i + 1, j))):
+                for k in range(i, j):
+                    flags[k] = True
+            else:
+                k = i + 1
+                while k < j:
+                    if _superseded_line(lines[k]):
+                        flags[k] = True
+                        m = k + 1
+                        while m < j and lines[m].startswith(("  ", "\t")):
+                            flags[m] = True
+                            m += 1
+                        k = m
+                        continue
+                    k += 1
+            i = j
+            continue
+        if ln.startswith("- "):
+            j = i + 1
+            while j < n and lines[j].startswith(("  ", "\t")):
+                j += 1
+            if any(_superseded_line(lines[k]) for k in range(i, j)):
+                for k in range(i, j):
+                    flags[k] = True
+            i = j
+            continue
+        if _superseded_line(ln):
+            flags[i] = True
+        i += 1
+    return flags
+
+
+def split_ids(words):
+    """IDs glued to other text become words of their own ("f-12's" -> "f-12", "'s"). Returns (words, the IDs)."""
+    out, ids = [], []
+    for w in words:
+        found = list(ID_RE.finditer(w))
+        if not found:
+            out.append(w)
+            continue
+        pos = 0
+        for m in found:
+            out += [x for x in (w[pos:m.start()].strip(ID_EDGE),) if x]
+            out.append(m.group(1))
+            if m.group(1) not in ids:
+                ids.append(m.group(1))
+            pos = m.end()
+        out += [x for x in (w[pos:].strip(ID_EDGE),) if x]
+    return out, ids
+
+
+def _id_prefix(eid):
+    return eid.split("-", 1)[0].lower() + "-"
+
+
+def _entry_order(words):
+    """Sort key, highest first: an ID the query names, not superseded, the words together (all in the title or all
+    on one line), more words in the title, then the newest (date, then number)."""
+    def key(r):
+        num = re.sub(r"\D", "", r["id"])
+        return (r["id"].lower() in words, not r["superseded"], r["tight"], r["nt"], (r["date"], int(num) if num else 0))
+    return key
+
+
+def _entry_rows(lines, rel, words):
+    """Entries of one file that hold every word in the ID and title or anywhere in the entry."""
+    rows = []
+    for n, eid, date, title, fields, body in heading_entries(lines):
+        head, low = (eid + " " + title).lower(), body.lower()
+        if not (all(w in head for w in words) or (words and all(w in head or w in low for w in words))):
+            continue
+        status = next((v for k, v in fields.items() if k.lower() in STATUS_FIELDS), "")
+        nt = sum(1 for w in words if w in head)
+        rows.append({"id": eid, "line": n, "lines": 1 + (len(body.rstrip().split("\n")) if body.strip() else 0),
+                     "date": date, "title": title, "status": status, "file": rel,
+                     "nt": nt, "tight": nt == len(words) or any(all(w in ln for w in words) for ln in low.split("\n")),
+                     "superseded": _entry_superseded(title, body) or _marked(_short(status, 90))})
+    rows.sort(key=_entry_order(words), reverse=True)
+    return rows
+
+
+def _entry_hits(files, words, ids):
+    """(entries to list, how many matched, by ID?). An ID whose series an entry file uses (F always: FAILURES.md)
+    is looked up by that ID alone."""
+    per_file = []
+    known = {"f-"}
+    for path, rel in files:
+        try:
+            if os.path.getsize(path) > MAX_SCAN_FILE:
+                continue
+            lines = _read_lines(path)
+        except OSError:
+            continue
+        prefixes = {_id_prefix(e[1]) for e in heading_entries(lines)} | ({"f-"} if rel == "FAILURES.md" else set())
+        known |= prefixes
+        per_file.append((lines, rel, prefixes))
+    direct = [i for i in ids if _id_prefix(i) in known]
+    rows = []
+    for lines, rel, prefixes in per_file:
+        if direct:
+            for i in direct:
+                if _id_prefix(i) in prefixes:
+                    rows += [r for r in _entry_rows(lines, rel, [i]) if r["id"].lower() == i]
+        else:
+            rows += _entry_rows(lines, rel, words)
+    if direct:
+        rows.sort(key=lambda r: direct.index(r["id"].lower()))
+    else:
+        rows.sort(key=_entry_order(()), reverse=True)
+    return rows[:LOCATE_ENTRIES], len(rows), bool(direct)
+
+
+def entry_block(files, words, ids):
+    """The entries part: (text, the line span of each listed entry). It states facts; it does not judge them."""
+    shown, total, direct = _entry_hits(files, words, ids)
+    if not shown:
+        return "", []
+    read = "read one: start_line=<line>, max_lines=<lines>"
+    if direct:
+        head = "[entries by ID] " + ("the other words were not used; " if len(words) > len(ids) else "") + read
+    else:
+        head = (f"[entries] {total} with all the words in one entry"
+                + (f", showing {len(shown)} (current first, words together first)" if total > len(shown) else "") + "; " + read)
+    out, spans = [head], []
+    for r in shown:
+        state = r["status"] or "(no status line)"
+        tag = " [superseded]" if r["superseded"] and not _marked(state) and not _marked(r["title"]) else ""
+        out.append(f"{r['id']} \u00b7 {r['date']} \u00b7 {_short(r['title'], ENTRY_TITLE)}{tag} | {_short(state, ENTRY_STATE)}"
+                   f" | {r['file']}:{r['line']}, {_count(r['lines'], 'line')}")
+        spans.append((r["file"], r["line"], r["line"] + r["lines"] - 1))
+    return "\n".join(out), spans
+
+
+def _scan(files, words, limit, spans=()):
+    """Lines with every word. Lines inside a listed entry are only counted. Superseded lines come last."""
+    active, sunk, total, inside = [], [], 0, 0
+    for path, rel in files:
+        try:
+            size = os.path.getsize(path)
+            if size > MAX_SCAN_FILE:
+                continue
+            lines = _read_lines(path)
+        except OSError:
+            continue
+        mine = [(a, b) for f, a, b in spans if f == rel]
+        flags = _superseded_flags(lines)
+        heading = ""
+        for n, line in enumerate(lines, 1):
+            m = re.match(r"^#{1,6}\s+(.+?)\s*$", line)
+            if m:
+                heading = m.group(1)
+            low = line.lower()
+            if not all(w in low for w in words):
+                continue
+            total += 1
+            if any(a <= n <= b for a, b in mine):
+                inside += 1
+                continue
+            bucket = sunk if flags[n - 1] else active
+            if len(bucket) < limit:
+                at = max(0, low.find(words[0]) - LOCATE_SNIPPET // 3)
+                snip = " ".join(line[at:at + LOCATE_SNIPPET].split())
+                if flags[n - 1] and not _marked(snip) and not snip.startswith("~~"):
+                    snip = "[superseded] " + snip
+                big = "  [big file]" if size > BIG_FILE else ""
+                bucket.append(f"{rel}:{n}{big} | \u00a7{heading[:LOCATE_HEAD]} | {snip}")
+    return (active + sunk)[:limit], total, inside
+
+
+def _relax_groups(files, words):
+    """When nothing matched: [(the words to keep, lines), ...], fewest lines first. Only the largest groups of words
+    that meet on one line (or in one entry) count; a single word counts only with RELAX_SINGLE_MAX lines or fewer."""
+    words = list(dict.fromkeys(words))
+    n = len(words)
+    if not 2 <= n <= RELAX_WORDS_MAX:
+        return []
+    counts = {}
+
+    def mask_of(low):
+        m = 0
+        for i, w in enumerate(words):
+            if w in low:
+                m |= 1 << i
+        return m
+
+    texts = []
+    for path, _rel in files:
+        try:
+            if os.path.getsize(path) > MAX_SCAN_FILE:
+                continue
+            texts.append(_read_lines(path))
+        except OSError:
+            continue
+    for lines in texts:
+        for line in lines:
+            m = mask_of(line.lower())
+            if m:
+                counts[m] = counts.get(m, 0) + 1
+    for lines in texts:           # an entry need not hold the words on one line (one-line groups are counted above)
+        for _n, eid, _d, title, _f, body in heading_entries(lines):
+            line_masks = {mask_of(ln) for ln in ((eid + " " + title).lower(), *body.lower().split("\n"))}
+            whole = 0
+            for m in line_masks:
+                whole |= m
+            if whole and whole not in line_masks:
+                counts[whole] = counts.get(whole, 0) + 1
+    if not counts:
+        return []
+    best = max(bin(m).count("1") for m in counts)
+    if best >= n:
+        return []
+    groups = sorted((cnt, m) for m, cnt in counts.items() if bin(m).count("1") == best)
+    if best == 1:
+        groups = [g for g in groups if g[0] <= RELAX_SINGLE_MAX]
+    return [([w for i, w in enumerate(words) if m >> i & 1], cnt) for cnt, m in groups]
+
+
+def locate_entries(files, words, args, relax=True):
+    """The entry part of memory_locate: (text, found anything). Raises ValueError for a limit that is not a number."""
+    limit = _cap_int(args.get("limit"), LOCATE_DEFAULT, LOCATE_MAX)
+    words, ids = split_ids(words)
+    block, spans = entry_block(files, words, ids)
+    if block and not args.get("limit"):
+        limit = LOCATE_WITH_ENTRIES
+    hits, total, inside = _scan(files, words, limit, spans)
+    note = ""
+    if not total and ids and len(words) > len(ids):     # "F-12 still open": no line has it all, so by the ID alone
+        hits, total, inside = _scan(files, ids, limit, spans)
+        note = f"[by ID] no line has all the words; these lines have {' '.join(ids)}\n" if total else ""
+    if not hits:
+        if block:
+            return block + "\n\n" + (f"lines: {_count(total, 'line')}, all inside the entries above" if total
+                                     else "lines: none (the words are not on one line)"), True
+        hint = ""
+        groups = _relax_groups(files, words) if relax and _relax_on() else []
+        if len(groups) == 1:
+            kept = groups[0][0]
+            inner, found = locate_entries(files, kept, args, relax=False)
+            if found:
+                dropped = [w for w in dict.fromkeys(words) if w not in kept]
+                return (f"{RELAX_MARK} nothing matched all the words; showing \"{' '.join(kept)}\" without "
+                        f"\"{' '.join(dropped)}\"\n\n" + inner), True
+        elif groups:
+            shown = " | ".join(f"\"{' '.join(kept)}\" {_count(cnt, 'line')}" for kept, cnt in groups[:RELAX_HINT_GROUPS])
+            more = f", {len(groups) - RELAX_HINT_GROUPS} more" if len(groups) > RELAX_HINT_GROUPS else ""
+            hint = f"{RELAX_HINT_MARK} the words never meet on one line; fewer words would find: {shown}{more}; pick one and ask again"
+        tail = f"Nothing in {', '.join(rel for _, rel in files)} matches \"{' '.join(words)}\"."
+        if any(SENTENCE_RE.search(w) for w in words):
+            tail += "\nA word here is a whole sentence: split it into 1-5 words, space separated."
+        return "\n\n".join([tail] + ([hint] if hint else [])), False
+    shown = (f"{_count(total, 'line')} with all the words" + (f" (another {inside} inside the entries above)" if inside else "")
+             + (f", showing the first {len(hits)}" if total - inside > len(hits) else ""))
+    read = "; read with memory_section(file, start_line)" if SECTION_ON else "; open the file at the line shown"
+    head = note + shown + ("" if block else read) + "; for more, give limit or add words"
+    budget = LOCATE_OUT if args.get("limit") else max(LOCATE_BUDGET - len(block.encode("utf-8")), LOCATE_FLOOR)
+    body, cut = _clip_lines(hits, budget)
+    return "\n\n".join(([block] if block else []) + [head + (" (cut)" if cut else "") + "\n" + "\n".join(body)]), True
+
+
 def t_locate(mem, args):
     q = one_line(args.get("query"), 200).lower()
     if not q:
@@ -465,11 +882,93 @@ def t_locate(mem, args):
         if all(t in s.lower() for t in terms):
             rows.append(s)
     state = state_text(state_hits(mem, terms))
-    if not rows:
-        miss = (f"Nothing in INDEX.md matches \"{q}\". If the file exists, register it in INDEX.md the moment "
-                "you find it; do not guess a path.")
-        return miss + ("\n\n" + state if state else ""), False
-    return "INDEX.md rows (a lookup, not a search):\n" + "\n".join(rows[:30]) + ("\n\n" + state if state else ""), False
+    miss = (f"Nothing in INDEX.md matches \"{q}\". If the file exists, register it in INDEX.md the moment "
+            "you find it; do not guess a path.")
+    files = entry_files(mem)
+    if not files:       # no entry file: the answer is what it was before entries existed
+        if not rows:
+            return miss + ("\n\n" + state if state else ""), False
+        return "INDEX.md rows (a lookup, not a search):\n" + "\n".join(rows[:30]) + ("\n\n" + state if state else ""), False
+    try:
+        entries, found = locate_entries(files, str(args.get("query")).lower().split(), args)
+    except ValueError as e:
+        return f"limit: {e}", True
+    parts = [entries] if found else []
+    if rows:
+        parts.append("INDEX.md rows (a lookup, not a search):\n" + "\n".join(rows[:30]))
+    elif not found:
+        parts += ([miss] if os.path.isfile(mem.path("INDEX")) else []) + [entries]
+    return "\n\n".join(parts + ([state] if state else [])), False
+
+
+SECTION_EXT = (".md", ".yaml", ".yml", ".json", ".txt", ".csv")
+SECTION_LINES = 400
+SECTION_BYTES, SECTION_BYTES_MAX = 12 * 1024, 24 * 1024
+SECRET_NAME_RE = re.compile(r"secret|credential|password|passwd|private[_-]?key", re.I)
+
+
+def _norm(text):
+    return re.sub(r"[^\w]+", "", text or "", flags=re.UNICODE).lower()
+
+
+def _headings(lines):
+    out, fence = [], False
+    for i, line in enumerate(lines):
+        if line.startswith(("```", "~~~")):
+            fence = not fence
+            continue
+        m = None if fence else re.match(r"^(#{1,6})\s+(.+?)\s*$", line)
+        if m:
+            out.append((i, len(m.group(1)), m.group(2)))
+    return out
+
+
+def t_section(mem, args):
+    try:
+        path, rel = project_file(mem, args.get("file"))
+    except (ValueError, OSError) as e:
+        return f"file: {e}", True
+    parts = rel.split("/")
+    if parts[0] in (".memory", ".git") or any(SECRET_NAME_RE.search(p) for p in parts):
+        return f"not read here: {rel} (.memory/, .git/ and files named like secrets are off limits)", True
+    if os.path.splitext(rel)[1].lower() not in SECTION_EXT:
+        return f"only text files are read here ({', '.join(SECTION_EXT)}): {rel}", True
+    try:
+        max_lines = _cap_int(args.get("max_lines"), SECTION_LINES, SECTION_LINES)
+        max_bytes = _cap_int(args.get("max_bytes"), SECTION_BYTES, SECTION_BYTES_MAX)
+        lines = _read_lines(path)
+        total = len(lines)
+        anchor = str(args.get("heading") or "").strip()
+        if anchor:
+            hs = _headings(lines)
+            target = _norm(anchor)
+            found = [h for h in hs if target and target in _norm(h[2])]
+            if len(found) > 1:
+                exact = [h for h in found if _norm(h[2]) == target]
+                found = exact if len(exact) == 1 else found
+            if not found:
+                return (f"no heading matches \"{anchor}\"; the first 15 (line:heading): "
+                        + "; ".join(f"{i + 1}:{t[:40]}" for i, _, t in hs[:15])), True
+            if len(found) > 1:
+                return (f"\"{anchor}\" matches {len(found)} headings; write it out in full or use start_line: "
+                        + "; ".join(f"{i + 1}:{t[:40]}" for i, _, t in found[:10])), True
+            start, level, _ = found[0]
+            end = next((i for i, lv, _ in hs if i > start and lv <= level), total)
+        elif args.get("start_line") not in (None, ""):
+            start = _cap_int(args.get("start_line"), 1, max(total, 1)) - 1
+            end = total
+        else:
+            return "give heading (a section) or start_line (a span of lines); there is no whole-file read", True
+    except ValueError as e:
+        return str(e), True
+    except OSError as e:
+        return f"file: {e}", True
+    kept, cut = _clip_lines(lines[start:min(end, start + max_lines)], max_bytes)
+    last = start + len(kept)
+    more = last < end
+    head = (f"[file] {rel}  [lines] {start + 1}\u2013{last} / {total}  [fingerprint] {fingerprint(path)}"
+            + ("  [truncated]" if more or cut else "") + (f"  [continue] start_line={last + 1}" if more else ""))
+    return head + "\n" + "\n".join(kept), False
 
 
 def t_propose(mem, args):
@@ -657,8 +1156,9 @@ TOOLS = {
                     {"type": "object", "properties": {
                         "task": {"type": "string", "description": "the user's words for the task"},
                         "paths": {"type": "array", "items": {"type": "string"}, "description": "files the task points to"}}}),
-    "memory_locate": (t_locate, "Find a topic: its INDEX.md rows, and its latest state in NOW.md, MEMORY.md, LOG.md and PROPOSALS.md. Call it before you say something is done, shipped, or pending.",
-                      {"type": "object", "properties": {"query": {"type": "string", "description": "words to look up, e.g. 'pricing spec'"}},
+    "memory_locate": (t_locate, "Find a topic: entries (FAILURES.md and listed entry files), INDEX.md rows, and its latest state in NOW.md, MEMORY.md, LOG.md and PROPOSALS.md. Call it before you say something is done, shipped, or pending.",
+                      {"type": "object", "properties": {"query": {"type": "string", "description": "words to look up, e.g. 'pricing spec'"},
+                                                        "limit": {"type": "integer"}},
                        "required": ["query"]}),
     "memory_propose": (t_propose, "Propose a new durable fact or rule. It is queued in PROPOSALS.md for a person to approve; it does not become memory by itself.",
                        {"type": "object", "properties": {"fact": {"type": "string", "description": "one line, the fact itself"},
@@ -693,7 +1193,17 @@ TOOLS = {
                                "file": {"type": "string"}, "fingerprint": {"type": "string"}},
                                "required": ["file", "fingerprint"]}},
                            "files": {"type": "array", "items": {"type": "string"}, "description": "paths under the root"}}}),
+    "memory_section": (t_section, "Read part of a project file: the section under a heading, or lines from start_line. At most 400 lines / 24 KB a call; "
+                       "a longer part says where to continue. Gives the fingerprint for memory_changes.",
+                       {"type": "object", "properties": {
+                           "file": {"type": "string", "description": "path under the root"},
+                           "heading": {"type": "string", "description": "must match one heading"},
+                           "start_line": {"type": "integer"},
+                           "max_lines": {"type": "integer"},
+                           "max_bytes": {"type": "integer"}},
+                        "required": ["file"]}),
 }
+DEFAULT_TOOLS = set(TOOLS) - {"memory_section"}   # what --tools all gives; memory_section is there when named
 
 
 # >>> mcp_hot_reload v1 >>>  (source of truth: mcp_hot_reload.py; do not edit an embedded copy, edit the source and sync)
@@ -919,7 +1429,8 @@ def main(argv=None):
     import argparse
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--root", default=os.environ.get("WALLABY_MEMORY_ROOT") or os.getcwd())
-    ap.add_argument("--tools", default="all", help="comma-separated tool names, or 'all'")
+    ap.add_argument("--tools", default="all", help="comma-separated tool names; 'all' is every tool but memory_section, "
+                    "so 'all,memory_section' adds it")
     ap.add_argument("--version", action="store_true")
     ap.add_argument("--origin", default=os.environ.get("WALLABY_MEMORY_ORIGIN") or "",
                     help="the piece of work this session does; written into every proposal")
@@ -928,12 +1439,18 @@ def main(argv=None):
     ap.add_argument("--args", default="{}", help="with --call: the tool's arguments as one JSON object")
     ap.add_argument("--describe", action="store_true", help="print each tool with its arguments, then exit")
     a = ap.parse_args(argv)
-    global ORIGIN
+    global ORIGIN, SECTION_ON
     ORIGIN = a.origin
     if a.version:
         print(f"{SERVER_NAME} {SERVER_VERSION} (wallaby-agent-rules {RULES_VERSION}, core format {CORE_FORMAT})")
         return 0
-    allowed = set(TOOLS) if a.tools == "all" else {t.strip() for t in a.tools.split(",") if t.strip() in TOOLS}
+    allowed = set()
+    for t in (x.strip() for x in a.tools.split(",")):
+        if t == "all":
+            allowed |= DEFAULT_TOOLS
+        elif t in TOOLS:
+            allowed.add(t)
+    SECTION_ON = "memory_section" in allowed
     if a.describe:
         for name, (_, desc, schema) in TOOLS.items():
             if name in allowed:

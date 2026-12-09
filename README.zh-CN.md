@@ -189,6 +189,7 @@ python3 scripts/memory_governance.py doctor
 - [`extras/memory-governance/`](extras/memory-governance/)——通过一个零依赖 CLI 提供传导、前提检查、矛盾历史、验收回执、改动路由、登记审计、地图同步、记忆分裂、受检写入、事件日志与编号计数器。
 - [`extras/memory-cli/`](extras/memory-cli/)——`uvx wallaby-memory` 和 `npx wallaby-memory` 背后的一条命令安装：记忆文件、治理 CLI、Memory MCP 服务器和项目级客户端配置一步到位，带握手自检和 `restore` 撤回。
 - [`extras/memory-mcp/`](extras/memory-mcp/)——把同一套记忆文件做成 MCP 服务器：读取、查找、提议、记日志、查能力表、为改动出路由卡；写入先脱敏，提议不进 MEMORY.md。
+- [`extras/benchmarks/longmemeval/`](extras/benchmarks/longmemeval/)——用 Memory MCP 的两个读取工具复跑 LongMemEval-S：落题、用你自己的 API key 作答、按官方提示词判分，报一遍跑完和含错题重答两个分数。
 - [`skills/agent-memory-rules/`](skills/agent-memory-rules/)——整套系统打包成可安装的 agent 技能（SKILL.md + 两个检查脚本），适配 Hermes 及任何认 SKILL.md 约定的工具。
 - [`extras/skill-forge/`](extras/skill-forge/)——Skill Forge：技能本身的生命周期治理。需求推导、按实测规格生成、故障台账、优化回路——MCP 服务器、提示词包、SKILL.md 技能三种形态。
 - [`upgrade/`](upgrade/)——版本间的一页升级卡。

@@ -27,9 +27,10 @@ def check(name, cond, detail=""):
 
 
 class Server:
-    def __init__(self, root, tools="all", extra=()):
+    def __init__(self, root, tools="all", extra=(), env=None):
         self.p = subprocess.Popen([sys.executable, SERVER, "--root", root, "--tools", tools, *extra],
-                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                  encoding="utf-8", env=dict(os.environ, **(env or {})))
         self.n = 0
 
     def call(self, method, params=None):
@@ -47,6 +48,136 @@ class Server:
     def close(self):
         self.p.stdin.close()
         self.p.wait(timeout=5)
+
+
+FAILURES = """<!-- wallaby-agent-rules 1.4.0 -->
+# FAILURES.md
+
+## Entry format
+
+```markdown
+### F-001 · YYYY-MM-DD · <stale / invented / missing / not-loaded>
+- **Status**: open / verified on YYYY-MM-DD in <scenario>.
+```
+
+## Regression entries
+
+### F-003 · 2026-11-02 · Deploy note went stale
+- **Trigger**: asked which port the gateway listens on
+- **Observed**: answered 8080 from an old note
+- **Status**: verified on 2026-11-05
+
+### F-002 · 2026-10-20 · Invented a refund rule
+- **Trigger**: asked about refunds for the gateway plan
+- **Observed**: said refunds are automatic
+- **Status**: open
+"""
+DECISIONS = """# Decisions
+
+### D-002 · 2026-11-10 · Move billing to monthly invoices
+- **Status**: decided
+- Invoices go out on the first working day.
+
+### D-001 · 2026-09-01 · ~~Weekly invoices~~
+- **Status**: [superseded by D-002]
+- Invoices went out every Monday.
+"""
+
+
+def entries_checks():
+    """1.5.0: entries in memory_locate, memory_section, and widening only when WALLABY_MEMORY_RELAX=1."""
+    plain = tempfile.mkdtemp(prefix="memmcp-plain-")
+    proj = tempfile.mkdtemp(prefix="memmcp-entries-")
+    try:
+        with open(os.path.join(plain, "INDEX.md"), "w", encoding="utf-8") as f:
+            f.write("# INDEX.md\n\n| File | What it is |\n|---|---|\n| `docs/pricing.md` | Pricing spec |\n")
+        sp = Server(plain)
+        sp.call("initialize")
+        check("entries: without an entry file the answer is word for word what it was",
+              sp.tool("memory_locate", query="pricing") == ("INDEX.md rows (a lookup, not a search):\n| `docs/pricing.md` | Pricing spec |", False)
+              and sp.tool("memory_locate", query="kubernetes", limit=3) == (
+                  "Nothing in INDEX.md matches \"kubernetes\". If the file exists, register it in INDEX.md the moment "
+                  "you find it; do not guess a path.", False))
+        sp.close()
+        for name, body in (("FAILURES.md", FAILURES), ("decisions.md", DECISIONS)):
+            with open(os.path.join(proj, name), "w", encoding="utf-8") as f:
+                f.write(body)
+        os.makedirs(os.path.join(proj, ".memory"))
+        os.makedirs(os.path.join(proj, "notes"))
+        with open(os.path.join(proj, "notes", "secrets.md"), "w", encoding="utf-8") as f:
+            f.write("# not for agents\n")
+        with open(os.path.join(proj, ".memory", "entry_files.json"), "w", encoding="utf-8") as f:
+            json.dump({"files": ["decisions.md", "../outside.md"]}, f)
+        s = Server(proj)
+        s.call("initialize")
+        names = {t["name"] for t in s.call("tools/list")["result"]["tools"]}
+        check("entries: memory_section is not in --tools all", "memory_section" not in names and "memory_locate" in names)
+        text, err = s.tool("memory_locate", query="gateway 8080")
+        check("entries: words on different lines of one entry find it",
+              not err and text.startswith("[entries] 1 with all the words in one entry; read one: start_line=<line>, max_lines=<lines>\n"
+                                          "F-003 · 2026-11-02 · Deploy note went stale | verified on 2026-… | FAILURES.md:13, 4 lines")
+              and "lines: none (the words are not on one line)" in text, text)
+        text, _ = s.tool("memory_locate", query="gateway")
+        check("entries: newest first, then the lines outside them",
+              text.index("F-003 ·") < text.index("F-002 ·")
+              and "lines: 2 lines, all inside the entries above" in text, text)
+        text, _ = s.tool("memory_locate", query="stale")
+        check("entries: a fenced example is not an entry", "F-003 ·" in text and "F-001 ·" not in text.split("\n\n")[0], text)
+        text, _ = s.tool("memory_locate", query="F-002 still open?")
+        check("entries: an ID goes straight to its entry",
+              text.startswith("[entries by ID] the other words were not used;") and "F-002 ·" in text and "F-003 ·" not in text, text)
+        text, _ = s.tool("memory_locate", query="invoices")
+        check("entries: listed entry files count, a superseded entry comes last",
+              text.index("D-002 ·") < text.index("D-001 ·") and "decisions.md:3, 3 lines" in text, text)
+        text, err = s.tool("memory_locate", query="gateway", limit="many")
+        check("entries: limit must be a number", err and text.startswith("limit:"), text)
+        text, _ = s.tool("memory_locate", query="scenario")
+        check("entries: without memory_section the lines say where to look",
+              text.startswith("1 line with all the words; open the file at the line shown;"), text)
+        text, _ = s.tool("memory_locate", query="gateway kubernetes")
+        check("entries: no widening by default", "[fewer words]" not in text
+              and "Nothing in FAILURES.md, decisions.md matches \"gateway kubernetes\"." in text, text)
+        s.close()
+        s = Server(proj, env={"WALLABY_MEMORY_RELAX": "1"})
+        s.call("initialize")
+        text, _ = s.tool("memory_locate", query="gateway kubernetes")
+        check("relax=1: one group of fewer words answers, and says what it dropped",
+              text.startswith("[fewer words] nothing matched all the words; showing \"gateway\" without \"kubernetes\"\n\n[entries] 2"), text)
+        text, _ = s.tool("memory_locate", query="automatic monday")
+        check("relax=1: groups that tie are listed, not picked",
+              text.startswith("Nothing in FAILURES.md, decisions.md matches") and "[try fewer words]" in text
+              and "\"automatic\" 1 line" in text and "\"monday\" 1 line" in text, text)
+        s.close()
+        s = Server(proj, tools="all,memory_section")
+        s.call("initialize")
+        names = {t["name"] for t in s.call("tools/list")["result"]["tools"]}
+        check("section: exposed when named", "memory_section" in names and len(names) == 11, names)
+        text, _ = s.tool("memory_locate", query="scenario")
+        check("section: lines outside entries point to it",
+              text.startswith("1 line with all the words; read with memory_section(file, start_line);")
+              and "FAILURES.md:8 | §F-001 · YYYY-MM-DD · <st |" in text, text)
+        text, err = s.tool("memory_section", file="FAILURES.md", start_line=18, max_lines=4)
+        fp = re.search(r"\[fingerprint\] ([0-9a-f]{16})", text)
+        check("section: reads the entry by its line and length",
+              not err and text.split("\n")[0].startswith("[file] FAILURES.md  [lines] 18–21 / 21  [fingerprint] ")
+              and text.endswith("- **Status**: open") and "[continue]" not in text, text)
+        text, _ = s.tool("memory_section", file="FAILURES.md", start_line=18, max_lines=2)
+        check("section: a longer part says where to continue", "[truncated]  [continue] start_line=20" in text, text)
+        stamp = json.loads(s.tool("memory_changes", files=["FAILURES.md"])[0])
+        check("section: its fingerprint is the one memory_changes takes",
+              fp and stamp["fingerprints"][0]["fingerprint"] == fp.group(1), (text[:200], stamp))
+        text, err = s.tool("memory_section", file="decisions.md", heading="monthly invoices")
+        check("section: by heading, up to the next heading of its level",
+              not err and "[lines] 3–6 / 9" in text and "Weekly" not in text, text)
+        for bad in (".memory/entry_files.json", "../outside.md", "notes/secrets.md"):
+            text, err = s.tool("memory_section", file=bad, start_line=1)
+            check(f"section: refuses {bad}", err, text)
+        text, err = s.tool("memory_section", file="FAILURES.md")
+        check("section: no whole-file read", err and "heading" in text, text)
+        s.close()
+    finally:
+        shutil.rmtree(plain, ignore_errors=True)
+        shutil.rmtree(proj, ignore_errors=True)
 
 
 def main():
@@ -323,6 +454,7 @@ def main():
             check("--describe: names arguments", "memory_read(task?: string, paths?: array)" in desc.stdout, desc.stdout[:300])
         finally:
             shutil.rmtree(st, ignore_errors=True)
+        entries_checks()
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     print(f"\n{PASS} passed, {FAIL} failed")

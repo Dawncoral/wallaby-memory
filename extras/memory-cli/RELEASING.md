@@ -18,7 +18,6 @@ Offline. Writes the wheel, the sdist and the npm tarball to `extras/memory-cli/d
 ## To publish 1.5.0
 
 1. Let `.github/workflows/memory-cli.yml` pass on all six jobs.
-1. Bump the Memory MCP for 1.5.0: `RULES_VERSION` in `extras/memory-mcp/wallaby_memory_mcp.py` still says 1.4.5, so memory files marked 1.4.6 already make its status line ask for a server update. Change it with the server version, the MCP README, `smoke_test.py` and `test_release_metadata.py`, then build again.
 2. Work through `RELEASE_CHECKLIST.md`, including the copy gates and the CHANGELOG date.
 3. Remove `"private": true` from `npm/package.json`, then build again.
 4. `uv publish extras/memory-cli/dist/wallaby_memory-1.5.0*` and `npm publish extras/memory-cli/dist/wallaby-memory-1.5.0.tgz`. Both names were free on 2026-12-09.

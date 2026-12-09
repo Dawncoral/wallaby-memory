@@ -12,6 +12,7 @@ All notable changes to wallaby-agent-rules. This project versions by marker comm
 - **`wallaby-memory doctor` talks to the server**: it starts the server the way a client would and lists its tools, so `Doctor: PASS` means the server answers.
 - **The step each client still asks for**: after a successful run the tool names it — approve the server in Claude Code, trust the project in Codex, switch the server on in Cursor, trust the folder in VS Code.
 - **A config that survives cache cleanup**: the entry starts the server with a Python that stays installed, not the temporary environment `uvx` runs in.
+- **Memory MCP 0.5.3**: `RULES_VERSION` now says 1.5.0. Under 1.4.6 the server still said 1.4.5, so memory files marked 1.4.6 got a status line asking for a server update. `test_release_metadata.py` now reads the release from this file and checks the MCP, the CLI, the npm package and the README badges against it.
 - **Packaging**: `extras/memory-cli/pack.py` builds the wheel, the sdist and the npm tarball offline from a checkout. Both packages carry the same files at the same paths, and the npm package stays marked private until release.
 - **Tests and CI**: 20 tests, including both packages installed with `uvx` and `npx` into a fresh project, and `.github/workflows/memory-cli.yml` on Ubuntu, macOS and Windows with Python 3.9 and 3.12.
 

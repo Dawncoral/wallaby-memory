@@ -108,7 +108,7 @@ def main():
         st = json.loads(s.tool("memory_status")[0])
         check("status: current install is not told to upgrade", st["files_version"] == "1.0.1"
               and "upgrade" not in st and st["pending_proposals"] == 1 and st["facts"] == 1
-              and st["rules_release"] == "1.4.5" and st["writes_format"] == "1.0.1")
+              and st["rules_release"] == "1.5.0" and st["writes_format"] == "1.0.1")
         text, _ = s.tool("memory_read")
         prints = dict(re.findall(r"(MEMORY\.md|NOW\.md)=([0-9a-f]{16})", text))
         check("read: gives fingerprints", set(prints) == {"MEMORY.md", "NOW.md"}, text[:300])
@@ -260,7 +260,7 @@ def main():
                       listing == ["LOG.md", "MEMORY.md", "NOW.md", "PROPOSALS.md"], listing)
         ver = subprocess.run([sys.executable, SERVER, "--version"], capture_output=True, text=True, timeout=10)
         check("--version names server, release and core format",
-              ver.stdout.strip() == "wallaby-memory-mcp 0.5.2 (wallaby-agent-rules 1.4.5, core format 1.0.1)",
+              ver.stdout.strip() == "wallaby-memory-mcp 0.5.3 (wallaby-agent-rules 1.5.0, core format 1.0.1)",
               ver.stdout)
         # 1.4.4: latest state in memory_locate, goals in memory_lookup, doctor in memory_check, the size budget
         st = tempfile.mkdtemp(prefix="memmcp-state-")

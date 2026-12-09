@@ -1,8 +1,19 @@
 #!/usr/bin/env python3
+import json
+import re
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
+
+
+def release() -> str:
+    """The newest version in CHANGELOG.md, released or not: every shipped number below has to match it."""
+    return re.search(r"^## (\d+\.\d+\.\d+)", (ROOT / "CHANGELOG.md").read_text(encoding="utf-8"), re.M).group(1)
+
+
+def constant(rel: str, name: str) -> str:
+    return re.search(r'^%s = "([^"]+)"' % name, (ROOT / rel).read_text(encoding="utf-8"), re.M).group(1)
 
 
 class ReleaseMetadataTests(unittest.TestCase):
@@ -16,15 +27,25 @@ class ReleaseMetadataTests(unittest.TestCase):
                 self.assertIn("# wallaby-agent-rules 1.4.5", (ROOT / rel).read_text(encoding="utf-8").splitlines()[:3])
 
     def test_mcp_version_matches_its_readme(self):
-        code = (ROOT / "extras/memory-mcp/wallaby_memory_mcp.py").read_text(encoding="utf-8")
+        server = constant("extras/memory-mcp/wallaby_memory_mcp.py", "SERVER_VERSION")
         readme = (ROOT / "extras/memory-mcp/README.md").read_text(encoding="utf-8")
-        self.assertIn('SERVER_VERSION = "0.5.2"', code)
-        self.assertIn("Server version 0.5.2", readme)
+        self.assertIn("Server version %s." % server, readme)
+
+    def test_every_shipped_version_follows_the_changelog(self):
+        """A server that ships with an older release number than the memory files tells users to update it
+        (found 2026-12-09: 1.4.6 files against a server still saying 1.4.5). One release number, checked here."""
+        ver = release()
+        mcp = "extras/memory-mcp/wallaby_memory_mcp.py"
+        self.assertEqual(constant(mcp, "RULES_VERSION"), ver)
+        self.assertIn("ships with wallaby-agent-rules %s)" % ver, (ROOT / mcp).read_text(encoding="utf-8").splitlines()[1])
+        self.assertEqual(constant("extras/memory-cli/wallaby_memory.py", "VERSION"), ver)
+        npm = json.loads((ROOT / "extras/memory-cli/npm/package.json").read_text(encoding="utf-8"))
+        self.assertEqual(npm["version"], ver)
 
     def test_readme_badges(self):
         for rel in ("README.md", "README.zh-CN.md"):
             with self.subTest(path=rel):
-                self.assertIn("version-1.4.6-blue.svg", (ROOT / rel).read_text(encoding="utf-8"))
+                self.assertIn("version-%s-blue.svg" % release(), (ROOT / rel).read_text(encoding="utf-8"))
 
     def test_changelog_has_one_145_section(self):
         top = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8").split("## 1.4.4", 1)[0]

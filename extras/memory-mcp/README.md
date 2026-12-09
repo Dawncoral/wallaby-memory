@@ -3,7 +3,7 @@
 
 **A second door to the same files.** Your memory stays in `MEMORY.md`, `NOW.md`, `INDEX.md`, and `LOG.md`, read through the entry file. This optional server opens those files to agents that never load the entry file, such as an agent started by a workbench or a remote runner. It keeps no store, cache, or index of its own.
 
-One Python file, standard library only, MCP over stdio. Server version 0.5.2.
+One Python file, standard library only, MCP over stdio. Server version 0.5.3.
 
 ## Install
 

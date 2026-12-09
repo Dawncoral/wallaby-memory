@@ -297,7 +297,30 @@ def main():
                             "--target", st, "init"], capture_output=True, text=True)
             text, err = s4.tool("memory_check")
             check("check: runs doctor when the project has .memory/", not err and text.startswith("== doctor"), text[:200])
+            # 1.5.0: memory_read with task= lists capabilities the task may already have
+            with open(os.path.join(st, "CAPABILITIES.md"), "w", encoding="utf-8") as f:
+                f.write("| Capability | Form | Entry point | Trigger words | State | Call / output |\n|---|---|---|---|---|---|\n"
+                        "| Export report | Script | `tools/export_report.py` | monthly export, csv report | active | `python3 tools/export_report.py` |\n")
+            text, err = s4.tool("memory_read", task="make export_report.py write xlsx too")
+            check("read: task names an entry, so it is already there",
+                  not err and "- Already there: Export report" in text and "export_report.py" in text, text[-400:])
+            text, err = s4.tool("memory_read", task="a csv report for the board")
+            check("read: a trigger word is a maybe", "- Maybe: Export report" in text and "csv report" in text, text[-300:])
+            text, err = s4.tool("memory_read")
+            check("read: no task, no hints block", "Maybe already there" not in text)
             s4.close()
+            # 1.5.0: --call runs one tool for clients without MCP; --describe lists the tools
+            call = subprocess.run([sys.executable, SERVER, "--root", st, "--call", "memory_read", "--args",
+                                   json.dumps({"task": "csv report"})], capture_output=True, text=True, timeout=30)
+            check("--call: prints the tool text, exit 0", call.returncode == 0 and "- Maybe: Export report" in call.stdout,
+                  call.stdout[-300:] + call.stderr)
+            bad = subprocess.run([sys.executable, SERVER, "--root", st, "--call", "memory_lookup", "--args",
+                                  json.dumps({"registry": "nope"})], capture_output=True, text=True, timeout=30)
+            check("--call: a tool error exits 1", bad.returncode == 1 and "registry must be" in bad.stdout, bad.stdout)
+            unknown = subprocess.run([sys.executable, SERVER, "--call", "memory_nope"], capture_output=True, text=True, timeout=30)
+            check("--call: an unknown tool exits 2", unknown.returncode == 2 and "unknown tool" in unknown.stderr, unknown.stderr)
+            desc = subprocess.run([sys.executable, SERVER, "--describe"], capture_output=True, text=True, timeout=30)
+            check("--describe: names arguments", "memory_read(task?: string, paths?: array)" in desc.stdout, desc.stdout[:300])
         finally:
             shutil.rmtree(st, ignore_errors=True)
     finally:

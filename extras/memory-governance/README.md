@@ -158,7 +158,8 @@ python3 scripts/memory_governance.py route "add a restore step to the backup flo
 - the MAP.md components and areas the change touches;
 - event types, with the word or path that matched, and their surfaces;
 - the tier, with reasons;
-- the premises to review.
+- the premises to review;
+- old numbers: when a file in `--paths` has replaced a number since the last commit, the old number with the word beside it, such as "10 tools" or "version 0.5.2", and the other files that still hold it. Dates, times, numbers inside identifiers, `LOG.md`, `CHANGELOG`, `PROPOSALS.md` and files under `LOG/` are left out. It catches numbers only, not rewordings, and needs git.
 
 The tier is `light` only when two things hold. First, every event is light, which by default means `document` and `closure`, or you pass both `--reversible` and `--single-area`. Second, the components sit in one map area. Any of these makes it `heavy`: a risk word such as delete, migrate, deploy, credential, or payment; an `external_copy` event; or no matching event.
 
@@ -192,6 +193,14 @@ The longer path still works: `impact --record` opens a receipt for one event and
 python3 scripts/memory_governance.py lookup --registry capability --query backup --status active
 python3 scripts/memory_governance.py lookup --registry map --query restore
 ```
+
+### Does this task already have a capability?
+
+```bash
+python3 scripts/memory_governance.py hints --task "write a script that finds stale files" --paths docs/plan.md
+```
+
+`hints` lists `CAPABILITIES.md` rows of two kinds. `ALREADY THERE`: the task, or a file it points to, names the row's entry file. `MAYBE`: the row's name or one of its trigger words appears in the task as a whole word. No scoring, no guessing. A row with no match is not listed, and an empty answer says that nothing matched, which does not mean the capability is missing. The Memory MCP server shows the same rows when `memory_read` gets `task`.
 
 ### Audit the registries
 

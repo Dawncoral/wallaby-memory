@@ -273,8 +273,41 @@ def t_read(mem, args):
         return f"No memory files under {mem.root}. Install wallaby-agent-rules there first (see its README).", True
     head = [f"[wallaby memory · files {mem.installed_version() or 'unmarked'} · server {SERVER_VERSION}]",
             CONFLICT_RULE]
-    return ("\n".join(head) + "\n\n=== MEMORY.md ===\n" + memory.strip() + "\n\n=== NOW.md ===\n" + now.strip()
-            + "\n\n" + status_block(mem)), False
+    text = ("\n".join(head) + "\n\n=== MEMORY.md ===\n" + memory.strip() + "\n\n=== NOW.md ===\n" + now.strip()
+            + "\n\n" + status_block(mem))
+    hints = hints_block(mem, args)
+    return (text + ("\n\n" + hints if hints else "")), False
+
+
+def hints_block(mem, args):
+    """1.5.0: with task= (the user's words) and paths=, list CAPABILITIES.md rows the task may already have.
+    Two rules, no scoring: the task or a file names a row's entry file, or a row's name or trigger word appears."""
+    task = one_line(args.get("task"), 500)
+    paths = [one_line(x, 300) for x in (args.get("paths") or []) if str(x).strip()][:20]
+    if not task and not paths:
+        return ""
+    head = "=== Maybe already there (CAPABILITIES.md; matched on your words, a hint, not a check) ==="
+    r = run_governance(mem, ["hints", "--json", "--task", task] + (["--paths"] + paths if paths else []))
+    if r is None or r.returncode != 0:
+        return head + "\nNot checked: this project's governance CLI has no hints command (update it with its " \
+                      "`upgrade --apply`). memory_lookup(registry=\"capability\", query=...) searches by hand."
+    try:
+        res = json.loads(r.stdout)
+    except ValueError:
+        return head + "\nNot checked: the governance CLI answered something unreadable."
+    lines = [head]
+    for row in res.get("rows", []):
+        where = f"{row['capability']} [{row['state']}] {row['entry']}"
+        if row.get("kind") == "already":
+            lines.append(f"- Already there: {where} — your words name its entry point {', '.join(row['named'])}; "
+                         "check it before building or adding the same thing")
+        else:
+            lines.append(f"- Maybe: {where} — matched {', '.join(row['hits'])}")
+    if res.get("note"):
+        lines.append(res["note"])
+    if res.get("unread"):
+        lines.append("Not read: " + ", ".join(res["unread"]))
+    return "\n".join(lines)
 
 
 INDEX_PART_RE = re.compile(r"`(INDEX/[^`\s]+\.md)`")
@@ -620,8 +653,10 @@ def t_changes(mem, args):
 
 
 TOOLS = {
-    "memory_read": (t_read, "Read the project memory at the start of a session: MEMORY.md and NOW.md, with the conflict rule, ending with a status block. Call this before taking work; no memory_status needed.",
-                    {"type": "object", "properties": {}}),
+    "memory_read": (t_read, "Read the project memory at the start of a session: MEMORY.md and NOW.md, with the conflict rule, ending with a status block. Call this before taking work; no memory_status needed. Pass task (the user's words) to see capabilities it may already have.",
+                    {"type": "object", "properties": {
+                        "task": {"type": "string", "description": "the user's words for the task"},
+                        "paths": {"type": "array", "items": {"type": "string"}, "description": "files the task points to"}}}),
     "memory_locate": (t_locate, "Find a topic: its INDEX.md rows, and its latest state in NOW.md, MEMORY.md, LOG.md and PROPOSALS.md. Call it before you say something is done, shipped, or pending.",
                       {"type": "object", "properties": {"query": {"type": "string", "description": "words to look up, e.g. 'pricing spec'"}},
                        "required": ["query"]}),
@@ -888,6 +923,10 @@ def main(argv=None):
     ap.add_argument("--version", action="store_true")
     ap.add_argument("--origin", default=os.environ.get("WALLABY_MEMORY_ORIGIN") or "",
                     help="the piece of work this session does; written into every proposal")
+    ap.add_argument("--call", metavar="TOOL", help="run one tool once and print its text, for clients without MCP; "
+                    "exit 1 when the tool reports an error")
+    ap.add_argument("--args", default="{}", help="with --call: the tool's arguments as one JSON object")
+    ap.add_argument("--describe", action="store_true", help="print each tool with its arguments, then exit")
     a = ap.parse_args(argv)
     global ORIGIN
     ORIGIN = a.origin
@@ -895,6 +934,31 @@ def main(argv=None):
         print(f"{SERVER_NAME} {SERVER_VERSION} (wallaby-agent-rules {RULES_VERSION}, core format {CORE_FORMAT})")
         return 0
     allowed = set(TOOLS) if a.tools == "all" else {t.strip() for t in a.tools.split(",") if t.strip() in TOOLS}
+    if a.describe:
+        for name, (_, desc, schema) in TOOLS.items():
+            if name in allowed:
+                props = schema.get("properties", {})
+                req = set(schema.get("required", []))
+                args_ = ", ".join(f"{k}{'' if k in req else '?'}: {v.get('type', 'any')}" for k, v in props.items())
+                print(f"{name}({args_})\n    {desc}")
+        return 0
+    if a.call:
+        if a.call not in allowed:
+            print(f"unknown tool: {a.call} (see --describe)", file=sys.stderr)
+            return 2
+        try:
+            call_args = json.loads(a.args or "{}")
+            if not isinstance(call_args, dict):
+                raise ValueError("not a JSON object")
+        except ValueError as e:
+            print(f"--args must be one JSON object: {e}", file=sys.stderr)
+            return 2
+        try:
+            text, is_err = TOOLS[a.call][0](Memory(a.root), call_args)
+        except Exception as e:  # noqa: BLE001 — same report as over MCP
+            text, is_err = f"{type(e).__name__}: {e}", True
+        print(text)
+        return 1 if is_err else 0
     serve(Memory(a.root), allowed)
     return 0
 

@@ -39,6 +39,7 @@ class ReleaseMetadataTests(unittest.TestCase):
         self.assertEqual(constant(mcp, "RULES_VERSION"), ver)
         self.assertIn("ships with wallaby-agent-rules %s)" % ver, (ROOT / mcp).read_text(encoding="utf-8").splitlines()[1])
         self.assertEqual(constant("extras/memory-cli/wallaby_memory.py", "VERSION"), ver)
+        self.assertEqual(constant("extras/memory-governance/memory_governance.py", "VERSION"), ver)
         npm = json.loads((ROOT / "extras/memory-cli/npm/package.json").read_text(encoding="utf-8"))
         self.assertEqual(npm["version"], ver)
 

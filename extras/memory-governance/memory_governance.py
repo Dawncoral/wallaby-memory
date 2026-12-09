@@ -38,7 +38,7 @@ from collections import Counter, OrderedDict, defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-VERSION = "1.4.5"
+VERSION = "1.5.0"
 SKIP_DIRS = {
     ".git", ".hg", ".svn", ".credentials", ".memory", "node_modules",
     ".venv", "venv", "env", "__pycache__", ".pytest_cache", "dist",
@@ -1133,6 +1133,10 @@ def route_card(root: Path, intent: str, paths=(), events=(), reversible=False, s
     if contradiction_review:
         nxt.append("record a reversed rule with: contradict add --old … --new … --evidence …")
 
+    olds = old_numbers(root, paths) if paths else []
+    if olds:
+        nxt.append("old numbers are still in other files (see OLD NUMBERS): change them, or keep them on purpose; "
+                   "to have verify check them, pass them to --terms with --record")
     card = OrderedDict(
         intent=" ".join((intent or "").split()), paths=paths, config=config, tier=tier, tier_reasons=reasons,
         events=[{"event": n, "by": hit[n]} for n in names], surfaces=surfaces,
@@ -1140,13 +1144,15 @@ def route_card(root: Path, intent: str, paths=(), events=(), reversible=False, s
         reuse=reuse, register=register, components=components,
         premises=shown_premises, premises_note=premises_note, next=nxt,
     )
+    if olds:
+        card["old_numbers"] = olds
     card["_full"] = {"register": list(register), "components": [c["component"] for c in components],
                      "capabilities": [r["capability"] for r in reuse],
                      "premises": [{"id": p["id"], "scope": p["scope"]} for p in premises]}
     if not detail:
         more = {}
-        for key in ("reuse", "components", "premises", "register"):
-            if len(card[key]) > LIST_CAP:
+        for key in ("reuse", "components", "premises", "register", "old_numbers"):
+            if key in card and len(card[key]) > LIST_CAP:
                 more[key] = len(card[key]) - LIST_CAP
                 card[key] = card[key][:LIST_CAP]
         if more:
@@ -1172,6 +1178,11 @@ def render_route(card):
     out.append(f"PREMISES {card['premises_note']}")
     for p in card["premises"]:
         out.append(f"  {p['id']} {p['level']} {p['state'].upper()} {p['scope']}: {p['assertion']}")
+    if card.get("old_numbers"):
+        out.append("OLD NUMBERS changed in these paths since the last commit, still found elsewhere")
+        for o in card["old_numbers"]:
+            where = f"{o['many']} files" if o.get("many") else ", ".join(f"{f['path']}×{f['count']}" for f in o["files"])
+            out.append(f"  \"{o['key']}\" ({', '.join(o['changed_in'])}) -> {where}")
     if card.get("receipt"):
         r = card["receipt"]
         out.append(f"RECEIPT {r['id']} pending" + (f"; {r['matches']} file(s) still hold the old terms" if r.get("matches") else ""))
@@ -1299,6 +1310,195 @@ def cmd_lookup(args):
     for r in result["rows"]:
         print("  " + " | ".join(str(v) for k, v in r.items() if k != "line") + f"  (line {r['line']})")
     return 0
+
+
+# ---------------------------------------------------------------------------
+# 1.5.0 · hints: does this task already have a capability? (memory_read calls this when given task=)
+# ---------------------------------------------------------------------------
+# Two plain rules, no scoring: the task (or a file it points to) names a capability's entry file, so it is the same
+# thing; or a capability's name or one of its trigger words appears in the task as a whole word. Rows a person wrote,
+# words a person chose: the same no-guess contract as lookup. A hint, never a block.
+
+HINT_FILE_BYTES = 64 * 1024
+_IDENT_RE = re.compile(r"[A-Za-z0-9_\-]+\.(?:py|sh|js|mjs|cjs|ts|json|ya?ml|sql|toml|plist)\b")
+_IDENT_COMMON = {"package.json", "config.json", "settings.json", "tsconfig.json", "setup.py", "main.py", "index.js",
+                 "test.py", "__init__.py", "memory_governance.py"}
+
+
+def _idents(text: str) -> set:
+    return {m.group(0).lower() for m in _IDENT_RE.finditer(text or "")} - _IDENT_COMMON
+
+
+def task_hints(root: Path, task: str = "", paths=(), limit: int = 3):
+    task = " ".join((task or "").split())
+    result = OrderedDict(source=CAPS_NAME, task=task[:300], paths=[norm_path(x) for x in paths if x and x.strip()], rows=[])
+    rows = load_caps(root)
+    if rows is None:
+        result["note"] = f"no {CAPS_NAME} in this project"
+        return result
+    named, unread = _idents(task), []
+    for rel in result["paths"]:
+        f = (root / rel).resolve()
+        try:
+            f.relative_to(root.resolve())
+        except ValueError:
+            unread.append(rel)
+            continue
+        if not f.is_file():
+            unread.append(rel)
+            continue
+        try:
+            named |= _idents(f.read_bytes()[:HINT_FILE_BYTES].decode("utf-8", errors="ignore"))
+        except OSError:
+            unread.append(rel)
+    if unread:
+        result["unread"] = unread
+    text = task.lower()
+    already, maybe = [], []
+    for r in rows:
+        name, entry = clean(r["name"]), clean(r["entry"])
+        if not name or _placeholder(name):
+            continue
+        item = OrderedDict(capability=name, state=clean(r.get("state", "")), entry=entry)
+        same = sorted(named & (_idents(entry) | _idents(name)))
+        if same:
+            item.update(kind="already", named=same[:3], line=r["line"])
+            already.append(item)
+            continue
+        if not text:
+            continue
+        hits = sorted({v for v in name_variants(r["name"]) if kw_hit(v, text)}
+                      | {w for w in keywords(r.get("triggers", "")) if kw_hit(w, text)})
+        if hits:
+            item.update(kind="maybe", hits=hits[:4], line=r["line"])
+            maybe.append(item)
+    maybe.sort(key=lambda x: (-len(x["hits"]), x["line"]))
+    result["rows"] = already[:limit] + maybe[:limit]
+    if not result["rows"]:
+        result["note"] = (f"nothing in {CAPS_NAME} matched these words; that does not mean it does not exist "
+                          "(lookup --registry capability --query <word> searches every column)")
+    return result
+
+
+def cmd_hints(args):
+    root = Path(args.target).resolve()
+    result = task_hints(root, args.task, args.paths, args.limit)
+    if args.json:
+        print(json.dumps(result, ensure_ascii=False))
+        return 0
+    for r in result["rows"]:
+        why = ("names its entry " + ", ".join(r["named"])) if r["kind"] == "already" else ("matched " + ", ".join(r["hits"]))
+        label = "ALREADY THERE" if r["kind"] == "already" else "MAYBE"
+        print(f"{label} {r['capability']} [{r['state']}] {r['entry']} — {why} (line {r['line']})")
+    if result.get("note"):
+        print(result["note"])
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# 1.5.0 · old numbers: a number you changed may still sit in other files (route --paths reports them)
+# ---------------------------------------------------------------------------
+# Compare each changed file with its last commit; where one number replaced another, take the old number with the
+# word next to it as a key ("10 tools", "version 0.5.2") and look for the key in the project's current files.
+# Only numbers: a rewording is not caught. Dates and times change every day and are skipped; so are numbers inside
+# identifiers and files that record history (LOG.md, CHANGELOG, PROPOSALS.md).
+
+OLD_NUMBER_MAX_FILES = 8
+_NUM_WORD = re.compile(r"[0-9]+(?:[.,][0-9]+)*%?|[A-Za-z]+|\S")
+_DATEISH = re.compile(r"\d{1,2}:\d{2}|\d{4}-\d{1,2}-\d{1,2}|(?<![\d.])\d{1,2}-\d{1,2}(?![\d.])|(?<![\d.])(?:19|20)\d{2}(?![\d.])")
+_HISTORY_NAMES = ("LOG.md", "CHANGELOG", "PROPOSALS.md")
+_KEY_STOP = {"the", "and", "has", "have", "had", "are", "was", "were", "with", "for", "all", "about", "only", "than",
+             "from", "into", "over", "under", "its", "our", "their", "this", "that", "these", "those", "each", "every",
+             "more", "less", "some", "any", "now", "also", "just", "out", "per", "not", "but", "you", "your"}
+
+
+def _history_file(rel: str) -> bool:
+    name = rel.rsplit("/", 1)[-1]
+    return any(name.startswith(h) for h in _HISTORY_NAMES) or rel.startswith("LOG/") or "/LOG/" in rel
+
+
+def old_number_keys(old_line: str, new_line: str) -> set:
+    import difflib
+    a = [(m.group(0), m.start(), m.end()) for m in _NUM_WORD.finditer(old_line)]
+    b = [m.group(0) for m in _NUM_WORD.finditer(new_line)]
+    is_num = lambda t: t[:1].isdigit()
+    out = set()
+    sm = difflib.SequenceMatcher(None, [t[0] for t in a], b, autojunk=False)
+    for tag, i1, i2, j1, j2 in sm.get_opcodes():
+        if tag != "replace" or i2 - i1 != 1 or j2 - j1 != 1:
+            continue                                   # rewritten around the number: a rewording, not a number change
+        old, s0, e0 = a[i1]
+        if not (is_num(old) and is_num(b[j1])) or old == b[j1] or len(old) > 12:
+            continue
+        before, after = old_line[s0 - 1:s0], old_line[e0:e0 + 1]
+        if (re.match(r"[A-Za-z_]", before) and before not in "vV") or re.match(r"[A-Za-z_]", after):
+            continue                                   # part of an identifier, a hash or a name
+        if _DATEISH.search(old_line[max(0, s0 - 6):e0 + 6]):
+            continue
+        prev = next((t for t in reversed(a[:i1]) if not t[0].isspace()), None)
+        nxt = next((t for t in a[i1 + 1:] if not t[0].isspace()), None)
+        if nxt and nxt[0].isalpha() and len(nxt[0]) >= 3 and nxt[0].lower() not in _KEY_STOP:
+            out.add(old_line[s0:nxt[2]])
+        if prev and prev[0].isalpha() and len(prev[0]) >= 3 and prev[0].lower() not in _KEY_STOP:
+            out.add(old_line[prev[1]:e0])
+    return out
+
+
+def _changed_line_pairs(old_text: str, new_text: str):
+    import difflib
+    a, b = old_text.split("\n"), new_text.split("\n")
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
+        if tag == "replace" and (i2 - i1) == (j2 - j1):
+            for x, y in zip(a[i1:i2], b[j1:j2]):
+                if len(x) < 4000 and len(y) < 4000:
+                    yield x, y
+
+
+def _last_commit_text(root: Path, rel: str):
+    try:
+        r = subprocess.run(["git", "--no-optional-locks", "-C", str(root), "show", f"HEAD:./{rel}"],
+                           capture_output=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return r.stdout.decode("utf-8", errors="replace") if r.returncode == 0 else None
+
+
+def old_numbers(root: Path, paths):
+    """[{key, from, files: [{path, count}] or many: N}] for numbers changed in paths since the last commit."""
+    keys = OrderedDict()
+    for rel in paths:
+        rel = norm_path(rel)
+        f = root / rel
+        if _history_file(rel) or f.suffix.lower() not in TEXT_EXTS or not f.is_file():
+            continue
+        old = _last_commit_text(root, rel)
+        if old is None:
+            continue
+        try:
+            new = f.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        for x, y in _changed_line_pairs(old, new):
+            for k in sorted(old_number_keys(x, y)):
+                keys.setdefault(k, [])
+                if rel not in keys[k]:
+                    keys[k].append(rel)
+    if not keys:
+        return []
+    matches, _, _ = scan(root, list(keys))
+    out = []
+    for k, sources in keys.items():
+        files = [{"path": m["path"], "count": m["count"]} for m in matches
+                 if k in m["terms"] and not _history_file(m["path"])]
+        if not files:
+            continue
+        item = OrderedDict(key=k, changed_in=sources)
+        if len(files) > OLD_NUMBER_MAX_FILES:
+            item["many"] = len(files)
+        else:
+            item["files"] = files
+        out.append(item)
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -4290,7 +4490,7 @@ def cmd_harvest(args):
 # Help that an agent can act on without reading this file: three groups, and one copyable example per command.
 _RUN = "python3 scripts/memory_governance.py"
 HELP_GROUPS = """commands by how often you need them:
-  daily       write, id, route, verify, lookup, doctor
+  daily       write, id, route, verify, lookup, hints, doctor
   now & then  profile, split, map, rules, upgrade, init, events, audit
   advanced    premise, contradict, impact (older form of route --terms --record)
 every command takes --help, which ends with an example you can copy."""
@@ -4305,6 +4505,7 @@ HELP_EXAMPLES = {
     "route": f'{_RUN} route "rename old-name to new-name" --paths docs/pricing.md --terms old-name --record',
     "profile": f"{_RUN} profile check   |   {_RUN} profile harvest --advance",
     "lookup": f'{_RUN} lookup --registry capability --query "backup restore"',
+    "hints": f'{_RUN} hints --task "write a script that finds stale files" --paths docs/plan.md',
     "audit": f"{_RUN} audit",
     "map": f"{_RUN} map sync",
     "rules": f"{_RUN} rules sync --check",
@@ -4389,6 +4590,11 @@ def build_parser():
     lookup_p.add_argument("--limit", type=int, default=10)
     lookup_p.add_argument("--detail", action="store_true")
     lookup_p.add_argument("--json", action="store_true")
+    hints = sub.add_parser("hints", help="capabilities this task may already have (names an entry, or uses a trigger word)")
+    hints.add_argument("--task", default="", help="the task in the user's words")
+    hints.add_argument("--paths", nargs="*", default=[], help="files the task points to; entry file names inside them count")
+    hints.add_argument("--limit", type=int, default=3)
+    hints.add_argument("--json", action="store_true")
     audit = sub.add_parser("audit", help="unregistered capabilities, ghost entries, orphans, stubs, volumes, rules")
     audit.add_argument("--json", action="store_true")
     audit.add_argument("--rules", action="store_true", help="JSON for the agent: instruction files, baseline, "
@@ -4538,6 +4744,8 @@ def main(argv=None):
             return cmd_profile(args)
         if args.command == "lookup":
             return cmd_lookup(args)
+        if args.command == "hints":
+            return cmd_hints(args)
         if args.command == "audit":
             return cmd_audit(args)
         if args.command == "map":

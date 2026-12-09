@@ -25,12 +25,14 @@ Claude Code: `claude mcp add wallaby-memory -- python3 /abs/path/wallaby_memory_
 | `--root PATH` | Project folder with the memory files. Falls back to `$WALLABY_MEMORY_ROOT`, then the current directory. |
 | `--tools a,b` | Expose only these tools. A workbench that writes its own log can run `--tools memory_read,memory_locate,memory_propose`. |
 | `--origin ID` | Tag every proposal with the work that made it, for example a task id. Falls back to `$WALLABY_MEMORY_ORIGIN`. |
+| `--call TOOL --args JSON` | Run one tool once and print its text. Useful in a script or in a client without MCP: `python3 wallaby_memory_mcp.py --root . --call memory_read --args '{"task": "add a csv export"}'`. Exit code 1 means the tool reported an error, 2 a bad call. |
+| `--describe` | Print each tool with its arguments, then exit. |
 
 ## Tools
 
 | Tool | Protocol step | What it does |
 |---|---|---|
-| `memory_read` | session start | Returns `MEMORY.md` and `NOW.md`, the file version, and the conflict rule: files beat memory, memory beats inference. It ends with a status block of at most 600 bytes: work in flight and the oldest item's age, proposals waiting, the memory budget, whether an upgrade is due, and the fingerprints for `memory_changes`. No `memory_status` call is needed at the start. |
+| `memory_read` | session start | Returns `MEMORY.md` and `NOW.md`, the file version, and the conflict rule: files beat memory, memory beats inference. It ends with a status block of at most 600 bytes: work in flight and the oldest item's age, proposals waiting, the memory budget, whether an upgrade is due, and the fingerprints for `memory_changes`. No `memory_status` call is needed at the start. Pass `task` (the user's words) and, optionally, `paths` (files the task points to) to add a block of `CAPABILITIES.md` rows that may already cover the task: `Already there` when the task or one of the files names a row's entry file, `Maybe` when a row's name or trigger word appears in the task as a whole word. It is a hint from rows a person wrote and never stops the call. No match does not mean the capability is missing. |
 | `memory_locate` | check INDEX.md first; before you say done | Returns the `INDEX.md` rows that match, including rows in the `INDEX/` parts it points to, and the topic's latest state: the newest lines from `NOW.md`, `MEMORY.md`, `LOG.md` with its volumes, and `PROPOSALS.md`, at most five per file and about 1.5 KB in all. It marks lines that say done and warns when NOW.md and LOG.md disagree. If a whole query finds nothing, it says so instead of widening the search. INDEX.md rows still need every word. It never guesses a path. |
 | `memory_propose` | trust-building | Queues a dated fact in `PROPOSALS.md`. A source is required. It never writes `MEMORY.md`; a person promotes it. |
 | `memory_note` | "note this" | Adds one dated line at the top of this month in `LOG.md`. |

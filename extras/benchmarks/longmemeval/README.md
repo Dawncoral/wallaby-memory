@@ -27,7 +27,7 @@ OPENAI_API_KEY=...    python3 judge.py --ws ws/ --out results/opus --retry
 
 - **`prepare.py`** downloads the cleaned S file from Hugging Face and stops if its sha256 differs from the file we used. You can also point `--data` at a copy you already have. Each question becomes a small project: `history.md` holds one entry per chat session, newest first, under a heading `### D-<seq> · <date> · <first user message>`. `.memory/entry_files.json` registers it.
 - **`run.py`** gives the reader one fresh conversation per question and two tools, `memory_locate` and `memory_section`, with up to 30 rounds. The system prompt and tool descriptions are the ones our Opus run used, word for word, except for the file name. That is why the locate description mentions sources a benchmark project does not have. Widening is on, as in that run: a query that matches nothing is answered for fewer words, and the answer says which words it dropped. Results go to `answers.jsonl`. A stopped run resumes where it stopped. `--dry-run` builds the first request and sends nothing.
-- **`judge.py`** uses the official judge prompts, copied unchanged from LongMemEval's `evaluate_qa.py`, with the official settings. The default judge is `gpt-4o-2024-08-06`; any OpenAI-compatible model can stand in with `--url` and `--model`, and each record keeps the model that answered.
+- **`judge.py`** uses the official judge prompts, copied unchanged from LongMemEval's `evaluate_qa.py`, with the official settings. The default judge is `gpt-4o-2024-08-06`; any OpenAI-compatible model can stand in with `--url` and `--model`, and each record keeps the model that answered. A judge that reasons first needs `--max-tokens 1024 --effort low`; Kimi K3.1 Pro also needs `--temperature 1`, the only one it accepts.
 - **`report.py`** writes `report.md` and `report.json`: both scores, the score per question type, the abstention questions, how many evidence sessions the reader read, rounds, errors and cost.
 
 ## Presets
@@ -47,6 +47,21 @@ Keys are read from environment variables only. The kit never writes or prints th
 - **With retry**: the questions judged wrong are answered once more at a higher reasoning effort and output limit, with no added rules, and judged again. A retry judged correct counts.
 
 Report both, and say how the retry was done. Our published 96.0% includes two retry rounds, and its second round added three prompt lines; the kit's retry adds none.
+
+## Our run with this kit
+
+On 2026-12-10 we ran the kit as it is here: the `opus` preset as the reader, and Kimi K3.1 Pro as the judge with `--url https://api.moonshot.cn/v1/chat/completions --model kimi-k3.1-pro --key-env MOONSHOT_API_KEY --effort low --max-tokens 1024 --temperature 1` [measured].
+
+| Score | Result |
+|---|---|
+| First pass | 482/500, 96.4% |
+| With retry: 18 answered again at effort max, 12 then judged correct | 494/500, 98.8% |
+
+No answer ended in an error, and no question hit the 30-round limit. The estimate at list prices was $36.90 for the answers, $6.61 for the retry and $0.50 for the judge.
+
+We read the 12 retries the judge passed. Ten now match the expected answer. The other two say nearly what the first pass said, so the judge changed its mind, not the reader; without them the score with retry is 492/500.
+
+Our internal run of 2026-12-08, with the same reader and judge, scored 481/500 on the first pass. In both runs, 477 questions were right and 14 wrong. This is one run, and its judge is not the official GPT-4o.
 
 ## What it costs
 

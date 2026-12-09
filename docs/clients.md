@@ -1,10 +1,30 @@
-<!-- wallaby-agent-rules 1.4.5 -->
+<!-- wallaby-agent-rules 1.5.0 -->
 # Clients: the memory MCP entry
 
 The memory files are the integration: an agent that reads `AGENTS.md` (or
 `CLAUDE.md`, `GEMINI.md`, `.cursorrules`) needs no MCP server. The optional
 `wallaby-memory` MCP server is for clients that cannot load an entry file, or
 that want the read, locate, and propose tools in their tool list.
+
+## The one-command way
+
+`wallaby-memory init` (see [Quickstart](quickstart.md#one-command)) adds the
+entry to the project-level config of each client it finds in the project. It
+keeps a backup of any config it changes, and `wallaby-memory restore` puts the
+backups back.
+
+| Client | File | Where the entry goes |
+|---|---|---|
+| Claude Code | `.mcp.json` | `mcpServers` |
+| Cursor | `.cursor/mcp.json` | `mcpServers` |
+| VS Code | `.vscode/mcp.json` | `servers`, with `"type": "stdio"` |
+| Codex | `.codex/config.toml` | a `[mcp_servers.wallaby-memory]` table |
+| Gemini CLI | `.gemini/settings.json` | `mcpServers` |
+| Antigravity | `.agents/mcp_config.json`, only with `--hosts antigravity` | `mcpServers` |
+
+[`extras/memory-cli/`](../extras/memory-cli/) lists what each client still asks
+of you and which ones we have tested. The rest of this page is the manual way,
+for a clone or for a client that is not in the table.
 
 ## Generate the entry
 
@@ -46,7 +66,8 @@ the whole file would drop the other servers.
 | Claude Code | The project or user MCP configuration for the client |
 | Claude Desktop | `claude_desktop_config.json` |
 | Cursor | `.cursor/mcp.json` (project) or the user MCP file |
-| Gemini CLI | The client's MCP settings file |
+| Gemini CLI | `.gemini/settings.json` (project) or `~/.gemini/settings.json` (user) |
+| Antigravity | `.agents/mcp_config.json` (workspace) or `~/.gemini/config/mcp_config.json` |
 | Codex and other CLI agents | The client's own MCP configuration |
 
 These locations change between client releases. The command that matters is
@@ -90,7 +111,11 @@ path directly; no tool call is required.
   through the governance CLI when the project has `.memory/`, so each write is
   checked and recorded. Proposals still wait for a person in `PROPOSALS.md`.
 - `--tools memory_locate` limits the tool list, for a workbench that should
-  only look things up.
+  only look things up. `memory_section`, which reads one section of a file by
+  heading or line, is off by default; `--tools all,memory_section` adds it.
+- In a project with domains (`.memory/domains.json`), `memory_read` with
+  `paths` also returns the domain each path belongs to, with its doc and its
+  recent lines, at most 2 KB.
 - The server's version and the installed memory files' version are reported
   separately by `memory_status`. On macOS and Linux, the server reloads an updated
   `wallaby_memory_mcp.py` on the next request, with no reconnect after the first

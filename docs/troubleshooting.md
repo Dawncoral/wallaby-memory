@@ -1,9 +1,35 @@
-<!-- wallaby-agent-rules 1.4.5 -->
+<!-- wallaby-agent-rules 1.5.0 -->
 # Troubleshooting the first success
 
 `quickstart.py` reports a failure as four lines: the stage, the file, the
 detail, and a next command. It returns 2 for `init` and `mcp-config` failures,
 and 1 for a failed `demo`. It never prints a traceback for an expected failure.
+
+## `wallaby-memory init` ends with `Doctor: FAIL`
+
+The lines above it name the check that failed:
+
+- `governance doctor:` the memory files or `.memory/` have a finding. Run
+  `python3 scripts/memory_governance.py --target . doctor` for the details.
+- `mcp server:` the copied server did not answer the handshake. Run
+  `python3 scripts/wallaby_memory_mcp.py --root . --version`; it should print
+  one line and exit 0.
+- `[client] <file>: entry differs from this project`: the file already had a
+  `wallaby-memory` entry that points somewhere else, so `init` left it alone.
+  Fix or remove that entry by hand and run `wallaby-memory connect`.
+
+If `init` cannot parse a config, for example a `.gemini/settings.json` or
+`.vscode/mcp.json` with comments in it, it leaves the file alone and prints the
+entry to add by hand. `doctor` reports the file as not checked; that alone does
+not fail it. `wallaby-memory restore` puts back every config it changed and
+removes the files it created.
+
+## The server is configured but the client does not show it
+
+Most clients ask once before they start a project's servers. Claude Code asks
+you to approve the server. Cursor adds it switched off. VS Code, Codex and
+Gemini CLI start it only after you trust the folder. `init` prints the step
+for each client it wrote to.
 
 ## `init` fails at `preflight`
 
@@ -114,6 +140,4 @@ index.
 
 ## `GEMINI.md` entries
 
-`GEMINI.md` is supported. Both health-check copies include it in their root whitelists and entry-file lists, so a `.gemini/` target can finish `init`, `demo`, and `doctor` without a false stray-root warning.
-
-No special case needed.
+`GEMINI.md` is supported. Both health-check copies include it in their root whitelists and entry-file lists, so a `.gemini/` target can finish `init`, `demo`, and `doctor` without a false stray-root warning. `wallaby-memory init` treats `GEMINI.md` or `.gemini/` as a sign that the project uses Gemini CLI and writes `.gemini/settings.json`.

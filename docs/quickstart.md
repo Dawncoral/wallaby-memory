@@ -1,8 +1,24 @@
-<!-- wallaby-agent-rules 1.4.5 -->
+<!-- wallaby-agent-rules 1.5.0 -->
 # Quickstart: the first success, offline
 
 Run the fictional demo first, then initialize your own project and check it.
 The demo needs no model, API key, network, or git repository.
+
+## One command
+
+```bash
+uvx wallaby-memory init      # with uv
+npx wallaby-memory init      # with Node.js; also needs Python 3.9 or newer
+```
+
+Run it at the project root. It creates the memory files and the governance
+CLI, copies the Memory MCP server into `scripts/`, and adds a `wallaby-memory`
+entry to the project-level config of each client the project uses. It ends
+with `Doctor: PASS`, then lists the one step each client still asks of you,
+such as approving the server or trusting the folder. The clients, the files
+it writes and how to undo it are in [`extras/memory-cli/`](../extras/memory-cli/).
+
+The rest of this page does the same setup from a clone of this repository.
 
 ```bash
 # 1. run the fictional example in a temporary copy
@@ -97,6 +113,7 @@ entry below adds the same read and locate operations as tools.
 
 ## The optional MCP entry
 
+`wallaby-memory init` writes this entry for the clients it finds. From a clone,
 `mcp-config --print` prints one `mcpServers` entry; it does not scan or write
 client configuration:
 
@@ -126,7 +143,8 @@ call `memory_read`, then use `memory_locate` for the real decision above. See
 
 ## Limits
 
-- Python 3.9 or newer. Nothing is installed with pip or npm.
+- Python 3.9 or newer. A clone needs nothing from pip or npm; `uvx` and `npx`
+  fetch the `wallaby-memory` package.
 - No devcontainer, Codespaces, Node, Go, vector store, semantic index, or model
   summarization.
 - `init` does not index or repair a project's existing files; it only adds the
@@ -136,5 +154,5 @@ call `memory_read`, then use `memory_locate` for the real decision above. See
 - The CI matrix in
   [`.github/workflows/quickstart.yml`](../.github/workflows/quickstart.yml)
   covers Ubuntu, macOS, and Windows on Python 3.9 and 3.12. The hot-reload
-  test runs on POSIX and prints an explicit skip on Windows. This workflow was
-  added with this package; it has not been run on GitHub yet.
+  test runs on POSIX and prints an explicit skip on Windows. It runs on every
+  push and pull request.

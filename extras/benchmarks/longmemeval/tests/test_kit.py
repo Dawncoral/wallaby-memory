@@ -191,8 +191,10 @@ class KitTest(unittest.TestCase):
     def test_judge_retry_and_report(self):
         lc.post_json = FakeAPI("anthropic", answer="I don't know.")
         self.run_cli(run, "--preset", "opus", "--ws", self.ws, "--out", self.out, "--workers", "1")
-        lc.post_json = FakeAPI("judge")
+        judged = FakeAPI("judge")
+        lc.post_json = judged
         self.run_cli(judge, "--ws", self.ws, "--out", self.out)
+        self.assertEqual({(b["temperature"], b["max_tokens"], "reasoning_effort" in b) for b in judged.bodies}, {(0.0, 10, False)})
         labels = {j["question_id"]: j["label"] for j in lc.read_jsonl(os.path.join(self.out, "judge.jsonl"))}
         self.assertEqual(labels, {"q1": False, "q2_abs": False, "q3": False})
         fake = FakeAPI("anthropic", answer="Biscuit, or the information provided is not enough.")
@@ -200,8 +202,11 @@ class KitTest(unittest.TestCase):
         self.run_cli(run, "--preset", "opus", "--ws", self.ws, "--out", self.out, "--retry-wrong", "--ids", "q1,q2_abs")
         self.assertEqual({b["output_config"]["effort"] for b in fake.bodies}, {"max"})
         self.assertEqual({b["max_tokens"] for b in fake.bodies}, {32000})   # the first pass used 16000
-        lc.post_json = FakeAPI("judge")
-        self.run_cli(judge, "--ws", self.ws, "--out", self.out, "--retry")
+        judged = FakeAPI("judge")
+        lc.post_json = judged
+        self.run_cli(judge, "--ws", self.ws, "--out", self.out, "--retry", "--temperature", "1", "--effort", "low",
+                     "--max-tokens", "1024")
+        self.assertEqual({(b["temperature"], b["max_tokens"], b["reasoning_effort"]) for b in judged.bodies}, {(1.0, 1024, "low")})
         _, md = self.run_cli(report, "--ws", self.ws, "--out", self.out)
         with open(os.path.join(self.out, "report.json"), encoding="utf-8") as f:
             rep = json.load(f)

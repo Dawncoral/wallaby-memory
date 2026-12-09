@@ -2,7 +2,7 @@
 # wallaby-agent-rules 1.5.0 (memory-cli, not released)
 """wallaby_memory.py — one command to set up wallaby-agent-rules in a project.
 
-  wallaby-memory init      [--target DIR] [--hosts auto|none|claude,cursor,vscode,codex,antigravity] [--dry-run]
+  wallaby-memory init      [--target DIR] [--hosts auto|none|claude,cursor,vscode,codex,gemini,antigravity] [--dry-run]
   wallaby-memory connect   [--target DIR] [--hosts ...] [--dry-run]     # only the MCP part of init
   wallaby-memory doctor    [--target DIR]
   wallaby-memory restore   [--target DIR]                               # undo what connect wrote
@@ -54,6 +54,7 @@ HOSTS = {
     "cursor": (Path(".cursor") / "mcp.json", "json", (".cursor",)),
     "vscode": (Path(".vscode") / "mcp.json", "vscode", (".vscode",)),
     "codex": (Path(".codex") / "config.toml", "toml", (".codex",)),
+    "gemini": (Path(".gemini") / "settings.json", "json", (".gemini", "GEMINI.md")),
     "antigravity": (Path(".agents") / "mcp_config.json", "json", ()),      # explicit --hosts only; see NEXT_STEP
 }
 
@@ -67,8 +68,11 @@ NEXT_STEP = {
               "Extensions view.",
     "codex": "Codex: it reads .codex/config.toml only in a trusted project. Run `codex` here and trust the "
              "project once.",
-    "antigravity": "Antigravity: we have not tested this file with Antigravity. Reload the window and check that "
-                   "wallaby-memory appears among its MCP servers.",
+    "gemini": "Gemini CLI: run `gemini` in this project and trust the folder when it asks. Until then it lists "
+              "wallaby-memory as disabled.",
+    "antigravity": "Antigravity: open the project and check that wallaby-memory is among its MCP servers. "
+                   "Antigravity CLI 1.5.25 did not read this file in our check; if the server is missing, add the same "
+                   "entry to ~/.gemini/config/mcp_config.json yourself.",
 }
 
 
@@ -366,8 +370,9 @@ def doctor(root: Path) -> int:
             try:
                 found = (json.loads(text).get(key) or {}).get(SERVER_NAME)
             except (ValueError, AttributeError):
-                print("[%s] %s is not valid JSON" % (host, rel.as_posix()))
-                ok = False
+                # Some clients allow comments in these files (Gemini CLI, VS Code). init left such a file alone and
+                # printed the entry to add by hand, so there is nothing of ours here to check.
+                print("[%s] %s: not plain JSON, not checked; make sure it has the wallaby-memory entry" % (host, rel.as_posix()))
                 continue
             if found is None:
                 continue

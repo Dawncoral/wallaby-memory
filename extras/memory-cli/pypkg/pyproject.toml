@@ -6,7 +6,7 @@ description = "One command to give a project's AI a long-term memory: plain Mark
 readme = "README.md"
 requires-python = ">=3.9"
 license-files = ["LICENSE"]
-keywords = ["mcp", "memory", "ai-agents", "claude-code", "cursor", "codex", "agents-md"]
+keywords = ["mcp", "memory", "ai-agents", "claude-code", "cursor", "codex", "gemini-cli", "agents-md"]
 classifiers = [
     "Programming Language :: Python :: 3",
     "Environment :: Console",

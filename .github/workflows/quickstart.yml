@@ -52,6 +52,9 @@ jobs:
       - name: Demo
         run: python extras/memory-governance/quickstart.py demo
 
+      - name: Two agents and a growing project
+        run: python examples/growing-project/demo.py
+
       - name: Clean directory init, doctor, and weekly checks
         shell: bash
         run: |

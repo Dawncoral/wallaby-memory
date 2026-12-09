@@ -56,7 +56,9 @@ python3 extras/memory-governance/quickstart.py --target /path/to/your-project mc
 
 详见[快速开始](docs/quickstart.md)、[客户端接入](docs/clients.md)和[排障](docs/troubleshooting.md)。
 
-**实测证据**：我们的记忆读取方案在 LongMemEval-S 上使用 Kimi K3.1 Pro 取得 **96.0%**；在同题 162 道对照中，按 Moonshot 刊例估算的读者成本降低 **84%**。[查看方法与边界](https://wallabytoken.com/blog/p/longmemeval-s-kimi-k31-pro)。上面的离线示例是冒烟验证，不代表基准分数开箱即可复现。
+**实测证据**：我们的记忆读取方案在 LongMemEval-S 上使用 Kimi K3.1 Pro 取得 **96.0%**；在同题 162 道对照中，按 Moonshot 刊例估算的读者成本降低 **84%**。[查看方法与边界](https://wallabytoken.com/blog/p/longmemeval-s-kimi-k31-pro)。上面的离线示例是冒烟验证，不是基准本身。
+
+**自己复测**：[`extras/benchmarks/longmemeval/`](extras/benchmarks/longmemeval/) 用同样两个读取工具、你自己的 API key 和官方判分提示词跑 LongMemEval-S。我们 2026-12-10 用它跑了一场：读者 Claude Opus 5.5，裁判 Kimi K3.1 Pro，第一遍 **482/500**，判错的 18 道再答一遍后 **494/500**。这只是一场；读者和裁判都与上面 96.0% 那场不同，两个数不能直接比。按列表价估算约 44 美元。
 
 ## 30 秒看懂
 
@@ -189,6 +191,7 @@ python3 scripts/memory_governance.py doctor
 - [`extras/memory-governance/`](extras/memory-governance/)——通过一个零依赖 CLI 提供传导、前提检查、矛盾历史、验收回执、改动路由、登记审计、地图同步、记忆分裂与领域分裂、受检写入、事件日志与编号计数器。
 - [`extras/memory-cli/`](extras/memory-cli/)——`uvx wallaby-memory` 和 `npx wallaby-memory` 背后的一条命令安装：记忆文件、治理 CLI、Memory MCP 服务器和项目级客户端配置一步到位，带握手自检和 `restore` 撤回。
 - [`extras/memory-mcp/`](extras/memory-mcp/)——把同一套记忆文件做成 MCP 服务器：读取、查找、提议、记日志、查能力表、为改动出路由卡；写入先脱敏，提议不进 MEMORY.md。
+- [`examples/growing-project/`](examples/growing-project/)——两个 agent 共用一个项目的记忆一个月。命令行把其中一个 agent 一直在内部改动的目录提名出来，`apply --confirm` 把它升格成领域；之后下一个要改它的 agent 调 `memory_read`，会拿到领域文档和近况。离线，一条命令。
 - [`extras/benchmarks/longmemeval/`](extras/benchmarks/longmemeval/)——用 Memory MCP 的两个读取工具复跑 LongMemEval-S：落题、用你自己的 API key 作答、按官方提示词判分，报一遍跑完和含错题重答两个分数。
 - [`skills/agent-memory-rules/`](skills/agent-memory-rules/)——整套系统打包成可安装的 agent 技能（SKILL.md + 两个检查脚本），适配 Hermes 及任何认 SKILL.md 约定的工具。
 - [`extras/skill-forge/`](extras/skill-forge/)——Skill Forge：技能本身的生命周期治理。需求推导、按实测规格生成、故障台账、优化回路——MCP 服务器、提示词包、SKILL.md 技能三种形态。

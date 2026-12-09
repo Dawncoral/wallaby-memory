@@ -155,6 +155,38 @@ class HostFormatTests(Base):
         self.assertEqual(data["inputs"], [])
         self.assertIn("wallaby-memory", data["servers"])
 
+    def test_gemini_cli_project_settings(self):
+        (self.root / "GEMINI.md").write_text("# rules\n", encoding="utf-8")
+        (self.root / ".gemini").mkdir()
+        mine = {"general": {"vimMode": True}, "mcpServers": {"other": {"command": "x"}}}
+        (self.root / ".gemini/settings.json").write_text(json.dumps(mine), encoding="utf-8")
+        rc, out, _ = run("connect", "--target", str(self.root))
+        self.assertEqual(rc, 0, msg=out)
+        data = json.loads((self.root / ".gemini/settings.json").read_text(encoding="utf-8"))
+        self.assertEqual((data["general"], data["mcpServers"]["other"]), (mine["general"], mine["mcpServers"]["other"]))
+        self.assertEqual(data["mcpServers"]["wallaby-memory"]["args"][1:], ["--root", str(self.root.resolve())])
+        self.assertIn("Gemini CLI: run `gemini` in this project", out.split("Next, in each client:", 1)[1])
+        self.assertFalse((self.root / ".mcp.json").exists())          # GEMINI.md is not a Claude marker
+        rc, out, _ = run("restore", "--target", str(self.root))
+        self.assertEqual(json.loads((self.root / ".gemini/settings.json").read_text(encoding="utf-8")), mine)
+
+    def test_a_config_with_comments_is_left_alone_and_does_not_fail_doctor(self):
+        (self.root / ".gemini").mkdir()
+        commented = '{\n  // my theme\n  "ui": {"theme": "GitHub"}\n}\n'
+        (self.root / ".gemini/settings.json").write_text(commented, encoding="utf-8")
+        rc, out, _ = run("init", "--target", str(self.root))
+        self.assertEqual(rc, 0, msg=out)
+        self.assertIn("could not be parsed", out)
+        self.assertIn(".gemini/settings.json: not plain JSON, not checked", out)
+        self.assertIn("\nDoctor: PASS\n", out)
+        self.assertEqual((self.root / ".gemini/settings.json").read_text(encoding="utf-8"), commented)
+
+    def test_gemini_md_alone_is_enough_to_wire_gemini_cli(self):
+        (self.root / "GEMINI.md").write_text("# rules\n", encoding="utf-8")
+        rc, out, _ = run("init", "--target", str(self.root))
+        self.assertEqual(rc, 0, msg=out)
+        self.assertIn("wallaby-memory", json.loads((self.root / ".gemini/settings.json").read_text(encoding="utf-8"))["mcpServers"])
+
     def test_agents_directory_alone_does_not_pull_in_antigravity(self):
         (self.root / ".agents").mkdir()
         rc, out, _ = run("connect", "--target", str(self.root))

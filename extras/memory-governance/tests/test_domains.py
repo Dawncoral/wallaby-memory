@@ -334,5 +334,16 @@ class Propose(Base):
         self.assertEqual((p["source"], p["changes"]), ("none", 0))
 
 
+
+class GrowingProjectDemo(unittest.TestCase):
+    def test_the_example_passes(self):
+        demo = Path(__file__).resolve().parents[3] / "examples" / "growing-project" / "demo.py"
+        r = subprocess.run([sys.executable, str(demo)], capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", timeout=300, env=dict(os.environ, PYTHONIOENCODING="utf-8"))
+        self.assertEqual(r.returncode, 0, msg=r.stdout[-3000:] + r.stderr[-2000:])
+        self.assertTrue(r.stdout.rstrip().endswith("Demo: PASS"), msg=r.stdout[-2000:])
+        self.assertIn("nominated: web", r.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()

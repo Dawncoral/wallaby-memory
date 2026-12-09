@@ -10,6 +10,8 @@ Usage:
   OPENAI_API_KEY=... python3 judge.py --ws ws/ --out results/opus                 # answers.jsonl -> judge.jsonl
   OPENAI_API_KEY=... python3 judge.py --ws ws/ --out results/opus --retry         # retry.jsonl -> judge_retry.jsonl
   a judge that reasons first needs room to answer: --max-tokens 1024 --effort low
+  Kimi K3.1 Pro as the judge, as in our Opus run: --url https://api.moonshot.cn/v1/chat/completions
+    --model kimi-k3.1-pro --effort low --max-tokens 1024 --temperature 1 (it accepts no other temperature)
 Only answers not yet judged (or changed since) are sent."""
 import argparse
 import concurrent.futures as cf
@@ -53,6 +55,8 @@ def main(argv=None):
     ap.add_argument("--key-env", dest="key_env", default="OPENAI_API_KEY")
     ap.add_argument("--max-tokens", dest="max_tokens", type=int, default=10)
     ap.add_argument("--effort", help="reasoning effort, for a judge that reasons (not sent by default)")
+    ap.add_argument("--temperature", type=float, default=0.0,
+                    help="0 as in the official script; some reasoning models accept only 1")
     ap.add_argument("--price", default="2.5,10", help="in,out list prices per million tokens, for the estimate")
     ap.add_argument("--workers", type=int, default=6)
     a = ap.parse_args(argv)
@@ -70,7 +74,7 @@ def main(argv=None):
                                      abstention="_abs" in str(r["question_id"]))
         rec = {"question_id": r["question_id"], "hyp_sha": lc.sha16(r["hypothesis"]), "judge_model": a.model,
                "prompt_tokens": 0, "completion_tokens": 0, "cost_usd": 0.0, "error": ""}
-        body = {"model": a.model, "messages": [{"role": "user", "content": prompt}], "n": 1, "temperature": 0,
+        body = {"model": a.model, "messages": [{"role": "user", "content": prompt}], "n": 1, "temperature": a.temperature,
                 "max_tokens": a.max_tokens}
         if a.effort:
             body["reasoning_effort"] = a.effort

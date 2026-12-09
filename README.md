@@ -59,7 +59,9 @@ python3 extras/memory-governance/quickstart.py --target /path/to/your-project mc
 
 See [the quickstart](docs/quickstart.md), [client setup](docs/clients.md), and [troubleshooting](docs/troubleshooting.md).
 
-**Field evidence:** our memory-reading setup reached **96.0% on LongMemEval-S with Kimi K3.1 Pro**, and had **84% lower reader cost than full context in our 162-question control, at Moonshot list rates**. [Read the method and limits](https://wallabytoken.com/blog/p/longmemeval-s-kimi-k31-pro). The offline demo above is a smoke test, not a claim that the benchmark reproduces out of the box.
+**Field evidence:** our memory-reading setup reached **96.0% on LongMemEval-S with Kimi K3.1 Pro**, and had **84% lower reader cost than full context in our 162-question control, at Moonshot list rates**. [Read the method and limits](https://wallabytoken.com/blog/p/longmemeval-s-kimi-k31-pro). The offline demo above is a smoke test, not the benchmark.
+
+**Rerun it yourself:** [`extras/benchmarks/longmemeval/`](extras/benchmarks/longmemeval/) runs LongMemEval-S with the same two read tools, your own API keys and the official judge prompts. Our run with it on 2026-12-10, with Claude Opus 5.5 as the reader and Kimi K3.1 Pro as the judge, scored **482/500 on the first pass** and **494/500** after the reader answered its 18 misses once more. That is one run. Its reader and judge differ from the 96.0% run above, so the two numbers are not a like-for-like pair. At list prices, the kit estimates the run cost about $44.
 
 ## The 30-second version
 
@@ -201,6 +203,7 @@ Shipped so far: the closeout ritual, the deeper health check (ten scans: drift, 
 - [`extras/memory-governance/`](extras/memory-governance/) — conduction, premise checks, contradiction history, verification receipts, change routing, registry audits, map sync, memory and domain splits, checked writes, an event log, and ID counters through one zero-dependency CLI.
 - [`extras/memory-cli/`](extras/memory-cli/) — the one-command setup behind `uvx wallaby-memory` and `npx wallaby-memory`: memory files, the governance CLI, the Memory MCP server and project-level client configs in one step, with a handshake check and `restore`.
 - [`extras/memory-mcp/`](extras/memory-mcp/) — the same memory files as an MCP server: read, look up, propose, log, search capabilities, and route a change, with writes redacted and proposals kept out of MEMORY.md.
+- [`examples/growing-project/`](examples/growing-project/) — two agents share one project's memory for a month. The CLI nominates the directory one of them kept changing on its own, and `apply --confirm` promotes it to a domain. From then on, `memory_read` hands the domain's doc and recent lines to the next agent that touches it. Offline, one command.
 - [`extras/benchmarks/longmemeval/`](extras/benchmarks/longmemeval/) — rerun LongMemEval-S with the Memory MCP's two read tools: prepare the questions, answer with your own API key, judge with the official prompts, and report the first-pass and retry scores.
 - [`skills/agent-memory-rules/`](skills/agent-memory-rules/) — the whole system packaged as an installable agent skill (SKILL.md + both check scripts), for Hermes and any SKILL.md-compatible tool.
 - [`extras/skill-forge/`](extras/skill-forge/) — Skill Forge: lifecycle governance for the skills themselves. Requirement derivation, generation to a measured spec, a failure ledger, an optimize loop — as an MCP server, a prompt pack, or a SKILL.md-compatible skill.

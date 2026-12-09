@@ -1,9 +1,34 @@
 {
   "name": "wallaby-memory",
-  "version": "0.0.0-local",
-  "description": "One-command setup for wallaby-agent-rules. Thin launcher for the Python core; no logic lives here.",
+  "version": "1.5.0",
+  "description": "One command to give a project's AI a long-term memory: Markdown memory files, a governance CLI and a local MCP server, wired into the project's client configs. Needs Python 3.9 or newer.",
   "bin": {
     "wallaby-memory": "bin/wallaby-memory.js"
   },
+  "files": [
+    "bin/",
+    "core/",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=16"
+  },
+  "license": "SEE LICENSE IN LICENSE",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Dawncoral/wallaby-agent-rules.git",
+    "directory": "extras/memory-cli"
+  },
+  "homepage": "https://github.com/Dawncoral/wallaby-agent-rules",
+  "keywords": [
+    "mcp",
+    "memory",
+    "ai-agents",
+    "claude-code",
+    "cursor",
+    "codex",
+    "agents-md"
+  ],
   "private": true
 }

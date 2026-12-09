@@ -1,0 +1,48 @@
+name: memory-cli
+
+# The one-command setup (extras/memory-cli): unit tests, then pack the wheel and
+# the npm tarball offline and install each into a fresh project with uvx / npx.
+# Added with 1.5.0. Nothing is published from CI.
+
+"on":
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  memory-cli:
+    name: ${{ matrix.os }} / Python ${{ matrix.python }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest, windows-latest]
+        python: ["3.9", "3.12"]
+    env:
+      PYTHONIOENCODING: utf-8
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - uses: astral-sh/setup-uv@v6
+
+      - name: Show tools
+        run: |
+          python -c "import sys; print(sys.version); print(sys.executable)"
+          node --version
+          uv --version
+
+      - name: memory-cli tests (core, shim, pack, uvx and npx installs)
+        run: python -m unittest discover -s extras/memory-cli/tests -v

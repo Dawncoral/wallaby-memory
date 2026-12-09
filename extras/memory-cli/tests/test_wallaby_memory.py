@@ -39,7 +39,9 @@ class InitTests(Base):
     def test_empty_directory_ends_with_doctor_pass_and_second_run_changes_nothing(self):
         rc, out, _ = run("init", "--target", str(self.root), "--hosts", "claude,cursor,codex,antigravity")
         self.assertEqual(rc, 0, msg=out)
-        self.assertTrue(out.rstrip().endswith("Doctor: PASS"), msg=out)
+        self.assertIn("\nDoctor: PASS\n", out, msg=out)
+        self.assertIn("mcp server: answers as wallaby-memory-mcp", out, msg=out)
+        self.assertIn("Next, in each client:", out.split("Doctor: PASS", 1)[1])
         for rel in ("MEMORY.md", "scripts/memory_governance.py", "scripts/wallaby_memory_mcp.py",
                     ".mcp.json", ".cursor/mcp.json", ".agents/mcp_config.json", ".codex/config.toml"):
             self.assertTrue((self.root / rel).is_file(), msg=rel)
@@ -64,7 +66,7 @@ class InitTests(Base):
     def test_no_client_detected_prints_the_snippet_and_writes_no_config(self):
         rc, out, _ = run("connect", "--target", str(self.root))
         self.assertEqual(rc, 0)
-        self.assertIn("Nothing was written", out)
+        self.assertIn("Wrote nothing", out)
         self.assertIn('"wallaby-memory"', out)
         self.assertFalse((self.root / ".mcp.json").exists())
 
@@ -127,6 +129,83 @@ class ExistingConfigTests(Base):
         rc, _, err = run("connect", "--target", str(self.root), "--hosts", "notepad")
         self.assertEqual(rc, 2)
         self.assertIn("unknown host", err)
+
+
+class HostFormatTests(Base):
+    def test_vscode_gets_its_own_shape_and_a_second_run_keeps_it(self):
+        rc, out, _ = run("connect", "--target", str(self.root), "--hosts", "vscode")
+        self.assertEqual(rc, 0, msg=out)
+        data = json.loads((self.root / ".vscode/mcp.json").read_text(encoding="utf-8"))
+        self.assertNotIn("mcpServers", data)
+        entry = data["servers"]["wallaby-memory"]
+        self.assertEqual(entry["type"], "stdio")
+        self.assertEqual(entry["args"][0], str((self.root / "scripts/wallaby_memory_mcp.py").resolve()))
+        before = tree(self.root)
+        rc, out, _ = run("connect", "--target", str(self.root), "--hosts", "vscode")
+        self.assertIn("KEEP .vscode/mcp.json", out)
+        self.assertEqual(tree(self.root), before)
+
+    def test_existing_vscode_settings_are_kept(self):
+        (self.root / ".vscode").mkdir()
+        mine = {"servers": {"other": {"type": "stdio", "command": "x"}}, "inputs": []}
+        (self.root / ".vscode/mcp.json").write_text(json.dumps(mine), encoding="utf-8")
+        run("connect", "--target", str(self.root), "--hosts", "vscode")
+        data = json.loads((self.root / ".vscode/mcp.json").read_text(encoding="utf-8"))
+        self.assertEqual(data["servers"]["other"], mine["servers"]["other"])
+        self.assertEqual(data["inputs"], [])
+        self.assertIn("wallaby-memory", data["servers"])
+
+    def test_agents_directory_alone_does_not_pull_in_antigravity(self):
+        (self.root / ".agents").mkdir()
+        rc, out, _ = run("connect", "--target", str(self.root))
+        self.assertEqual(rc, 0)
+        self.assertFalse((self.root / ".agents/mcp_config.json").exists())
+
+    def test_next_steps_name_only_the_clients_that_were_wired(self):
+        (self.root / ".mcp.json").write_text("{ broken", encoding="utf-8")
+        rc, out, _ = run("connect", "--target", str(self.root), "--hosts", "claude,codex")
+        self.assertEqual(rc, 0)
+        tail = out.split("Next, in each client:", 1)[1]
+        self.assertIn("Codex:", tail)
+        self.assertNotIn("Claude Code:", tail)          # its config could not be parsed, so nothing was wired
+
+
+class InterpreterTests(Base):
+    def test_config_points_at_the_base_interpreter_not_the_throwaway_environment(self):
+        venv = self.root / "venv"
+        subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv)], check=True)
+        vpy = venv / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
+        proj = self.root / "proj"
+        proj.mkdir()
+        r = subprocess.run([str(vpy), str(CLI_DIR / "wallaby_memory.py"), "connect", "--target", str(proj),
+                            "--hosts", "claude"], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, msg=r.stdout + r.stderr)
+        command = json.loads((proj / ".mcp.json").read_text(encoding="utf-8"))["mcpServers"]["wallaby-memory"]["command"]
+        self.assertFalse(Path(command).resolve().is_relative_to(venv.resolve()) if hasattr(Path, "is_relative_to")
+                         else str(Path(command).resolve()).startswith(str(venv.resolve())), msg=command)
+        self.assertTrue(Path(command).is_file(), msg=command)
+
+
+    def test_an_environment_with_its_own_copy_of_python_is_not_used(self):
+        """As on Windows or with `venv --copies`: the environment's python is a file of its own, so resolving
+        symlinks would not lead out of it. The config must name the interpreter the environment was made from."""
+        fake = self.root / "env"
+        (fake / "bin").mkdir(parents=True)
+        fake_python = fake / "bin" / "python"
+        fake_python.write_bytes(b"")
+        real = Path(getattr(sys, "_base_executable", sys.executable)).resolve()
+        saved = (sys.executable, sys.prefix, sys.base_prefix, getattr(sys, "_base_executable", None))
+        try:
+            sys.executable, sys.prefix, sys._base_executable = str(fake_python), str(fake), str(real)
+            sys.base_prefix = saved[2]
+            got = wm.stable_python()
+        finally:
+            sys.executable, sys.prefix, sys.base_prefix = saved[0], saved[1], saved[2]
+            if saved[3] is None:
+                del sys._base_executable
+            else:
+                sys._base_executable = saved[3]
+        self.assertEqual(Path(got), real)
 
 
 class ScopeTests(Base):

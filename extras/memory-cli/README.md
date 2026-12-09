@@ -1,0 +1,54 @@
+<!-- wallaby-agent-rules 1.5.0 -->
+# wallaby-memory
+
+One command sets up [wallaby-agent-rules](https://github.com/Dawncoral/wallaby-agent-rules) in a project: plain Markdown memory files, a governance CLI, and a local MCP server that your coding agent can call.
+
+```bash
+uvx wallaby-memory init      # needs uv
+npx wallaby-memory init      # needs Node.js and Python 3.9 or newer
+```
+
+Run it at the project root. It ends with `Doctor: PASS`, then lists the one step each client still asks of you.
+
+## What it writes
+
+Everything stays inside the project:
+
+- `AGENTS.md` (or the entry file you already have), `MEMORY.md`, `NOW.md`, `LOG.md`, `INDEX.md` — created only if missing
+- `scripts/memory_governance.py` and `.memory/` — the governance CLI and its data
+- `scripts/wallaby_memory_mcp.py` — the MCP server, standard library only
+- one `wallaby-memory` entry in the project-level config of each client the project uses:
+
+| Client | File | What the client still asks |
+|---|---|---|
+| Claude Code | `.mcp.json` | Approve the server once. |
+| Cursor | `.cursor/mcp.json` | Switch it on in Cursor's MCP settings. Cursor adds a project's servers switched off. |
+| VS Code | `.vscode/mcp.json` | Trust the folder when asked. The server then shows under MCP Servers in the Extensions view. |
+| Codex | `.codex/config.toml` | Trust the project once; Codex reads project config only in trusted projects. |
+| Antigravity | `.agents/mcp_config.json` | Written only with `--hosts antigravity`. We have not tested it. |
+
+We checked every row except Antigravity on macOS in December 2026. Windows is not tested yet.
+
+A client counts as used when its folder or file is in the project (`.claude/`, `CLAUDE.md`, `.mcp.json`, `.cursor/`, `.vscode/`, `.codex/`). Choose clients yourself with `--hosts claude,cursor`. If it finds none, it writes nothing and prints the entry for you to paste.
+
+## What it will not do
+
+- It never writes a user-wide client config.
+- It never overwrites a file or an entry that is already there. If the existing `wallaby-memory` entry differs, or it cannot parse a config, it prints the entry and leaves the file alone.
+- Before it first changes an existing config, it keeps a copy next to it (`*.wallaby-backup`). `wallaby-memory restore` puts the copies back and removes the files it created.
+- It needs no model, API key or network. Running it twice changes nothing.
+
+## Commands
+
+```
+wallaby-memory init     [--target DIR] [--hosts auto|none|LIST] [--dry-run]
+wallaby-memory connect  [--target DIR] [--hosts ...] [--dry-run]   # only the MCP part
+wallaby-memory doctor   [--target DIR]                             # the checks, including a handshake with the server
+wallaby-memory restore  [--target DIR]                             # undo what connect wrote
+```
+
+The client config starts the server with a Python that stays installed. Under `uvx` that is the interpreter its temporary environment was made from, so clearing the uv cache does not break the config.
+
+## License
+
+MIT with the Commons Clause. See `LICENSE`.

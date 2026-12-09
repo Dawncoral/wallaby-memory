@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+# wallaby-agent-rules 1.5.0 (memory-cli, not released)
+"""pack.py — build the wheel and sdist (for `uvx wallaby-memory`) and the npm tarball (for `npx wallaby-memory`).
+
+  python3 extras/memory-cli/pack.py [--out DIR]
+
+Offline and local: it stages two package directories in a temporary folder, runs `uv build --offline` and
+`npm pack`, and writes the results to --out (default: extras/memory-cli/dist). Nothing is published; the npm
+package stays marked "private" until a release removes that line on purpose.
+
+Both packages carry the files in TREE at the same paths they have in the repository, so the core
+(`extras/memory-cli/wallaby_memory.py`) finds what it installs next to itself, unchanged.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parents[1]
+TREE = (
+    "extras/memory-cli/wallaby_memory.py",
+    "extras/memory-governance/quickstart.py",
+    "extras/memory-governance/memory_governance.py",
+    "extras/memory-mcp/wallaby_memory_mcp.py",
+    "templates/health_check.py",
+    "templates/reconcile.py",
+    "templates/NOW.md",
+    "templates/LOG.md",
+    "templates/INDEX.md",
+)
+
+
+def version() -> str:
+    m = re.search(r'^VERSION = "([^"]+)"', (HERE / "wallaby_memory.py").read_text(encoding="utf-8"), re.M)
+    if not m:
+        sys.exit("pack.py: VERSION not found in wallaby_memory.py")
+    return m.group(1)
+
+
+def copy_tree(dst_root: Path) -> None:
+    for rel in TREE:
+        src = REPO / rel
+        if not src.is_file():
+            sys.exit("pack.py: missing %s (is it inside the sparse checkout?)" % rel)
+        dst = dst_root / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(src, dst)
+
+
+def common(dst: Path) -> None:
+    shutil.copyfile(HERE / "README.md", dst / "README.md")
+    shutil.copyfile(REPO / "LICENSE", dst / "LICENSE")
+
+
+def stage_python(stage: Path, ver: str) -> Path:
+    root = stage / "py"
+    pkg = root / "wallaby_memory"
+    pkg.mkdir(parents=True)
+    shutil.copyfile(HERE / "pypkg" / "wallaby_memory" / "__init__.py", pkg / "__init__.py")
+    copy_tree(pkg / "tree")
+    text = (HERE / "pypkg" / "pyproject.toml").read_text(encoding="utf-8").replace("@VERSION@", ver)
+    (root / "pyproject.toml").write_text(text, encoding="utf-8")
+    common(root)
+    return root
+
+
+def stage_npm(stage: Path, ver: str) -> Path:
+    root = stage / "npm"
+    (root / "bin").mkdir(parents=True)
+    shutil.copyfile(HERE / "npm" / "bin" / "wallaby-memory.js", root / "bin" / "wallaby-memory.js")
+    copy_tree(root / "core")
+    data = json.loads((HERE / "npm" / "package.json").read_text(encoding="utf-8"))
+    if data.get("version") != ver:
+        sys.exit("pack.py: npm/package.json says %s, wallaby_memory.py says %s" % (data.get("version"), ver))
+    (root / "package.json").write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    common(root)
+    return root
+
+
+def run(cmd: list, cwd: Path) -> str:
+    r = subprocess.run(cmd, cwd=str(cwd), capture_output=True, text=True)
+    if r.returncode != 0:
+        sys.exit("pack.py: %s failed:\n%s%s" % (" ".join(cmd), r.stdout, r.stderr))
+    return r.stdout
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(prog="pack.py", description="Build the wheel, sdist and npm tarball; publish nothing.")
+    ap.add_argument("--out", default=str(HERE / "dist"))
+    args = ap.parse_args(argv)
+    out = Path(args.out).resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    tools = {t: shutil.which(t) for t in ("uv", "npm")}           # full paths: npm is npm.cmd on Windows
+    for tool, path in tools.items():
+        if not path:
+            sys.exit("pack.py: %s is not on PATH" % tool)
+    ver = version()
+    stage = Path(tempfile.mkdtemp(prefix="wallaby-memory-pack-"))
+    try:
+        py = stage_python(stage, ver)
+        run([tools["uv"], "build", "--offline", "--out-dir", str(out), str(py)], py)
+        npm = stage_npm(stage, ver)
+        name = run([tools["npm"], "pack", "--pack-destination", str(out), "--offline"], npm).strip().splitlines()[-1]
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
+    built = [out / ("wallaby_memory-%s-py3-none-any.whl" % ver), out / ("wallaby_memory-%s.tar.gz" % ver), out / name]
+    for p in built:
+        if not p.is_file():
+            sys.exit("pack.py: expected %s was not produced" % p)
+        print("%s  %s  %d bytes" % (hashlib.sha256(p.read_bytes()).hexdigest()[:16], p.name, p.stat().st_size))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

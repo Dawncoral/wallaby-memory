@@ -1,14 +1,23 @@
-<!-- wallaby-agent-rules 1.4.6 -->
+<!-- wallaby-agent-rules 1.5.0 -->
 # wallaby-agent-rules（中文版）
 
 [![License: MIT + Commons Clause](https://img.shields.io/badge/License-MIT%20%2B%20Commons%20Clause-yellow.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-1.4.6-blue.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.5.0-blue.svg)](CHANGELOG.md)
 
 **AI 记得住，你找得到。**
 
 给你的项目配一个长期记忆——也给你自己一张项目地图。先跑零依赖离线示例，再把纯 Markdown 记忆文件接入任何 AI 编码工具。English: [README.md](README.md)。
 
 我们自己在真实业务里天天跑这套系统。截至 2026 年 10 月，它已记录下 45 次记忆失败——每一条都带日期、带出处，并且都变成了你能在这个仓库里看到的一条规则或一道扫描（[失败分类学全文，带证据](https://wallabytoken.com/blog/p/ai-memory-benchmarks-wrong-thing.html)）。
+
+## 一条命令
+
+```bash
+uvx wallaby-memory init      # 用 uv
+npx wallaby-memory init      # 用 Node.js；还需要 Python 3.9 或更新版本
+```
+
+在项目根目录运行。它建好记忆文件和治理 CLI，把 Memory MCP 服务器拷进 `scripts/`，在项目用到的各客户端（Claude Code、Cursor、VS Code、Codex）的项目级配置里加一条 `wallaby-memory`。最后以 `Doctor: PASS` 结尾。它从不写用户级的全局配置，也不覆盖已有的文件或条目。多数客户端随后会请你批准一次项目里的服务，工具会按客户端列出这一步。详见 [extras/memory-cli/](extras/memory-cli/)。
 
 ## 先跑通一个成功示例
 
@@ -178,6 +187,7 @@ python3 scripts/memory_governance.py doctor
 - [`templates/`](templates/)——NOW / INDEX / LOG 模板、可选 MAP / CAPABILITIES / FAILURES / PROFILE 模板，以及健康检查与对账脚本，可直接复制。
 - [`templates/integrations/`](templates/integrations/)——每工具一张卡：入口文件、坑、30 秒自检。
 - [`extras/memory-governance/`](extras/memory-governance/)——通过一个零依赖 CLI 提供传导、前提检查、矛盾历史、验收回执、改动路由、登记审计、地图同步、记忆分裂、受检写入、事件日志与编号计数器。
+- [`extras/memory-cli/`](extras/memory-cli/)——`uvx wallaby-memory` 和 `npx wallaby-memory` 背后的一条命令安装：记忆文件、治理 CLI、Memory MCP 服务器和项目级客户端配置一步到位，带握手自检和 `restore` 撤回。
 - [`extras/memory-mcp/`](extras/memory-mcp/)——把同一套记忆文件做成 MCP 服务器：读取、查找、提议、记日志、查能力表、为改动出路由卡；写入先脱敏，提议不进 MEMORY.md。
 - [`skills/agent-memory-rules/`](skills/agent-memory-rules/)——整套系统打包成可安装的 agent 技能（SKILL.md + 两个检查脚本），适配 Hermes 及任何认 SKILL.md 约定的工具。
 - [`extras/skill-forge/`](extras/skill-forge/)——Skill Forge：技能本身的生命周期治理。需求推导、按实测规格生成、故障台账、优化回路——MCP 服务器、提示词包、SKILL.md 技能三种形态。

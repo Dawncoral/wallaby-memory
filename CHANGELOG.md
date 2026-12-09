@@ -1,7 +1,23 @@
-<!-- wallaby-agent-rules 1.4.6 -->
+<!-- wallaby-agent-rules 1.5.0 -->
 # Changelog
 
 All notable changes to wallaby-agent-rules. This project versions by marker comment: every user-facing file carries a first-line `<!-- wallaby-agent-rules vX -->`.
+
+## 1.5.0 — unreleased
+
+**One command.** `uvx wallaby-memory init` or `npx wallaby-memory init` sets up a project in one step: the memory files, the governance CLI, the Memory MCP server, and the project-level config of each client the project uses.
+
+- **`extras/memory-cli/wallaby_memory.py`**, standard library only, with `init`, `connect`, `doctor` and `restore`. `init` runs the quickstart init, copies the Memory MCP server to `scripts/`, writes a `wallaby-memory` entry for each client it finds, and ends with `Doctor: PASS`. Clients: Claude Code (`.mcp.json`), Cursor (`.cursor/mcp.json`), VS Code (`.vscode/mcp.json`, in its own `servers` shape) and Codex (`.codex/config.toml`). It writes the Antigravity config (`.agents/mcp_config.json`) only when asked, and we have not tested that one.
+- **What it leaves alone**: it writes only inside the project. If a different `wallaby-memory` entry is already there, or it cannot parse a config, it leaves the file alone and prints the entry instead. Before the first change to an existing config it keeps one `*.wallaby-backup`; `restore` puts the backups back and removes what it created. A second run changes nothing.
+- **`wallaby-memory doctor` talks to the server**: it starts the server the way a client would and lists its tools, so `Doctor: PASS` means the server answers.
+- **The step each client still asks for**: after a successful run the tool names it — approve the server in Claude Code, trust the project in Codex, switch the server on in Cursor, trust the folder in VS Code.
+- **A config that survives cache cleanup**: the entry starts the server with a Python that stays installed, not the temporary environment `uvx` runs in.
+- **Packaging**: `extras/memory-cli/pack.py` builds the wheel, the sdist and the npm tarball offline from a checkout. Both packages carry the same files at the same paths, and the npm package stays marked private until release.
+- **Tests and CI**: 20 tests, including both packages installed with `uvx` and `npx` into a fresh project, and `.github/workflows/memory-cli.yml` on Ubuntu, macOS and Windows with Python 3.9 and 3.12.
+
+### Migrating from 1.4.6
+
+Nothing to migrate. Projects set up with `quickstart.py` keep working, and running `wallaby-memory init` in one adds only what is missing. `quickstart.py mcp-config --print` is unchanged.
 
 ## 1.4.6 — 2026-11-21
 

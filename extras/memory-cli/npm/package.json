@@ -30,6 +30,5 @@
     "codex",
     "gemini-cli",
     "agents-md"
-  ],
-  "private": true
+  ]
 }

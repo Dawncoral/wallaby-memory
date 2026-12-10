@@ -1,7 +1,7 @@
 <!-- wallaby-agent-rules 1.5.0 -->
 # Releasing wallaby-memory (for maintainers)
 
-Status: built and tested locally on macOS; not published.
+Status: built and tested; not published.
 
 ## Build
 
@@ -13,7 +13,7 @@ Offline. Writes the wheel, the sdist and the npm tarball to `extras/memory-cli/d
 
 - `python3 -m unittest discover -s extras/memory-cli/tests`: 34 tests, including both packages installed into a fresh project with `uvx --offline` and `npm exec --offline`.
 - In the clients, with a project set up by `uvx wallaby-memory init`: Claude Code lists the server as waiting for approval; Codex reads `.codex/config.toml` only after the project is trusted; Cursor shows the server switched off and, once switched on, connected with ten tools; VS Code lists it under MCP Servers after the folder is trusted; Gemini CLI lists it as disabled until you trust the folder, then as connected. Antigravity desktop app 2.39.0 and IDE 2.10.0: the server starts and its 10 tools show under the project's Customizations → MCP Tools, not on the MCP Servers page. Each project's entry has its own name, and each project's calls reach its own server. With `.agents/rules/wallaby-memory.md` in place, the first new chat in a project calls `memory_read`, through a helper subagent that the agent defines on its own. Without it, the second chat does. Antigravity CLI: `agy mcp list` does not list the project file (1.5.25). `pi mcp list` in Pi 1.6.0 and `opencode mcp list` in OpenCode 1.19.6 show the server connected. The README says which clients we have not run.
-- Not checked yet: Windows (the `memory-cli` workflow covers it once the branch is pushed), and a real install from PyPI and npm.
+- Windows: the `memory-cli` workflow passes on `windows-latest` with Python 3.9 and 3.12. Not checked yet: a real install from PyPI and npm.
 
 ## To publish 1.5.0
 
@@ -21,4 +21,4 @@ Offline. Writes the wheel, the sdist and the npm tarball to `extras/memory-cli/d
 2. Work through `RELEASE_CHECKLIST.md`, including the copy gates and the CHANGELOG date.
 3. Remove `"private": true` from `npm/package.json`, then build again.
 4. `uv publish extras/memory-cli/dist/wallaby_memory-1.5.0*` and `npm publish extras/memory-cli/dist/wallaby-memory-1.5.0.tgz`. Both names were free on 2026-12-09.
-5. Confirm the wording and the link that `init --connect-wallaby` prints.
+5. Confirm the wording and the link that `init --connect-wallaby` prints. Confirmed on 2026-12-11.

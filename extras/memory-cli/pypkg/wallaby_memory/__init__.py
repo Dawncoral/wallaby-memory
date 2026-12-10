@@ -1,4 +1,4 @@
-# wallaby-agent-rules 1.5.0 (memory-cli, not released)
+# wallaby-agent-rules 1.5.0 (memory-cli)
 """Entry point of the `wallaby-memory` wheel.
 
 The core is the same file a repository checkout runs (`extras/memory-cli/wallaby_memory.py`). It ships inside

@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-# wallaby-agent-rules 1.5.0 (memory-cli, not released)
+# wallaby-agent-rules 1.5.0 (memory-cli)
 """pack.py — build the wheel and sdist (for `uvx wallaby-memory`) and the npm tarball (for `npx wallaby-memory`).
 
   python3 extras/memory-cli/pack.py [--out DIR]
 
 Offline and local: it stages two package directories in a temporary folder, runs `uv build --offline` and
-`npm pack`, and writes the results to --out (default: extras/memory-cli/dist). Nothing is published; the npm
-package stays marked "private" until a release removes that line on purpose.
+`npm pack`, and writes the results to --out (default: extras/memory-cli/dist). Nothing is published: `uv publish`
+and `npm publish` stay manual steps (see RELEASING.md).
 
 Both packages carry the files in TREE at the same paths they have in the repository, so the core
 (`extras/memory-cli/wallaby_memory.py`) finds what it installs next to itself, unchanged.

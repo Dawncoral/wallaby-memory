@@ -54,7 +54,8 @@ class PackTests(unittest.TestCase):
             self.assertIn("package/core/" + rel, listing)
         manifest = json.loads(subprocess.run([TAR, "xzOf", str(self.tgz), "package/package.json"],
                                              capture_output=True, text=True).stdout)
-        self.assertTrue(manifest["private"])                     # cannot be published by accident
+        self.assertNotIn("private", manifest)                    # removed for the release, RELEASING.md step 3
+        self.assertEqual(manifest["version"], json.loads((CLI_DIR / "npm/package.json").read_text(encoding="utf-8"))["version"])
 
     def test_uvx_install_passes_and_the_config_does_not_point_into_the_uv_cache(self):
         root = self.project(".cursor")

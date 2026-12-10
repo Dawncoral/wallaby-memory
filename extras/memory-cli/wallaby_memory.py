@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# wallaby-agent-rules 1.5.0 (memory-cli, not released)
+# wallaby-agent-rules 1.5.0 (memory-cli)
 """wallaby_memory.py — one command to set up wallaby-memory in a project.
 
   wallaby-memory init      [--target DIR] [--hosts auto|none|claude,cursor,...] [--dry-run]   # --help lists the hosts

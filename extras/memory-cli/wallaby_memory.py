@@ -2,7 +2,7 @@
 # wallaby-agent-rules 1.5.0 (memory-cli, not released)
 """wallaby_memory.py — one command to set up wallaby-agent-rules in a project.
 
-  wallaby-memory init      [--target DIR] [--hosts auto|none|claude,cursor,vscode,codex,gemini,antigravity] [--dry-run]
+  wallaby-memory init      [--target DIR] [--hosts auto|none|claude,cursor,...] [--dry-run]   # --help lists the hosts
   wallaby-memory connect   [--target DIR] [--hosts ...] [--dry-run]     # only the MCP part of init
   wallaby-memory doctor    [--target DIR]
   wallaby-memory restore   [--target DIR]                               # undo what connect wrote
@@ -64,7 +64,9 @@ SIGNUP_URL = "https://wallabytoken.com/?utm_source=wallaby-memory-cli"
 HANDSHAKE_TIMEOUT = 20
 
 # host -> (project-level config path, format, markers that show the project uses this host)
-# format: "json" = {"mcpServers": {...}}; "vscode" = {"servers": {name: {"type": "stdio", ...}}}; "toml" = Codex
+# format: "json" = {"mcpServers": {...}}; "vscode" = {"servers": {name: {"type": "stdio", ...}}}; "toml" = Codex;
+# "opencode" = {"mcp": {"servers": {name: {"type": "local", "command": [...]}}}}; "kilo" = {"mcp": {name: {...}}};
+# "amp" = {"amp.mcpServers": {...}}. See _json_shape.
 HOSTS = {
     "claude": (Path(".mcp.json"), "json", (".claude", "CLAUDE.md", ".mcp.json")),
     "cursor": (Path(".cursor") / "mcp.json", "json", (".cursor",)),
@@ -72,6 +74,14 @@ HOSTS = {
     "codex": (Path(".codex") / "config.toml", "toml", (".codex",)),
     "gemini": (Path(".gemini") / "settings.json", "json", (".gemini", "GEMINI.md")),
     "antigravity": (Path(".agents") / "mcp_config.json", "json", ()),      # explicit --hosts only; see NEXT_STEP
+    "pi": (Path(".pi") / "mcp.json", "json", (".pi",)),
+    "kimi": (Path(".kimi-code") / "mcp.json", "json", (".kimi-code",)),
+    "opencode": (Path("opencode.json"), "opencode", ("opencode.json", "opencode.jsonc", ".opencode")),
+    "kilo": (Path(".kilo") / "kilo.json", "kilo", (".kilo", "kilo.json", "kilo.jsonc", ".kilocode")),
+    "kiro": (Path(".kiro") / "settings" / "mcp.json", "json", (".kiro",)),
+    "droid": (Path(".factory") / "mcp.json", "json", (".factory",)),
+    "devin": (Path(".devin") / "mcp_config.json", "json", (".devin", ".windsurf")),
+    "amp": (Path(".amp") / "settings.json", "amp", (".amp",)),
 }
 
 # The one thing each client still asks of the user after the file is written.
@@ -89,6 +99,18 @@ NEXT_STEP = {
     "antigravity": "Antigravity: open the project (desktop app: New Project, Add Folder; IDE: trust the folder). "
                    "{name} shows under the project's Settings, Customizations, MCP Tools, not on the MCP Servers "
                    "page. If the agent still says it is not available, ask again in a new chat.",
+    "pi": "Pi: run `pi` in this project and trust it when it asks. Until then Pi ignores .pi/mcp.json, and "
+          "`pi mcp list` says so.",
+    "kimi": "Kimi Code: run `kimi` in this project and choose Trust and continue when it lists wallaby-memory. "
+            "Until then it leaves the project's servers off.",
+    "opencode": "OpenCode: nothing to approve. `opencode mcp list` here shows wallaby-memory as connected.",
+    "kilo": "Kilo Code: open this project. Kilo Code reads .kilo/kilo.json as project config.",
+    "kiro": "Kiro: open this folder as the workspace. Kiro reads .kiro/settings/mcp.json for this workspace only.",
+    "droid": "Factory Droid: run `droid` in this project and approve the memory tools the first time it asks.",
+    "devin": "Devin Desktop, formerly Windsurf, or Devin CLI: open this project and approve each memory tool the "
+             "first time it asks.",
+    "amp": "Amp: run `amp mcp approve wallaby-memory` in this project, or approve the server when Amp first asks. "
+           "Amp does not start servers from .amp/settings.json before that.",
 }
 
 
@@ -203,16 +225,39 @@ def install_server(root: Path, dry_run: bool, manifest: dict) -> str:
     return "%s %s" % ("WOULD CREATE" if dry_run else "CREATE", SERVER_REL.as_posix())
 
 
-def _json_shape(fmt: str, entry: dict) -> tuple[str, dict]:
-    """(top-level key, server entry) as this client's JSON config expects them."""
+def _json_shape(fmt: str, entry: dict) -> tuple[tuple[str, ...], dict]:
+    """(keys from the top of the file to the table of servers, server entry) as this client's JSON config expects them.
+    OpenCode documents `mcp.servers` and marks server names directly under `mcp` as deprecated; Kilo Code's docs still
+    put them directly under `mcp`. Amp's settings file uses the flat key `amp.mcpServers`."""
     if fmt == "vscode":
-        return "servers", dict({"type": "stdio"}, **entry)
-    return "mcpServers", entry
+        return ("servers",), dict({"type": "stdio"}, **entry)
+    if fmt == "opencode":
+        return ("mcp", "servers"), {"type": "local", "command": [entry["command"]] + entry["args"]}
+    if fmt == "kilo":
+        return ("mcp",), {"type": "local", "command": [entry["command"]] + entry["args"], "enabled": True}
+    if fmt == "amp":
+        return ("amp.mcpServers",), entry
+    return ("mcpServers",), entry
+
+
+def _server_table(data, keys: tuple[str, ...]) -> dict:
+    """The object that holds the servers, created on the way if missing. Raises ValueError if something else is there."""
+    node = data
+    for key in keys:
+        if not isinstance(node, dict):
+            raise ValueError("unexpected structure")
+        node = node.setdefault(key, {})
+    if not isinstance(node, dict):
+        raise ValueError("unexpected structure")
+    return node
 
 
 def _snippet_json(entry: dict, fmt: str = "json", name: str = SERVER_NAME) -> str:
-    key, value = _json_shape(fmt, entry)
-    return json.dumps({key: {name: value}}, ensure_ascii=False, indent=2)
+    keys, value = _json_shape(fmt, entry)
+    obj = {name: value}
+    for key in reversed(keys):
+        obj = {key: obj}
+    return json.dumps(obj, ensure_ascii=False, indent=2)
 
 
 def _toml_str(value: str) -> str:
@@ -247,8 +292,8 @@ def write_host(root: Path, host: str, entry: dict, dry_run: bool, manifest: dict
     if path.is_symlink():
         return "skipped", "%s is a symlink; left alone. Add this yourself:\n%s" % (rel.as_posix(), _snippet(entry, fmt, name))
     would = "WOULD " if dry_run else ""
-    if fmt in ("json", "vscode"):
-        key, value = _json_shape(fmt, entry)
+    if fmt != "toml":
+        keys, value = _json_shape(fmt, entry)
         if not path.exists():
             if not dry_run:
                 _write_atomic(path, _snippet_json(entry, fmt, name) + "\n")
@@ -256,12 +301,10 @@ def write_host(root: Path, host: str, entry: dict, dry_run: bool, manifest: dict
             return "created", "%sCREATE %s" % (would, rel.as_posix())
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
-            if not isinstance(data, dict) or not isinstance(data.get(key, {}), dict):
-                raise ValueError("unexpected structure")
+            servers = _server_table(data, keys)
         except (OSError, ValueError) as e:
             return "skipped", "%s could not be parsed (%s); left alone. Add this yourself:\n%s" % (
                 rel.as_posix(), e, _snippet_json(entry, fmt, name))
-        servers = data.setdefault(key, {})
         if name in servers:
             if servers[name] == value:
                 return "unchanged", "KEEP %s (entry already there)" % rel.as_posix()
@@ -409,10 +452,13 @@ def doctor(root: Path) -> int:
         if not path.is_file():
             continue
         text = path.read_text(encoding="utf-8", errors="replace")
-        if fmt in ("json", "vscode"):
-            key, value = _json_shape(fmt, entry)
+        if fmt != "toml":
+            keys, value = _json_shape(fmt, entry)
             try:
-                found = (json.loads(text).get(key) or {}).get(server_name(root, host))
+                node = json.loads(text)
+                for key in keys:
+                    node = node.get(key) or {}
+                found = node.get(server_name(root, host))
             except (ValueError, AttributeError):
                 # Some clients allow comments in these files (Gemini CLI, VS Code). init left such a file alone and
                 # printed the entry to add by hand, so there is nothing of ours here to check.

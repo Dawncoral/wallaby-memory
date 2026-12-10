@@ -251,6 +251,95 @@ class AntigravityTests(Base):
         self.assertFalse((self.root / ".agents/mcp_config.json").exists())
 
 
+class MoreHostsTests(Base):
+    """Pi, Kimi Code, OpenCode, Kilo Code, Kiro, Factory Droid, Devin and Amp, each found by its own folder or file."""
+
+    def _args(self, root: Path) -> list:
+        return [str((root / "scripts/wallaby_memory_mcp.py").resolve()), "--root", str(root.resolve())]
+
+    def test_mcpservers_hosts_are_found_written_checked_kept_and_restored(self):
+        cases = {"pi": (".pi", ".pi/mcp.json", "Pi: run `pi` in this project and trust it"),
+                 "kimi": (".kimi-code", ".kimi-code/mcp.json", "Kimi Code: run `kimi` in this project"),
+                 "kiro": (".kiro", ".kiro/settings/mcp.json", "Kiro: open this folder"),
+                 "droid": (".factory", ".factory/mcp.json", "Factory Droid: run `droid`"),
+                 "devin": (".windsurf", ".devin/mcp_config.json", "Devin Desktop, formerly Windsurf, or Devin CLI")}
+        for host, (marker, rel, step) in cases.items():
+            with self.subTest(host=host):
+                root = self.root / host
+                (root / marker).mkdir(parents=True)
+                rc, out, _ = run("init", "--target", str(root))
+                self.assertEqual(rc, 0, msg=out)
+                self.assertEqual(wm.detect_hosts(root), [host])
+                entry = json.loads((root / rel).read_text(encoding="utf-8"))["mcpServers"]["wallaby-memory"]
+                self.assertEqual(entry["args"], self._args(root))
+                self.assertIn("[%s] %s: entry points at this project" % (host, rel), out)
+                self.assertIn("- " + step, out.split("Doctor: PASS", 1)[1])
+                before = tree(root)
+                run("init", "--target", str(root))
+                self.assertEqual(tree(root), before)
+                run("restore", "--target", str(root))
+                self.assertFalse((root / rel).exists())
+
+    def test_opencode_gets_the_mcp_servers_shape_and_other_settings_are_kept(self):
+        mine = {"$schema": "https://opencode.ai/config.json", "model": "x/y",
+                "mcp": {"servers": {"other": {"type": "local", "command": ["x"], "disabled": True}}}}
+        (self.root / "opencode.json").write_text(json.dumps(mine), encoding="utf-8")
+        rc, out, _ = run("init", "--target", str(self.root))
+        self.assertEqual(rc, 0, msg=out)
+        data = json.loads((self.root / "opencode.json").read_text(encoding="utf-8"))
+        self.assertEqual((data["model"], data["mcp"]["servers"]["other"]), ("x/y", mine["mcp"]["servers"]["other"]))
+        entry = data["mcp"]["servers"]["wallaby-memory"]
+        self.assertEqual(entry, {"type": "local", "command": [wm.stable_python()] + self._args(self.root)})
+        self.assertIn("[opencode] opencode.json: entry points at this project", out)
+        self.assertIn("OpenCode: nothing to approve", out)
+        run("restore", "--target", str(self.root))
+        self.assertEqual(json.loads((self.root / "opencode.json").read_text(encoding="utf-8")), mine)
+
+    def test_an_opencode_jsonc_project_gets_its_own_opencode_json(self):
+        commented = '{\n  // mine\n  "model": "x/y",\n}\n'
+        (self.root / "opencode.jsonc").write_text(commented, encoding="utf-8")
+        rc, out, _ = run("connect", "--target", str(self.root))
+        self.assertEqual(rc, 0, msg=out)
+        self.assertEqual((self.root / "opencode.jsonc").read_text(encoding="utf-8"), commented)
+        self.assertIn("wallaby-memory", json.loads((self.root / "opencode.json").read_text(encoding="utf-8"))["mcp"]["servers"])
+
+    def test_kilo_code_puts_the_server_directly_under_mcp(self):
+        (self.root / ".kilocode").mkdir()
+        rc, out, _ = run("init", "--target", str(self.root))
+        self.assertEqual(rc, 0, msg=out)
+        entry = json.loads((self.root / ".kilo/kilo.json").read_text(encoding="utf-8"))["mcp"]["wallaby-memory"]
+        self.assertEqual(entry, {"type": "local", "command": [wm.stable_python()] + self._args(self.root), "enabled": True})
+        self.assertIn("[kilo] .kilo/kilo.json: entry points at this project", out)
+
+    def test_amp_uses_its_flat_settings_key_and_keeps_other_settings(self):
+        (self.root / ".amp").mkdir()
+        mine = {"amp.dangerouslyAllowAll": False, "amp.mcpServers": {"other": {"command": "x"}}}
+        (self.root / ".amp/settings.json").write_text(json.dumps(mine), encoding="utf-8")
+        rc, out, _ = run("init", "--target", str(self.root))
+        self.assertEqual(rc, 0, msg=out)
+        data = json.loads((self.root / ".amp/settings.json").read_text(encoding="utf-8"))
+        self.assertNotIn("amp", data)
+        self.assertEqual(data["amp.dangerouslyAllowAll"], False)
+        self.assertEqual(data["amp.mcpServers"]["other"], {"command": "x"})
+        self.assertEqual(data["amp.mcpServers"]["wallaby-memory"]["args"], self._args(self.root))
+        self.assertIn("Amp: run `amp mcp approve wallaby-memory`", out)
+
+    def test_something_else_where_the_servers_go_is_left_alone(self):
+        (self.root / "opencode.json").write_text('{"mcp": ["not", "a", "table"]}', encoding="utf-8")
+        rc, out, _ = run("connect", "--target", str(self.root), "--hosts", "opencode")
+        self.assertEqual(rc, 0)
+        self.assertIn("opencode.json could not be parsed (unexpected structure); left alone", out)
+        self.assertIn('"servers": {', out)
+        self.assertEqual((self.root / "opencode.json").read_text(encoding="utf-8"), '{"mcp": ["not", "a", "table"]}')
+
+    def test_dry_run_shows_the_nested_shapes(self):
+        rc, out, _ = run("connect", "--target", str(self.root), "--hosts", "opencode,kilo,amp,pi", "--dry-run")
+        self.assertEqual(rc, 0)
+        for rel in ("opencode.json", ".kilo/kilo.json", ".amp/settings.json", ".pi/mcp.json"):
+            self.assertIn("WOULD CREATE " + rel, out)
+        self.assertEqual(tree(self.root), {})
+
+
 class InterpreterTests(Base):
     def test_config_points_at_the_base_interpreter_not_the_throwaway_environment(self):
         venv = self.root / "venv"

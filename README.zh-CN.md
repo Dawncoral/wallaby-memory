@@ -17,7 +17,7 @@ uvx wallaby-memory init      # 用 uv
 npx wallaby-memory init      # 用 Node.js；还需要 Python 3.9 或更新版本
 ```
 
-在项目根目录运行。它建好记忆文件和治理 CLI，把 Memory MCP 服务器拷进 `scripts/`，在项目用到的各客户端（Claude Code、Cursor、VS Code、Codex）的项目级配置里加一条 `wallaby-memory`。最后以 `Doctor: PASS` 结尾。它从不写用户级的全局配置，也不覆盖已有的文件或条目。多数客户端随后会请你批准一次项目里的服务，工具会按客户端列出这一步。详见 [extras/memory-cli/](extras/memory-cli/)。
+在项目根目录运行。它建好记忆文件和治理 CLI，把 Memory MCP 服务器拷进 `scripts/`，在项目用到的各客户端（Claude Code、Cursor、VS Code、Codex、Gemini CLI、Pi、Kimi Code、OpenCode、Kilo Code、Kiro、Factory Droid、Devin、Amp）的项目级配置里加一条 `wallaby-memory`；Antigravity 要用 `--hosts antigravity` 点名才写。最后以 `Doctor: PASS` 结尾。它从不写用户级的全局配置，也不覆盖已有的文件或条目。多数客户端随后会请你批准一次项目里的服务，工具会按客户端列出这一步。详见 [extras/memory-cli/](extras/memory-cli/)。
 
 ## 先跑通一个成功示例
 

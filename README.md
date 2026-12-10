@@ -20,7 +20,7 @@ uvx wallaby-memory init      # with uv
 npx wallaby-memory init      # with Node.js; also needs Python 3.9 or newer
 ```
 
-Run it at your project root. It creates the memory files and the governance CLI, copies the Memory MCP server into `scripts/`, and adds a `wallaby-memory` entry to the project-level config of each client the project uses: Claude Code, Cursor, VS Code or Codex. It ends with `Doctor: PASS`. It never writes a user-wide config and never overwrites an existing file or entry. Most clients then ask you to approve the project's server once; the tool names that step for each client. Details: [extras/memory-cli/](extras/memory-cli/).
+Run it at your project root. It creates the memory files and the governance CLI, copies the Memory MCP server into `scripts/`, and adds a `wallaby-memory` entry to the project-level config of each client the project uses: Claude Code, Cursor, VS Code, Codex, Gemini CLI, Pi, Kimi Code, OpenCode, Kilo Code, Kiro, Factory Droid, Devin or Amp. Antigravity gets one when you ask with `--hosts antigravity`. It ends with `Doctor: PASS`. It never writes a user-wide config and never overwrites an existing file or entry. Most clients then ask you to approve the project's server once; the tool names that step for each client. Details: [extras/memory-cli/](extras/memory-cli/).
 
 ## Start with a passing demo
 

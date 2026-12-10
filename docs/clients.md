@@ -20,6 +20,14 @@ backups back.
 | VS Code | `.vscode/mcp.json` | `servers`, with `"type": "stdio"` |
 | Codex | `.codex/config.toml` | a `[mcp_servers.wallaby-memory]` table |
 | Gemini CLI | `.gemini/settings.json` | `mcpServers` |
+| Pi | `.pi/mcp.json` | `mcpServers` |
+| Kimi Code | `.kimi-code/mcp.json` | `mcpServers` |
+| OpenCode | `opencode.json` | `mcp.servers`, with `"type": "local"` and the command and its arguments in one list |
+| Kilo Code | `.kilo/kilo.json` | `mcp`, with `"type": "local"` and the command and its arguments in one list |
+| Kiro | `.kiro/settings/mcp.json` | `mcpServers` |
+| Factory Droid | `.factory/mcp.json` | `mcpServers` |
+| Devin Desktop, formerly Windsurf, and Devin CLI | `.devin/mcp_config.json` | `mcpServers` |
+| Amp | `.amp/settings.json` | `amp.mcpServers` |
 | Antigravity | `.agents/mcp_config.json`, only with `--hosts antigravity` | `mcpServers`, under a name of its own per project, plus the rule `.agents/rules/wallaby-memory.md` |
 
 [`extras/memory-cli/`](../extras/memory-cli/) lists what each client still asks

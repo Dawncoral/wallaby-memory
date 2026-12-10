@@ -67,7 +67,7 @@ the whole file would drop the other servers.
 | Claude Desktop | `claude_desktop_config.json` |
 | Cursor | `.cursor/mcp.json` (project) or the user MCP file |
 | Gemini CLI | `.gemini/settings.json` (project) or `~/.gemini/settings.json` (user) |
-| Antigravity | `.agents/mcp_config.json` (workspace) or `~/.gemini/config/mcp_config.json` |
+| Antigravity | `.agents/mcp_config.json` (workspace) or `~/.gemini/config/mcp_config.json` (CLI and IDE); the desktop app names its file under Copy Config File Path |
 | Codex and other CLI agents | The client's own MCP configuration |
 
 These locations change between client releases. The command that matters is

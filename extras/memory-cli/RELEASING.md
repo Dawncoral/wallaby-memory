@@ -12,7 +12,7 @@ Offline. Writes the wheel, the sdist and the npm tarball to `extras/memory-cli/d
 ## Checked so far
 
 - `python3 -m unittest discover -s extras/memory-cli/tests`: 20 tests, including both packages installed into a fresh project with `uvx --offline` and `npm exec --offline`.
-- In the clients, with a project set up by `uvx wallaby-memory init`: Claude Code lists the server as waiting for approval; Codex reads `.codex/config.toml` only after the project is trusted; Cursor shows the server switched off and, once switched on, connected with ten tools; VS Code lists it under MCP Servers after the folder is trusted; Gemini CLI lists it as disabled until you trust the folder, then as connected. Antigravity CLI: `agy mcp list` does not list the project file (1.5.25). Antigravity IDE: not checked.
+- In the clients, with a project set up by `uvx wallaby-memory init`: Claude Code lists the server as waiting for approval; Codex reads `.codex/config.toml` only after the project is trusted; Cursor shows the server switched off and, once switched on, connected with ten tools; VS Code lists it under MCP Servers after the folder is trusted; Gemini CLI lists it as disabled until you trust the folder, then as connected. Antigravity app and IDE: not checked. Antigravity CLI: `agy mcp list` does not list the project file (1.5.25).
 - Not checked yet: Windows (the `memory-cli` workflow covers it once the branch is pushed), and a real install from PyPI and npm.
 
 ## To publish 1.5.0

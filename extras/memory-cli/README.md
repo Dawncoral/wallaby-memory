@@ -26,9 +26,9 @@ Everything stays inside the project:
 | VS Code | `.vscode/mcp.json` | Trust the folder when asked. The server then shows under MCP Servers in the Extensions view. |
 | Codex | `.codex/config.toml` | Trust the project once; Codex reads project config only in trusted projects. |
 | Gemini CLI | `.gemini/settings.json` | Trust the folder when it asks. Until then Gemini CLI lists the server as disabled. |
-| Antigravity | `.agents/mcp_config.json` | Written only with `--hosts antigravity`. Antigravity's docs name this file for a workspace, but `agy mcp list` in Antigravity CLI 1.5.25 did not list it ([issue 60](https://github.com/google-antigravity/antigravity-cli/issues/60)). If the server is missing, add the entry to `~/.gemini/config/mcp_config.json` yourself. |
+| Antigravity | `.agents/mcp_config.json` | Written only with `--hosts antigravity`. Antigravity's docs name this file for a workspace, but `agy mcp list` in Antigravity CLI 1.5.25 did not list it ([issue 60](https://github.com/google-antigravity/antigravity-cli/issues/60)). If the server is missing, add the entry to the global file yourself: `~/.gemini/config/mcp_config.json` for the CLI and the IDE. The desktop app names its file under Customizations → Installed → MCP Servers → Copy Config File Path. |
 
-We checked Claude Code, Cursor, VS Code and Codex on macOS in December 2026. Gemini CLI 0.72.0 listed the same entry, written by hand, and connected once we trusted the folder. We have not checked the Antigravity IDE, or any client on Windows, yet.
+We checked Claude Code, Cursor, VS Code and Codex on macOS in December 2026. Gemini CLI 0.72.0 listed the same entry, written by hand, and connected once we trusted the folder. We have not checked the Antigravity desktop app or IDE, or any client on Windows, yet.
 
 A client counts as used when its folder or file is in the project (`.claude/`, `CLAUDE.md`, `.mcp.json`, `.cursor/`, `.vscode/`, `.codex/`, `.gemini/`, `GEMINI.md`). Choose clients yourself with `--hosts claude,cursor`. If it finds none, it writes nothing and prints the entry for you to paste.
 

@@ -71,8 +71,9 @@ NEXT_STEP = {
     "gemini": "Gemini CLI: run `gemini` in this project and trust the folder when it asks. Until then it lists "
               "wallaby-memory as disabled.",
     "antigravity": "Antigravity: open the project and check that wallaby-memory is among its MCP servers. "
-                   "Antigravity CLI 1.5.25 did not read this file in our check; if the server is missing, add the same "
-                   "entry to ~/.gemini/config/mcp_config.json yourself.",
+                   "Antigravity CLI 1.5.25 did not read this file in our check. If the server is missing, add the same "
+                   "entry to the global file: ~/.gemini/config/mcp_config.json for the CLI and the IDE, or the file the "
+                   "desktop app names under Copy Config File Path.",
 }
 
 

@@ -132,7 +132,8 @@ class OldNumberRouteTests(Base):
         g = ["git", "-C", str(self.root)]
         (self.root / "README.md").write_bytes(b"# Server\r\n\r\nThe server has 10 tools.\r\nReleased 2026-12-01.\r\n")
         subprocess.run(g + ["-c", "core.autocrlf=false", "add", "README.md"], check=True)
-        subprocess.run(g + ["-c", "core.autocrlf=false", "commit", "-qm", "crlf"], check=True)
+        # On Windows the fixture's write_text already committed these CRLF bytes, so the commit may be empty.
+        subprocess.run(g + ["-c", "core.autocrlf=false", "commit", "--allow-empty", "-qm", "crlf"], check=True)
         (self.root / "README.md").write_bytes(b"# Server\r\n\r\nThe server has 11 tools.\r\nReleased 2026-12-09.\r\n")
         card = json.loads(run(self.root, "route", "--json", "add a tool", "--paths", "README.md").stdout)
         self.assertEqual(card.get("old_numbers"), [{"key": "10 tools", "changed_in": ["README.md"],

@@ -76,6 +76,17 @@ class ReleaseMetadataTests(unittest.TestCase):
             with self.subTest(path=rel):
                 self.assertIn("version-%s-blue.svg" % release(), (ROOT / rel).read_text(encoding="utf-8"))
 
+    def test_release_workflow_publishes_only_from_an_approved_tag(self):
+        """release.yml starts on a vX.Y.Z tag, its publish job waits in the release environment, and it uses no token."""
+        text = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        trigger = text.split('"on":', 1)[1].split("\npermissions:", 1)[0]
+        self.assertEqual(trigger.split(), ["push:", "tags:", '["v*"]'])
+        build, publish = text.split("\n  publish:\n", 1)
+        self.assertIn("\n    environment: release\n", publish)
+        self.assertIn("\n      id-token: write\n", publish)
+        self.assertNotIn("id-token", build)
+        self.assertNotIn("secrets.", text)
+
     def test_changelog_dates_the_current_release(self):
         """A published release has a date in its CHANGELOG header, not "unreleased"."""
         first = re.search(r"^## .*$", (ROOT / "CHANGELOG.md").read_text(encoding="utf-8"), re.M).group(0)

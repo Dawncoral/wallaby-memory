@@ -22,3 +22,10 @@ Offline. Writes the wheel, the sdist and the npm tarball to `extras/memory-cli/d
 3. Remove `"private": true` from `npm/package.json`, then build again.
 4. `uv publish extras/memory-cli/dist/wallaby_memory-1.5.0*` and `npm publish extras/memory-cli/dist/wallaby-memory-1.5.0.tgz`. Both names were free on 2026-12-09.
 5. Confirm the wording and the link that `init --connect-wallaby` prints. Confirmed on 2026-12-11.
+
+## Publishing the next version
+
+1. Bump the version, date its CHANGELOG section, and let both workflows pass on `main`.
+2. Push a tag `vX.Y.Z` that matches the version in `npm/package.json`.
+3. `.github/workflows/release.yml` checks the tag against that version, runs the memory-cli tests and builds the three packages.
+4. Approve the run on GitHub. It waits in the `release` environment until you do, then publishes to PyPI and npm without a stored token, because both registries trust this workflow through OpenID Connect.

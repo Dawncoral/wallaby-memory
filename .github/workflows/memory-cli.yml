@@ -2,7 +2,7 @@ name: memory-cli
 
 # The one-command setup (extras/memory-cli): unit tests, then pack the wheel and
 # the npm tarball offline and install each into a fresh project with uvx / npx.
-# Added with 1.5.0. Nothing is published from CI.
+# Added with 1.5.0. This workflow publishes nothing; release.yml publishes from a tag.
 
 "on":
   push:

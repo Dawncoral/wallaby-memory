@@ -1,0 +1,81 @@
+name: release
+
+# Publishes wallaby-memory to PyPI and npm when a tag vX.Y.Z is pushed.
+# No tokens: PyPI and npm trust this workflow through OpenID Connect.
+# The publish job waits in the "release" environment until the owner approves it.
+
+"on":
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - uses: astral-sh/setup-uv@v6
+
+      - name: Tag matches the package version
+        run: |
+          want="${GITHUB_REF_NAME#v}"
+          have="$(node -p "require('./extras/memory-cli/npm/package.json').version")"
+          echo "tag $want, package $have"
+          test "$want" = "$have"
+
+      - name: memory-cli tests
+        run: python -m unittest discover -s extras/memory-cli/tests -v
+
+      - name: Build the wheel, the sdist and the npm tarball
+        run: |
+          python extras/memory-cli/pack.py --out out
+          mkdir -p dist-py dist-npm
+          mv out/*.whl out/*.tar.gz dist-py/
+          mv out/*.tgz dist-npm/
+          ls -l dist-py dist-npm
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packages
+          path: |
+            dist-py
+            dist-npm
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: release
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: packages
+
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist-py
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          registry-url: "https://registry.npmjs.org"
+
+      - name: Publish to npm
+        run: |
+          npm install -g npm@latest
+          npm publish dist-npm/*.tgz

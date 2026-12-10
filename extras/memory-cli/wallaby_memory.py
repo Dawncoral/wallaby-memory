@@ -71,8 +71,8 @@ NEXT_STEP = {
     "gemini": "Gemini CLI: run `gemini` in this project and trust the folder when it asks. Until then it lists "
               "wallaby-memory as disabled.",
     "antigravity": "Antigravity: open the project (desktop app: New Project, Add Folder; IDE: trust the folder). "
-                   "wallaby-memory shows under the project's Settings, Customizations, MCP Tools. The MCP Servers page "
-                   "lists only the global file, so it is not there.",
+                   "wallaby-memory shows under the project's Settings, Customizations, MCP Tools, not on the MCP Servers "
+                   "page. If the agent says it is not available, ask it to list its tools, then ask again.",
 }
 
 

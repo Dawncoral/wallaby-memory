@@ -68,6 +68,8 @@ class ReleaseMetadataTests(unittest.TestCase):
         self.assertIn('MARKER_RE = re.compile(r"wallaby-agent-rules\\s+',
                       (ROOT / "extras/memory-mcp/wallaby_memory_mcp.py").read_text(encoding="utf-8"))
         self.assertTrue((ROOT / "templates/INDEX.md").read_text(encoding="utf-8").startswith("<!-- wallaby-agent-rules "))
+        self.assertIn("\nSoftware: wallaby-memory (formerly wallaby-agent-rules)\n",
+                      (ROOT / "LICENSE").read_text(encoding="utf-8"))
 
     def test_readme_badges(self):
         for rel in ("README.md", "README.zh-CN.md"):

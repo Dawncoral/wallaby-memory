@@ -1,4 +1,4 @@
-<!-- wallaby-agent-rules 1.4.5 -->
+<!-- wallaby-agent-rules 1.5.0 -->
 # Memory governance: from a change to a verified update
 
 One Python CLI connects four jobs that are often skipped: impact mapping, premise checks, contradiction history, and verification receipts. It has no dependencies and does not call a model.

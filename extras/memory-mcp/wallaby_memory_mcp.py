@@ -305,6 +305,7 @@ def t_read(mem, args):
 #   lines of those sections that state a rule ("never", "do not"). Nothing is cut inside a section, and a file
 #   with no core section, or no other section, is given whole. full=true, or WALLABY_MEMORY_CORE_SPLIT=0, gives
 #   the whole file. The core is the sections named in .memory/read.json {"core_sections": [...]}, else CORE_NAMES.
+#   A section that split topic moved out is listed with its topic file; its pointer line is not a rule line.
 
 CORE_SPLIT_MIN = 6 * 1024      # bytes: MEMORY.md at or under this is given whole
 CORE_BUDGET = 6500             # bytes the core aims at; a bigger core is still given whole, and the head says so
@@ -368,9 +369,10 @@ def memory_core(mem, text):
             out += lines[start:end]
             continue
         body = [i for i in range(start + 1, end) if i in plain_set and lines[i].strip()]
-        others.append((title, start + 1, len(body)))
+        moved = [m.group(1) for m in (TOPIC_POINTER_RE.match(lines[i].strip()) for i in body) if m]
+        others.append((title, start + 1, len(body), moved[0] if moved else ""))
         rules += [f"- ({_short(title, 40)}) {lines[i].strip().lstrip('-* ').strip()}" for i in body
-                  if RULE_LINE_RE.search(lines[i])]
+                  if RULE_LINE_RE.search(lines[i]) and not TOPIC_POINTER_RE.match(lines[i].strip())]
     if not core or not others:
         return whole
     body = "\n".join(out).strip()
@@ -380,9 +382,10 @@ def memory_core(mem, text):
         body += "\n\n## Rule lines from the sections below (each whole; its section in brackets)\n" + "\n".join(shown) + more
     how = ('memory_section(file="MEMORY.md", heading=...)' if SECTION_ON
            else "your file reader (MEMORY.md at that line)")
-    body += (f"\n\n## Not shown: {_count(len(others), 'section')}, {_count(sum(n for _, _, n in others), 'line')} "
+    body += (f"\n\n## Not shown: {_count(len(others), 'section')}, {_count(sum(o[2] for o in others), 'line')} "
              f"— read one when the task touches it, with {how}, or call memory_read with full=true\n"
-             + "\n".join(f"- {title} (line {at}, {_count(n, 'line')})" for title, at, n in others))
+             + "\n".join(f"- {title} (line {at}, {_count(n, 'line')}{'; moved to ' + to if to else ''})"
+                         for title, at, n, to in others))
     used = len(body.encode("utf-8"))
     over = (f"; the core is {used / 1024:.1f} KB, over the {CORE_BUDGET / 1024:.1f} KB aim: retire lines, "
             "or let the governance CLI's `split topic` move a section out") if used > CORE_BUDGET else ""

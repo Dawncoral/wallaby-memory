@@ -344,6 +344,18 @@ class QuickstartTestCase(unittest.TestCase):
         self.assertIn("CREATE MAP.md", result.stdout)
         self.assertEqual((target / "CAPABILITIES.md").read_text(encoding="utf-8"), "# mine\n")
 
+    def test_15_reconcile_names_the_same_topic_under_every_hash_seed(self):
+        # Found 2026-12-10: topic_tokens() returned a set, so the topic named for the demo's finding
+        # was "field" under some PYTHONHASHSEED values and "runbook" under others.
+        reconcile = REPO / "templates" / "reconcile.py"
+        for seed in range(12):
+            with self.subTest(seed=seed):
+                env = dict(os.environ, PYTHONHASHSEED=str(seed), PYTHONIOENCODING="utf-8")
+                result = subprocess.run([sys.executable, str(reconcile), str(EXAMPLE), "--days", "100000"],
+                                        capture_output=True, text=True, encoding="utf-8", timeout=120, env=env)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn('topic "field" still open', result.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

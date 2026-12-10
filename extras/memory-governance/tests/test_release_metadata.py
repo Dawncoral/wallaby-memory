@@ -18,13 +18,16 @@ def constant(rel: str, name: str) -> str:
 
 class ReleaseMetadataTests(unittest.TestCase):
     def test_quickstart_and_health_check_markers(self):
-        for rel in (
-            "extras/memory-governance/quickstart.py",
-            "templates/health_check.py",
-            "skills/agent-memory-rules/scripts/health_check.py",
+        """A marker moves only when its file changes: quickstart.py changed in 1.5.0, health_check.py last in 1.4.5."""
+        for rel, ver in (
+            ("extras/memory-governance/quickstart.py", "1.5.0"),
+            ("templates/health_check.py", "1.4.5"),
+            ("skills/agent-memory-rules/scripts/health_check.py", "1.4.5"),
+            ("templates/reconcile.py", "1.5.0"),
+            ("skills/agent-memory-rules/scripts/reconcile.py", "1.5.0"),
         ):
             with self.subTest(path=rel):
-                self.assertIn("# wallaby-agent-rules 1.4.5", (ROOT / rel).read_text(encoding="utf-8").splitlines()[:3])
+                self.assertIn("# wallaby-agent-rules " + ver, (ROOT / rel).read_text(encoding="utf-8").splitlines()[:3])
 
     def test_mcp_version_matches_its_readme(self):
         server = constant("extras/memory-mcp/wallaby_memory_mcp.py", "SERVER_VERSION")
@@ -55,9 +58,18 @@ class ReleaseMetadataTests(unittest.TestCase):
         self.assertNotIn("Fewer words in `memory_locate`", top)
 
     def test_prompt_markers(self):
-        for rel in ("PROMPT.md", "PROMPT.zh-CN.md"):
+        """RELEASE_CHECKLIST step 6: the upgrade check knows the release and compares against its layout."""
+        ver = release()
+        for rel, fingerprint, layout in (("PROMPT.md", "  - **%s**: ", "Compare what exists against the %s layout"),
+                                         ("PROMPT.zh-CN.md", "  - **%s**：", "拿现状对照 %s 布局")):
             with self.subTest(path=rel):
-                self.assertTrue((ROOT / rel).read_text(encoding="utf-8").startswith("<!-- wallaby-agent-rules 1.4.6 -->"))
+                text = (ROOT / rel).read_text(encoding="utf-8")
+                self.assertTrue(text.startswith("<!-- wallaby-agent-rules %s -->" % ver))
+                self.assertIn(fingerprint % ver, text)
+                self.assertIn(layout % ver, text)
+        self.assertIn("scripts/reconcile.py exists with a marker older than 1.5.0",
+                      (ROOT / "PROMPT.md").read_text(encoding="utf-8"))
+        self.assertIn("scripts/reconcile.py 的版本标记早于 1.5.0", (ROOT / "PROMPT.zh-CN.md").read_text(encoding="utf-8"))
 
     def test_upgrade_prompt_offers_current_health_check(self):
         self.assertIn("health_check.py exists with a marker older than 1.4.5",

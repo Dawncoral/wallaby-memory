@@ -1,4 +1,4 @@
-<!-- wallaby-agent-rules 1.4.3 -->
+<!-- wallaby-agent-rules 1.5.0 -->
 # Weekly reconciliation: a creation guide
 
 A weekly reconciliation compares what your project says happened with the evidence available now. It finds stale state, unsupported completion claims, broken references, failing premises, open contradictions, and checks that cannot see their own blind spots.

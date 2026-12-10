@@ -1,4 +1,4 @@
-<!-- wallaby-agent-rules 1.4.6 -->
+<!-- wallaby-agent-rules 1.5.0 -->
 # PROMPT.md — paste-in prompts for your AI
 
 Four self-contained prompts. Pick one, copy the whole fenced block, and paste it to the AI that works in your project (Kimi Code, Claude Code, Cursor, Codex, or any agent that can read and write files). No install, no dependencies — the AI builds everything itself.
@@ -157,6 +157,7 @@ Find every memory/instruction file in this project (AGENTS.md, CLAUDE.md, GEMINI
 
 - A first-line comment states the version directly: `<!-- wallaby-agent-rules 1.0.0 -->` style (semantic) from 1.0.0 on; `<!-- wallaby-agent-rules vX -->` (v1–v4.1) on earlier installs.
 - No marker → infer from fingerprints:
+  - **1.5.0**: scripts/reconcile.py carries the 1.5.0 marker. In a new project, `init` also creates CAPABILITIES.md and MAP.md. Client configs may hold an entry named `wallaby-memory`, or `wallaby-memory-<folder>-<hash>` for Antigravity, that runs `scripts/wallaby_memory_mcp.py`. The MCP server reports version 0.5.3, and once MEMORY.md is over 6 KB, `memory_read` gives its core sections whole and lists the rest by heading. Nothing needs migrating. MEMORY.md, NOW.md, INDEX.md, and LOG.md are unchanged from 1.4.6.
   - **1.4.6**: the entry file distinguishes open-ended work from one explicit read-only fact or record; the latter is located and read only in its owning section, capped at two reads. High-risk work adds relevant permissions, red lines, SOP, evidence, and human approval without forcing a full memory read. The CLI, MCP tools, and memory-file formats are unchanged.
   - **1.4.5**: shared-rule source/copy blocks are available through `rules sync`; `memory_read` ends with a short status block; the MCP server reports version 0.5.2 and supports hot reload on macOS and Linux; `extras/memory-governance/quickstart.py` provides deterministic `init`, an offline `demo`, and `mcp-config --print`. Existing installs keep their files; use this only to identify the release, not to require an upgrade.
   - **1.4.4**: the entry file's `## Verify` section has a line saying to check NOW.md, the newest LOG.md lines, and MEMORY.md before calling anything done; an optional PROFILE.md; the governance CLI gains `profile` with check, harvest, export, and import, plus `write confirm` and goal IDs through `--goal` and `lookup --registry goal`; `doctor` runs the weekly scripts; the MCP server has ten tools, adding `memory_changes`, and `memory_locate` returns the latest state.
@@ -178,13 +179,13 @@ Find every memory/instruction file in this project (AGENTS.md, CLAUDE.md, GEMINI
 
 ## Step 2: Propose an incremental upgrade list
 
-Compare what exists against the 1.4.6 layout (core files keep the 1.1.0 structure, with the 1.4.0 closeout wording; shared rules, quickstart, optional templates, the governance pack, and hot-reloadable MCP servers are repo-side additions). Output a numbered checklist:
+Compare what exists against the 1.5.0 layout (core files keep the 1.1.0 structure, with the 1.4.0 closeout wording; shared rules, quickstart, the `wallaby-memory` setup tool, optional templates, the governance pack, and hot-reloadable MCP servers are repo-side additions). Output a numbered checklist:
 
 - **Add** — files that do not exist yet. For INDEX.md, scan the project and show me the first full version you would write.
 - **Optional add** — offer MAP.md, CAPABILITIES.md, FAILURES.md, and PROFILE.md separately; do not make them required for a working install.
 - **Optional governance** — offer to run `python3 extras/memory-governance/memory_governance.py --target . init`, then `python3 scripts/memory_governance.py doctor`. If scripts/memory_governance.py already exists, offer `python3 extras/memory-governance/memory_governance.py --target . upgrade` (a dry run) and apply it only on my yes. Never make it a required upgrade.
 - **Suggest change** — for each existing file, show a diff: what you would add (for example the `## Ritual words` section, the optional `## Trust-building mode` section, the optional `## Code & releases` section for code projects, the status check line under `## Verify`, the single-record read-only fast path with its two-read cap and exit conditions, the current version marker) and, if anything looks redundant, what you *recommend* moving — clearly marked as optional, never executed without my explicit yes per item.
-- **Replace (scaffolding only)** — check the scripts first. If scripts/health_check.py exists with a marker older than 1.4.5 (or runs fewer than ten scans), or scripts/reconcile.py exists with a marker older than 1.4.3 (or runs fewer than two), offer to swap in the current version from the wallaby-agent-rules repo. These are the only files you may replace outright.
+- **Replace (scaffolding only)** — check the scripts first. If scripts/health_check.py exists with a marker older than 1.4.5 (or runs fewer than ten scans), or scripts/reconcile.py exists with a marker older than 1.5.0 (or runs fewer than two), offer to swap in the current version from the wallaby-agent-rules repo. These are the only files you may replace outright.
 - **Point** — if my tool has a card in `templates/integrations/` in the wallaby-agent-rules repo, point me to it.
 
 ## Step 3: Execute only what I approve

@@ -457,6 +457,16 @@ def topic_checks():
         check("topic: the pointer line itself is still an undated line of MEMORY.md",
               not err and "- MEMORY.md:10 Glossary: Moved to `MEMORY/glossary.md`" in text, text)
         s.close()
+        _write(proj, {"MEMORY.md": BIG_MEMORY + "\n## Glossary\n<!-- pointer-stub -->\n" + _pointer("MEMORY/glossary.md")})
+        s = Server(proj)
+        s.call("initialize")
+        mem = s.tool("memory_read")[0].split("=== NOW.md ===")[0]
+        rules = mem.partition("## Rule lines from the sections below")[2].partition("## Not shown")[0]
+        check("topic: in the core slice a pointer line is not a rule line, and its section names the topic file",
+              "- (Team) [2026-11-02] Never page Sam after 22:00." in rules and "pointer only" not in rules
+              and "- Glossary (line 111, 1 line; moved to MEMORY/glossary.md)" in mem
+              and "- Team (line 12, 2 lines)\n" in mem, mem)
+        s.close()
     finally:
         shutil.rmtree(base, ignore_errors=True)
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# wallaby-agent-rules 1.4.3
+# wallaby-agent-rules 1.5.0
 """reconcile.py — weekly consistency audit between the dated log and current state.
 
 Zero dependencies, Python 3.8+. Two scans:
@@ -129,7 +129,8 @@ def parse_in_flight(path):
 def topic_tokens(text):
     """Extract topic-identifying tokens from a log entry: backticked words,
     quoted CJK names, and Latin tokens of length >= 4 that are not stopwords,
-    dates, or version fragments."""
+    dates, or version fragments. They keep that order and lose repeats, so the
+    topic a finding names is the same on every run."""
     tokens = []
     for m in BACKTICK.finditer(text):
         w = m.group(0).strip("`")
@@ -143,7 +144,7 @@ def topic_tokens(text):
                 and w.lower() not in STOPWORDS
                 and not CLOSURE_WORDS.fullmatch(w)):
             tokens.append(w.lower())
-    return set(tokens)
+    return list(dict.fromkeys(tokens))
 
 
 def has_evidence(text):

@@ -1,7 +1,7 @@
 <!-- wallaby-agent-rules 1.5.0 -->
 # Releasing wallaby-memory (for maintainers)
 
-Status: built and tested; not published.
+Status: published to PyPI and npm on 2026-12-11.
 
 ## Build
 

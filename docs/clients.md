@@ -20,7 +20,7 @@ backups back.
 | VS Code | `.vscode/mcp.json` | `servers`, with `"type": "stdio"` |
 | Codex | `.codex/config.toml` | a `[mcp_servers.wallaby-memory]` table |
 | Gemini CLI | `.gemini/settings.json` | `mcpServers` |
-| Antigravity | `.agents/mcp_config.json`, only with `--hosts antigravity` | `mcpServers` |
+| Antigravity | `.agents/mcp_config.json`, only with `--hosts antigravity` | `mcpServers`, under a name of its own per project, plus the rule `.agents/rules/wallaby-memory.md` |
 
 [`extras/memory-cli/`](../extras/memory-cli/) lists what each client still asks
 of you and which ones we have tested. The rest of this page is the manual way,
@@ -67,7 +67,7 @@ the whole file would drop the other servers.
 | Claude Desktop | `claude_desktop_config.json` |
 | Cursor | `.cursor/mcp.json` (project) or the user MCP file |
 | Gemini CLI | `.gemini/settings.json` (project) or `~/.gemini/settings.json` (user) |
-| Antigravity | `.agents/mcp_config.json` (project) or `~/.gemini/config/mcp_config.json` (global) |
+| Antigravity | `.agents/mcp_config.json` (project) or `~/.gemini/config/mcp_config.json` (global). Give each project's entry its own name: the desktop app runs one server per name for all open projects. |
 | Codex and other CLI agents | The client's own MCP configuration |
 
 These locations change between client releases. The command that matters is

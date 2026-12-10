@@ -8,7 +8,8 @@
   wallaby-memory restore   [--target DIR]                               # undo what connect wrote
 
 `init` runs the existing quickstart init (memory files + governance CLI, never overwriting), copies the Memory MCP
-server into the project, writes a `wallaby-memory` entry into each detected client's PROJECT-LEVEL config, and runs the
+server into the project, writes a `wallaby-memory` entry into each detected client's PROJECT-LEVEL config (Antigravity:
+an entry named for the project, plus a rule file that points its agents at call_mcp_tool), and runs the
 checks, including a handshake with the server. It ends with `Doctor: PASS` or `Doctor: FAIL`, then lists the one step
 each client still asks of you (most clients ask you to approve a project's servers once).
 
@@ -26,6 +27,7 @@ The same file runs from a repository checkout, from the wheel (`uvx wallaby-memo
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -41,6 +43,20 @@ REPO_ROOT = HERE.parents[1]
 QUICKSTART_DIR = REPO_ROOT / "extras" / "memory-governance"
 MCP_SERVER_SRC = REPO_ROOT / "extras" / "memory-mcp" / "wallaby_memory_mcp.py"
 SERVER_NAME = "wallaby-memory"
+AGY_RULE_REL = Path(".agents") / "rules" / "wallaby-memory.md"
+# Antigravity reads this rule in every chat (trigger: always_on). Its agents reach MCP tools through one generic tool,
+# call_mcp_tool, and in a new chat they may say a server is not available before trying it.
+AGY_RULE = """---
+trigger: always_on
+---
+
+# Project memory tools
+
+This project's memory server, `{name}`, is set up in `.agents/mcp_config.json`.
+Its tools (`memory_read`, `memory_locate`, `memory_note` and seven more) do not appear in your own tool list.
+Call them through `call_mcp_tool` with the server name `{name}`.
+Try that before you say a memory tool is not available.
+"""
 SERVER_REL = Path("scripts") / "wallaby_memory_mcp.py"
 MANIFEST_REL = Path(".memory") / "wallaby_memory_cli.json"
 BACKUP_SUFFIX = ".wallaby-backup"
@@ -71,8 +87,8 @@ NEXT_STEP = {
     "gemini": "Gemini CLI: run `gemini` in this project and trust the folder when it asks. Until then it lists "
               "wallaby-memory as disabled.",
     "antigravity": "Antigravity: open the project (desktop app: New Project, Add Folder; IDE: trust the folder). "
-                   "wallaby-memory shows under the project's Settings, Customizations, MCP Tools, not on the MCP Servers "
-                   "page. If the agent says it is not available, ask it to list its tools, then ask again.",
+                   "{name} shows under the project's Settings, Customizations, MCP Tools, not on the MCP Servers "
+                   "page. If the agent still says it is not available, ask again in a new chat.",
 }
 
 
@@ -141,6 +157,17 @@ def server_entry(root: Path) -> dict:
             "args": [str((root / SERVER_REL).resolve()), "--root", str(root.resolve())]}
 
 
+def server_name(root: Path, host: str) -> str:
+    """The name the entry goes under. Antigravity's desktop app runs one server per name for all open projects, so a
+    second project with a `wallaby-memory` entry would read the first project's memory. Its entry gets a name of its
+    own: the folder name plus four hex digits of the path, so two folders called `app` still differ."""
+    if host != "antigravity":
+        return SERVER_NAME
+    path = str(root.resolve())
+    slug = re.sub(r"[^a-z0-9]+", "-", root.resolve().name.lower()).strip("-")[:24].strip("-") or "project"
+    return "%s-%s-%s" % (SERVER_NAME, slug, hashlib.sha1(path.encode("utf-8")).hexdigest()[:4])
+
+
 def detect_hosts(root: Path) -> list[str]:
     return [h for h, (_, _, markers) in HOSTS.items() if any((root / m).exists() for m in markers)]
 
@@ -183,9 +210,9 @@ def _json_shape(fmt: str, entry: dict) -> tuple[str, dict]:
     return "mcpServers", entry
 
 
-def _snippet_json(entry: dict, fmt: str = "json") -> str:
+def _snippet_json(entry: dict, fmt: str = "json", name: str = SERVER_NAME) -> str:
     key, value = _json_shape(fmt, entry)
-    return json.dumps({key: {SERVER_NAME: value}}, ensure_ascii=False, indent=2)
+    return json.dumps({key: {name: value}}, ensure_ascii=False, indent=2)
 
 
 def _toml_str(value: str) -> str:
@@ -197,8 +224,8 @@ def _snippet_toml(entry: dict) -> str:
         SERVER_NAME, _toml_str(entry["command"]), ", ".join(_toml_str(a) for a in entry["args"]))
 
 
-def _snippet(entry: dict, fmt: str) -> str:
-    return _snippet_toml(entry) if fmt == "toml" else _snippet_json(entry, fmt)
+def _snippet(entry: dict, fmt: str, name: str = SERVER_NAME) -> str:
+    return _snippet_toml(entry) if fmt == "toml" else _snippet_json(entry, fmt, name)
 
 
 def _backup_once(root: Path, path: Path, manifest: dict) -> None:
@@ -213,17 +240,18 @@ def _backup_once(root: Path, path: Path, manifest: dict) -> None:
 def write_host(root: Path, host: str, entry: dict, dry_run: bool, manifest: dict) -> tuple[str, str]:
     """Returns (status, message). status: created | added | unchanged | skipped."""
     rel, fmt, _ = HOSTS[host]
+    name = server_name(root, host)
     path = root / rel
     if not _inside(root, path):
         raise CliError("refusing to write outside the project: %s" % path)
     if path.is_symlink():
-        return "skipped", "%s is a symlink; left alone. Add this yourself:\n%s" % (rel.as_posix(), _snippet(entry, fmt))
+        return "skipped", "%s is a symlink; left alone. Add this yourself:\n%s" % (rel.as_posix(), _snippet(entry, fmt, name))
     would = "WOULD " if dry_run else ""
     if fmt in ("json", "vscode"):
         key, value = _json_shape(fmt, entry)
         if not path.exists():
             if not dry_run:
-                _write_atomic(path, _snippet_json(entry, fmt) + "\n")
+                _write_atomic(path, _snippet_json(entry, fmt, name) + "\n")
                 manifest["created"].append(rel.as_posix())
             return "created", "%sCREATE %s" % (would, rel.as_posix())
         try:
@@ -232,16 +260,16 @@ def write_host(root: Path, host: str, entry: dict, dry_run: bool, manifest: dict
                 raise ValueError("unexpected structure")
         except (OSError, ValueError) as e:
             return "skipped", "%s could not be parsed (%s); left alone. Add this yourself:\n%s" % (
-                rel.as_posix(), e, _snippet_json(entry, fmt))
+                rel.as_posix(), e, _snippet_json(entry, fmt, name))
         servers = data.setdefault(key, {})
-        if SERVER_NAME in servers:
-            if servers[SERVER_NAME] == value:
+        if name in servers:
+            if servers[name] == value:
                 return "unchanged", "KEEP %s (entry already there)" % rel.as_posix()
             return "skipped", "%s already has a different %s entry; left alone. This version would write:\n%s" % (
-                rel.as_posix(), SERVER_NAME, _snippet_json(entry, fmt))
+                rel.as_posix(), name, _snippet_json(entry, fmt, name))
         if not dry_run:
             _backup_once(root, path, manifest)
-            servers[SERVER_NAME] = value
+            servers[name] = value
             _write_atomic(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
         return "added", "%sADD entry to %s (backup: %s%s)" % (would, rel.as_posix(), rel.name, BACKUP_SUFFIX)
     # toml: no TOML writer in the standard library, so append one table and never rewrite what is there
@@ -267,6 +295,20 @@ def write_host(root: Path, host: str, entry: dict, dry_run: bool, manifest: dict
     return "added", "%sADD table to %s (backup: %s%s)" % (would, rel.as_posix(), rel.name, BACKUP_SUFFIX)
 
 
+def write_agy_rule(root: Path, dry_run: bool, manifest: dict) -> str:
+    """The Antigravity rule that points its agents at call_mcp_tool. Created once; an existing file is left alone."""
+    path = root / AGY_RULE_REL
+    text = AGY_RULE.format(name=server_name(root, "antigravity"))
+    if path.is_file() and path.read_text(encoding="utf-8", errors="replace") == text:
+        return "KEEP %s" % AGY_RULE_REL.as_posix()
+    if path.exists() or path.is_symlink():
+        return "%s exists and differs; left alone. This version would write:\n%s" % (AGY_RULE_REL.as_posix(), text)
+    if not dry_run:
+        _write_atomic(path, text)
+        manifest["created"].append(AGY_RULE_REL.as_posix())
+    return "%s %s" % ("WOULD CREATE" if dry_run else "CREATE", AGY_RULE_REL.as_posix())
+
+
 def connect(root: Path, hosts_spec: str, dry_run: bool) -> tuple[int, list[str]]:
     """Returns (exit code, hosts whose config now holds our entry)."""
     manifest = _manifest(root)
@@ -284,6 +326,8 @@ def connect(root: Path, hosts_spec: str, dry_run: bool) -> tuple[int, list[str]]
         print("[%s] %s" % (host, message))
         if status in ("created", "added", "unchanged"):
             wired.append(host)
+            if host == "antigravity":
+                print("[%s] %s" % (host, write_agy_rule(root, dry_run, manifest)))
     if not dry_run:
         manifest["created"] = sorted(set(manifest["created"]))
         _save_manifest(root, manifest)
@@ -368,7 +412,7 @@ def doctor(root: Path) -> int:
         if fmt in ("json", "vscode"):
             key, value = _json_shape(fmt, entry)
             try:
-                found = (json.loads(text).get(key) or {}).get(SERVER_NAME)
+                found = (json.loads(text).get(key) or {}).get(server_name(root, host))
             except (ValueError, AttributeError):
                 # Some clients allow comments in these files (Gemini CLI, VS Code). init left such a file alone and
                 # printed the entry to add by hand, so there is nothing of ours here to check.
@@ -387,13 +431,13 @@ def doctor(root: Path) -> int:
     return 0 if ok else 1
 
 
-def next_steps(hosts: list[str]) -> None:
+def next_steps(root: Path, hosts: list[str]) -> None:
     if not hosts:
         return
     print("")
     print("Next, in each client:")
     for host in hosts:
-        print("- " + NEXT_STEP[host])
+        print("- " + NEXT_STEP[host].format(name=server_name(root, host)))
 
 
 def init(root: Path, hosts_spec: str, dry_run: bool) -> int:
@@ -408,7 +452,7 @@ def init(root: Path, hosts_spec: str, dry_run: bool) -> int:
     _, wired = connect(root, hosts_spec, False)
     rc = doctor(root)
     if rc == 0:
-        next_steps(wired)
+        next_steps(root, wired)
     return rc
 
 
@@ -446,7 +490,7 @@ def main(argv=None) -> int:
         if args.command == "connect":
             rc, wired = connect(root, args.hosts, args.dry_run)
             if not args.dry_run:
-                next_steps(wired)
+                next_steps(root, wired)
             return rc
         if args.command == "doctor":
             return doctor(root)

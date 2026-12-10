@@ -43,7 +43,8 @@ class InitTests(Base):
         self.assertIn("mcp server: answers as wallaby-memory-mcp", out, msg=out)
         self.assertIn("Next, in each client:", out.split("Doctor: PASS", 1)[1])
         for rel in ("MEMORY.md", "scripts/memory_governance.py", "scripts/wallaby_memory_mcp.py",
-                    ".mcp.json", ".cursor/mcp.json", ".agents/mcp_config.json", ".codex/config.toml"):
+                    ".mcp.json", ".cursor/mcp.json", ".agents/mcp_config.json", ".agents/rules/wallaby-memory.md",
+                    ".codex/config.toml"):
             self.assertTrue((self.root / rel).is_file(), msg=rel)
         entry = json.loads((self.root / ".mcp.json").read_text(encoding="utf-8"))["mcpServers"]["wallaby-memory"]
         self.assertEqual(entry["args"][0], str((self.root / "scripts/wallaby_memory_mcp.py").resolve()))
@@ -200,6 +201,54 @@ class HostFormatTests(Base):
         tail = out.split("Next, in each client:", 1)[1]
         self.assertIn("Codex:", tail)
         self.assertNotIn("Claude Code:", tail)          # its config could not be parsed, so nothing was wired
+
+
+class AntigravityTests(Base):
+    def _agy_servers(self, root: Path) -> dict:
+        return json.loads((root / ".agents/mcp_config.json").read_text(encoding="utf-8"))["mcpServers"]
+
+    def test_each_project_gets_its_own_server_name_and_the_rule_names_it(self):
+        rc, out, _ = run("init", "--target", str(self.root), "--hosts", "antigravity")
+        self.assertEqual(rc, 0, msg=out)
+        name = wm.server_name(self.root, "antigravity")
+        self.assertRegex(name, r"^wallaby-memory-[a-z0-9-]+-[0-9a-f]{4}$")
+        self.assertEqual(list(self._agy_servers(self.root)), [name])     # never the shared name `wallaby-memory`
+        rule = (self.root / ".agents/rules/wallaby-memory.md").read_text(encoding="utf-8")
+        self.assertTrue(rule.startswith("---\ntrigger: always_on\n---\n"))
+        self.assertIn("`call_mcp_tool` with the server name `%s`" % name, rule)
+        self.assertIn("[antigravity] .agents/mcp_config.json: entry points at this project", out)
+        self.assertIn("- Antigravity: open the project", out)
+        self.assertIn(name + " shows under the project's Settings", out)
+
+    def test_two_folders_with_the_same_name_get_different_server_names(self):
+        a, b = self.root / "one" / "app", self.root / "two" / "app"
+        a.mkdir(parents=True)
+        b.mkdir(parents=True)
+        self.assertNotEqual(wm.server_name(a, "antigravity"), wm.server_name(b, "antigravity"))
+        self.assertEqual(wm.server_name(a, "antigravity"), wm.server_name(a, "antigravity"))
+        self.assertEqual(wm.server_name(a, "claude"), "wallaby-memory")      # other clients keep the shared name
+
+    def test_a_folder_name_with_no_ascii_letters_still_gives_a_valid_name(self):
+        odd = self.root / "проект один"
+        odd.mkdir()
+        self.assertRegex(wm.server_name(odd, "antigravity"), r"^wallaby-memory-project-[0-9a-f]{4}$")
+
+    def test_an_existing_rule_file_is_left_alone_and_restore_removes_only_ours(self):
+        mine = self.root / "mine"
+        (mine / ".agents/rules").mkdir(parents=True)
+        (mine / ".agents/rules/wallaby-memory.md").write_text("my own rule\n", encoding="utf-8")
+        rc, out, _ = run("connect", "--target", str(mine), "--hosts", "antigravity")
+        self.assertEqual(rc, 0)
+        self.assertIn(".agents/rules/wallaby-memory.md exists and differs; left alone", out)
+        self.assertEqual((mine / ".agents/rules/wallaby-memory.md").read_text(encoding="utf-8"), "my own rule\n")
+
+        rc, out, _ = run("connect", "--target", str(self.root), "--hosts", "antigravity")
+        self.assertEqual(rc, 0)
+        self.assertTrue((self.root / ".agents/rules/wallaby-memory.md").is_file())
+        rc, out, _ = run("restore", "--target", str(self.root))
+        self.assertEqual(rc, 0)
+        self.assertFalse((self.root / ".agents/rules/wallaby-memory.md").exists())
+        self.assertFalse((self.root / ".agents/mcp_config.json").exists())
 
 
 class InterpreterTests(Base):

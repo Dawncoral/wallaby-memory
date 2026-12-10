@@ -19,7 +19,7 @@ The demo needs no model, API key, network, or git history, and ends with `Doctor
 
 ## Install in about a minute
 
-From the wallaby-agent-rules repository:
+From the wallaby-memory repository:
 
 ```bash
 python3 extras/memory-governance/memory_governance.py --target /path/to/your-project init

@@ -14,7 +14,7 @@
 if [ -f scripts/health_check.py ]; then
   python3 scripts/health_check.py . >/dev/null 2>&1
   if [ $? -ne 0 ]; then
-    echo "wallaby-agent-rules: health_check found drift."
+    echo "wallaby-memory: health_check found drift."
     echo "  See it:   python3 scripts/health_check.py"
     echo "  Bypass:   git commit --no-verify"
     exit 1

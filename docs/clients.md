@@ -48,7 +48,7 @@ The command prints one JSON object on stdout and writes nothing:
     "wallaby-memory": {
       "command": "/usr/bin/python3",
       "args": [
-        "/path/to/wallaby-agent-rules/extras/memory-mcp/wallaby_memory_mcp.py",
+        "/path/to/wallaby-memory/extras/memory-mcp/wallaby_memory_mcp.py",
         "--root",
         "/path/to/project"
       ]

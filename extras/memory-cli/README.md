@@ -1,7 +1,7 @@
 <!-- wallaby-agent-rules 1.5.0 -->
 # wallaby-memory
 
-One command sets up [wallaby-agent-rules](https://github.com/Dawncoral/wallaby-agent-rules) in a project: plain Markdown memory files, a governance CLI, and a local MCP server that your coding agent can call.
+One command sets up [wallaby-memory](https://github.com/Dawncoral/wallaby-memory) in a project: plain Markdown memory files, a governance CLI, and a local MCP server that your coding agent can call.
 
 ```bash
 uvx wallaby-memory init      # needs uv

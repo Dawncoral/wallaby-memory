@@ -129,7 +129,7 @@ python3 extras/memory-governance/quickstart.py --target /path/to/project mcp-con
     "wallaby-memory": {
       "command": "/usr/bin/python3",
       "args": [
-        "/path/to/wallaby-agent-rules/extras/memory-mcp/wallaby_memory_mcp.py",
+        "/path/to/wallaby-memory/extras/memory-mcp/wallaby_memory_mcp.py",
         "--root",
         "/path/to/project"
       ]

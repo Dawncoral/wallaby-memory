@@ -4161,7 +4161,7 @@ def _build(root: Path, face: str, a, day: str, ident):
             required = ("component", "keywords")
         ed = Edit(root, rel)
         if not ed.existed:
-            raise GovernanceError(f"{rel} does not exist; copy templates/{rel} from wallaby-agent-rules first")
+            raise GovernanceError(f"{rel} does not exist; copy templates/{rel} from wallaby-memory first")
         found = []
         for t in _tables(ed.lines):
             keys = {}
@@ -4204,7 +4204,7 @@ def _build(root: Path, face: str, a, day: str, ident):
         block += ["- **Status**: open", ""]
         ed = Edit(root, "FAILURES.md")
         if not ed.existed:
-            raise GovernanceError("FAILURES.md does not exist; copy templates/FAILURES.md from wallaby-agent-rules first")
+            raise GovernanceError("FAILURES.md does not exist; copy templates/FAILURES.md from wallaby-memory first")
         heads = [h for h in _headings(ed.lines) if h[2].lower() == "regression entries"]
         pos = _content_start(ed.lines, heads[0][0], _section_span(ed.lines, heads[0][0], heads[0][1]), skip_comment=False) \
             if heads else len(ed.lines)

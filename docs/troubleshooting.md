@@ -37,7 +37,7 @@ for each client it wrote to.
 quickstart: FAILED
   stage: preflight
   file: .../templates/health_check.py
-  detail: missing source health_check; quickstart must run from a full wallaby-agent-rules clone
+  detail: missing source health_check; quickstart must run from a full wallaby-memory clone
   next: clone the repository again and run python3 extras/memory-governance/quickstart.py init
 ```
 

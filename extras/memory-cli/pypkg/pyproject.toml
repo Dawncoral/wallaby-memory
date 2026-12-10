@@ -15,8 +15,8 @@ classifiers = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/Dawncoral/wallaby-agent-rules"
-Source = "https://github.com/Dawncoral/wallaby-agent-rules"
+Homepage = "https://github.com/Dawncoral/wallaby-memory"
+Source = "https://github.com/Dawncoral/wallaby-memory"
 
 [project.scripts]
 wallaby-memory = "wallaby_memory:main"

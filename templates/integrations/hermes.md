@@ -2,7 +2,7 @@
 # Hermes Agent
 
 - **Entry file**: `AGENTS.md`. At session start Hermes scans `.hermes.md` → `AGENTS.md` → `CLAUDE.md` → `.cursorrules` and loads the first match. Inside a git repository it chains `AGENTS.md` files from the git root down to your working directory, so a repo-root file and a package-level file stack instead of competing.
-- **Install**: paste either prompt from [PROMPT.md](../../PROMPT.md) into a Hermes session at your project root. Or install the skill and ask Hermes to set the system up: `hermes skills install Dawncoral/wallaby-agent-rules/skills/agent-memory-rules`.
+- **Install**: paste either prompt from [PROMPT.md](../../PROMPT.md) into a Hermes session at your project root. Or install the skill and ask Hermes to set the system up: `hermes skills install Dawncoral/wallaby-memory/skills/agent-memory-rules`.
 - **Weekly checks**: `python3 scripts/health_check.py` and `python3 scripts/reconcile.py` run as plain shell commands, zero dependencies.
 - **Closeout**: say "wrap up" before ending the session; the ritual triages the session's output into memory, the dated log, or the bin.
 - **Gotcha 1**: Hermes injects the entry file, not `MEMORY.md` — the memory-protocol rule in the entry file is what pulls memory into each session. Verified on Hermes v0.21.5: with both files present, only `AGENTS.md` was loaded automatically.

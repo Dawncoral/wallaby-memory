@@ -682,7 +682,7 @@ def main():
                       listing == ["LOG.md", "MEMORY.md", "NOW.md", "PROPOSALS.md"], listing)
         ver = subprocess.run([sys.executable, SERVER, "--version"], capture_output=True, text=True, timeout=10)
         check("--version names server, release and core format",
-              ver.stdout.strip() == "wallaby-memory-mcp 0.5.3 (wallaby-agent-rules 1.5.0, core format 1.0.1)",
+              ver.stdout.strip() == "wallaby-memory-mcp 0.5.3 (wallaby-memory 1.5.0, core format 1.0.1)",
               ver.stdout)
         # 1.4.4: latest state in memory_locate, goals in memory_lookup, doctor in memory_check, the size budget
         st = tempfile.mkdtemp(prefix="memmcp-state-")

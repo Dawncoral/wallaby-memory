@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""wallaby_memory_mcp.py — the file memory as an MCP server (0.5.3, ships with wallaby-agent-rules 1.5.0).
+"""wallaby_memory_mcp.py — the file memory as an MCP server (0.5.3, ships with wallaby-memory 1.5.0).
 
 The memory stays what it is: MEMORY.md, NOW.md, INDEX.md, LOG.md (and PROPOSALS.md for the trust-
 building queue) as plain Markdown in the project. This server is an optional second door to the same
@@ -59,7 +59,7 @@ Versions: the core files (MEMORY.md, NOW.md, INDEX.md, LOG.md) carry their own f
 changes when that file changes. memory_status compares the newest marker against CORE_FORMAT (the newest core-file
 marker in this release), not against the release number, so an install that is current is not told to upgrade.
 Protocol: MCP over stdio, JSON-RPC 2.0, newline-delimited frames. Standard library only.
-Source: this is the canonical copy (extras/memory-mcp/ in wallaby-agent-rules, included from 1.4.3).
+Source: this is the canonical copy (extras/memory-mcp/ in wallaby-memory, included from 1.4.3).
 """
 import datetime
 import hashlib
@@ -73,7 +73,7 @@ SERVER_NAME = "wallaby-memory-mcp"
 SERVER_VERSION = "0.5.3"
 ORIGIN = ""  # --origin: the work this session does (for example a task id); added to every proposal
 CLIENT = ""  # the MCP client's name from `initialize`; the event log records it as the actor of each write
-RULES_VERSION = "1.5.0"  # the wallaby-agent-rules release this server ships with; test_release_metadata checks it
+RULES_VERSION = "1.5.0"  # the wallaby-memory release this server ships with; test_release_metadata checks it
 CORE_FORMAT = "1.0.1"    # newest first-line marker on MEMORY.md / NOW.md / INDEX.md / LOG.md in that release
 PROTOCOL = "2024-11-05"
 
@@ -286,7 +286,7 @@ def _flag(value):
 def t_read(mem, args):
     memory, now = mem.read("MEMORY"), mem.read("NOW")
     if not memory and not now:
-        return f"No memory files under {mem.root}. Install wallaby-agent-rules there first (see its README).", True
+        return f"No memory files under {mem.root}. Install wallaby-memory there first (see its README).", True
     head = [f"[wallaby memory · files {mem.installed_version() or 'unmarked'} · server {SERVER_VERSION}]",
             CONFLICT_RULE]
     blocks = [b for b in (hints_block(mem, args), domain_block(mem, args)) if b]
@@ -528,7 +528,7 @@ def written_line(result):
 
 
 NO_GOVERNANCE = ("The governance CLI (1.4.3 or newer) is not installed under this root. Install it with "
-                 "`python3 extras/memory-governance/memory_governance.py --target . init` from wallaby-agent-rules "
+                 "`python3 extras/memory-governance/memory_governance.py --target . init` from wallaby-memory "
                  "(or update an older copy with its `upgrade --apply`), or read CAPABILITIES.md and MAP.md directly.")
 
 
@@ -1743,7 +1743,7 @@ def serve(mem, allowed):
                 "protocolVersion": params.get("protocolVersion") or PROTOCOL,
                 "capabilities": {"tools": {"listChanged": True}},
                 "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
-                "instructions": "Project memory in wallaby-agent-rules files. Call memory_read before taking work; "
+                "instructions": "Project memory in wallaby-memory files. Call memory_read before taking work; "
                                 "propose new durable facts with memory_propose instead of asserting them."}})
         elif method == "ping":
             send({"jsonrpc": "2.0", "id": rid, "result": {}})
@@ -1785,7 +1785,7 @@ def main(argv=None):
     global ORIGIN, SECTION_ON
     ORIGIN = a.origin
     if a.version:
-        print(f"{SERVER_NAME} {SERVER_VERSION} (wallaby-agent-rules {RULES_VERSION}, core format {CORE_FORMAT})")
+        print(f"{SERVER_NAME} {SERVER_VERSION} (wallaby-memory {RULES_VERSION}, core format {CORE_FORMAT})")
         return 0
     allowed = set()
     for t in (x.strip() for x in a.tools.split(",")):

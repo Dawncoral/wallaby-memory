@@ -13,7 +13,7 @@ Lantern is a fictional notes app with a web client in `web/` and an API in `api/
 
 ## Run it
 
-From a full clone of `wallaby-agent-rules`:
+From a full clone of `wallaby-memory`:
 
 ```bash
 python3 examples/growing-project/demo.py           # add --keep to keep the temporary project

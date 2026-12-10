@@ -1,17 +1,19 @@
 <!-- wallaby-agent-rules 1.5.0 -->
-# wallaby-agent-rules
+# wallaby-memory
 
 [![License: MIT + Commons Clause](https://img.shields.io/badge/License-MIT%20%2B%20Commons%20Clause-yellow.svg)](LICENSE)
 [![Version](https://img.shields.io/badge/version-1.5.0-blue.svg)](CHANGELOG.md)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](../../pulls)
 
-![wallaby-agent-rules — long-term memory and a project map for any AI coding tool](assets/social-preview.png)
+![wallaby-memory — long-term memory and a project map for any AI coding tool](assets/social-preview.png)
 
 **AI remembers, you find.**
 
 Give your project's AI a long-term memory — and give yourself a map of the project. Start with a zero-dependency offline demo, then add plain Markdown memory files to any AI coding tool. Chinese edition: [README.zh-CN.md](README.zh-CN.md) / [PROMPT.zh-CN.md](PROMPT.zh-CN.md).
 
 We run this system on our own business. As of October 2026 it has caught 45 logged memory failures — each dated, sourced, and turned into a rule or a scan you can see in this repo ([the failure taxonomy, with receipts](https://wallabytoken.com/blog/p/ai-memory-benchmarks-wrong-thing.html)).
+
+Called wallaby-agent-rules before 1.5.0. The old GitHub address sends you here.
 
 ## One command
 
@@ -25,8 +27,8 @@ Run it at your project root. It creates the memory files and the governance CLI,
 ## Start with a passing demo
 
 ```bash
-git clone https://github.com/Dawncoral/wallaby-agent-rules.git
-cd wallaby-agent-rules
+git clone https://github.com/Dawncoral/wallaby-memory.git
+cd wallaby-memory
 
 # 1. Run the fictional example without touching a project
 python3 extras/memory-governance/quickstart.py demo
@@ -79,21 +81,21 @@ Both paths are one prompt you paste to the AI working in your project. Full text
 **🚀 One-click, ~30 seconds** — all defaults (solo developer, code project, trust-building mode on), zero questions:
 
 ```
-Fetch https://raw.githubusercontent.com/Dawncoral/wallaby-agent-rules/main/PROMPT.md
+Fetch https://raw.githubusercontent.com/Dawncoral/wallaby-memory/main/PROMPT.md
 and follow its "L0 — One-click install" section in this project.
 ```
 
 **🎯 Custom, ~2 minutes** — the AI asks you 9 short questions (tool, code or not, project size, solo/team, chat volume, record style, tidy-up on/off, your ritual words, trust-building on/off), then builds the same system tuned to your answers:
 
 ```
-Fetch https://raw.githubusercontent.com/Dawncoral/wallaby-agent-rules/main/PROMPT.md
+Fetch https://raw.githubusercontent.com/Dawncoral/wallaby-memory/main/PROMPT.md
 and follow its "L1 — 9-question interview" section in this project.
 ```
 
 **🧩 Hermes Agent, one command** — the whole system as an installable skill:
 
 ```
-hermes skills install Dawncoral/wallaby-agent-rules/skills/agent-memory-rules
+hermes skills install Dawncoral/wallaby-memory/skills/agent-memory-rules
 ```
 
 **🛠 Governance pack, ~1 minute** — optional conduction, premise checks, contradiction history, and verification receipts:

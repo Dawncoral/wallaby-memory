@@ -1,7 +1,7 @@
 <!-- wallaby-agent-rules 1.5.0 -->
 # Commercial licensing
 
-wallaby-agent-rules is free for personal projects, research, and use inside your own organization (MIT + Commons Clause — see [LICENSE](LICENSE)).
+wallaby-memory is free for personal projects, research, and use inside your own organization (MIT + Commons Clause — see [LICENSE](LICENSE)).
 
 **What needs a commercial license**: providing this system, or something whose value derives substantially from it, to third parties for a fee — for example bundling it into a paid product, hosting it as a managed service for customers, or selling support and consulting built on it.
 

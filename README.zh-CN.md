@@ -1,5 +1,5 @@
 <!-- wallaby-agent-rules 1.5.0 -->
-# wallaby-agent-rules（中文版）
+# wallaby-memory（中文版）
 
 [![License: MIT + Commons Clause](https://img.shields.io/badge/License-MIT%20%2B%20Commons%20Clause-yellow.svg)](LICENSE)
 [![Version](https://img.shields.io/badge/version-1.5.0-blue.svg)](CHANGELOG.md)
@@ -9,6 +9,8 @@
 给你的项目配一个长期记忆——也给你自己一张项目地图。先跑零依赖离线示例，再把纯 Markdown 记忆文件接入任何 AI 编码工具。English: [README.md](README.md)。
 
 我们自己在真实业务里天天跑这套系统。截至 2026 年 10 月，它已记录下 45 次记忆失败——每一条都带日期、带出处，并且都变成了你能在这个仓库里看到的一条规则或一道扫描（[失败分类学全文，带证据](https://wallabytoken.com/blog/p/ai-memory-benchmarks-wrong-thing.html)）。
+
+1.5.0 之前本仓库叫 wallaby-agent-rules，旧的 GitHub 地址会自动跳转到这里。
 
 ## 一条命令
 
@@ -22,8 +24,8 @@ npx wallaby-memory init      # 用 Node.js；还需要 Python 3.9 或更新版�
 ## 先跑通一个成功示例
 
 ```bash
-git clone https://github.com/Dawncoral/wallaby-agent-rules.git
-cd wallaby-agent-rules
+git clone https://github.com/Dawncoral/wallaby-memory.git
+cd wallaby-memory
 
 # 1. 运行虚构示例，不碰任何真实项目
 python3 extras/memory-governance/quickstart.py demo
@@ -76,7 +78,7 @@ python3 extras/memory-governance/quickstart.py --target /path/to/your-project mc
 **🚀 一键，约 30 秒**——全部默认（个人开发者、代码项目、信任培养模式开），零提问：
 
 ```
-抓取 https://raw.githubusercontent.com/Dawncoral/wallaby-agent-rules/main/PROMPT.zh-CN.md
+抓取 https://raw.githubusercontent.com/Dawncoral/wallaby-memory/main/PROMPT.zh-CN.md
 并在本项目里按它的「L0 —— 一键安装」节执行。
 ```
 
@@ -85,7 +87,7 @@ python3 extras/memory-governance/quickstart.py --target /path/to/your-project mc
 **🧩 Hermes Agent，一条命令**——整套装成可安装技能：
 
 ```
-hermes skills install Dawncoral/wallaby-agent-rules/skills/agent-memory-rules
+hermes skills install Dawncoral/wallaby-memory/skills/agent-memory-rules
 ```
 
 **🛠 治理包，约 1 分钟**——可选的传导、前提检查、矛盾历史和验收回执：

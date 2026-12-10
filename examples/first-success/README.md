@@ -22,7 +22,7 @@ template for a real project; use `quickstart.py init` for that.
 
 ## Run it
 
-From a full clone of `wallaby-agent-rules`:
+From a full clone of `wallaby-memory`:
 
 ```bash
 python3 extras/memory-governance/quickstart.py demo

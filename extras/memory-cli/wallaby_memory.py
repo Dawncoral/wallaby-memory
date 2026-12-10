@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # wallaby-agent-rules 1.5.0 (memory-cli, not released)
-"""wallaby_memory.py — one command to set up wallaby-agent-rules in a project.
+"""wallaby_memory.py — one command to set up wallaby-memory in a project.
 
   wallaby-memory init      [--target DIR] [--hosts auto|none|claude,cursor,...] [--dry-run]   # --help lists the hosts
   wallaby-memory connect   [--target DIR] [--hosts ...] [--dry-run]     # only the MCP part of init
@@ -503,7 +503,7 @@ def init(root: Path, hosts_spec: str, dry_run: bool) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="wallaby-memory", description="One-command setup for wallaby-agent-rules.")
+    parser = argparse.ArgumentParser(prog="wallaby-memory", description="One-command setup for wallaby-memory.")
     parser.add_argument("--version", action="version", version="wallaby-memory %s" % VERSION)
     sub = parser.add_subparsers(dest="command", required=True)
     for name, text in (("init", "create the memory files, connect the Memory MCP server, run the checks"),

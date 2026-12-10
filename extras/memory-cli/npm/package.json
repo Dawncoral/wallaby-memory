@@ -17,10 +17,10 @@
   "license": "SEE LICENSE IN LICENSE",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Dawncoral/wallaby-agent-rules.git",
+    "url": "git+https://github.com/Dawncoral/wallaby-memory.git",
     "directory": "extras/memory-cli"
   },
-  "homepage": "https://github.com/Dawncoral/wallaby-agent-rules",
+  "homepage": "https://github.com/Dawncoral/wallaby-memory",
   "keywords": [
     "mcp",
     "memory",

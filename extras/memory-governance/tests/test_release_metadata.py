@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
+TEXT_SUFFIXES = {".md", ".py", ".json", ".toml", ".yml", ".yaml", ".txt", ".sample", ".cfg"}
 
 
 def release() -> str:
@@ -40,11 +41,33 @@ class ReleaseMetadataTests(unittest.TestCase):
         ver = release()
         mcp = "extras/memory-mcp/wallaby_memory_mcp.py"
         self.assertEqual(constant(mcp, "RULES_VERSION"), ver)
-        self.assertIn("ships with wallaby-agent-rules %s)" % ver, (ROOT / mcp).read_text(encoding="utf-8").splitlines()[1])
+        self.assertIn("ships with wallaby-memory %s)" % ver, (ROOT / mcp).read_text(encoding="utf-8").splitlines()[1])
         self.assertEqual(constant("extras/memory-cli/wallaby_memory.py", "VERSION"), ver)
         self.assertEqual(constant("extras/memory-governance/memory_governance.py", "VERSION"), ver)
         npm = json.loads((ROOT / "extras/memory-cli/npm/package.json").read_text(encoding="utf-8"))
         self.assertEqual(npm["version"], ver)
+
+    def test_links_use_the_new_name_and_markers_keep_the_old_one(self):
+        """1.5.0 renamed the repository to wallaby-memory. No shipped file links to the old address; the first-line
+        marker keeps the old name, because the upgrade check and the Memory MCP recognize installs by it."""
+        old = "Dawncoral/" + "wallaby-agent-rules"
+        skip_dirs = {"upgrade", "node_modules", "__pycache__"}
+        found = []
+        for path in sorted(ROOT.rglob("*")):
+            parts = path.relative_to(ROOT).parts
+            if (not path.is_file() or path.name == "CHANGELOG.md" or path.suffix not in TEXT_SUFFIXES
+                    or any(p.startswith(".") or p in skip_dirs for p in parts[:-1])):
+                continue
+            if old in path.read_text(encoding="utf-8", errors="replace"):
+                found.append("/".join(parts))
+        self.assertEqual(found, [])
+        for rel in ("README.md", "PROMPT.md", "extras/memory-cli/npm/package.json",
+                    "extras/memory-cli/pypkg/pyproject.toml", "skills/agent-memory-rules/SKILL.md"):
+            with self.subTest(path=rel):
+                self.assertIn("Dawncoral/wallaby-memory", (ROOT / rel).read_text(encoding="utf-8"))
+        self.assertIn('MARKER_RE = re.compile(r"wallaby-agent-rules\\s+',
+                      (ROOT / "extras/memory-mcp/wallaby_memory_mcp.py").read_text(encoding="utf-8"))
+        self.assertTrue((ROOT / "templates/INDEX.md").read_text(encoding="utf-8").startswith("<!-- wallaby-agent-rules "))
 
     def test_readme_badges(self):
         for rel in ("README.md", "README.zh-CN.md"):

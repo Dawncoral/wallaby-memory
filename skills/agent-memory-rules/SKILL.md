@@ -29,7 +29,7 @@ Six pieces, all inside the project:
 3. **`NOW.md`** — current state. Work in flight on top, recently touched (last 30 days) below. Entries idle 30 days drop out at the next update.
 4. **`INDEX.md`** — the project map. One line per file: `path | what it is`. Scope: documents and knowledge files; code is tracked by git, not duplicated here. Build the first version by actually scanning the project — never hand over an empty template.
 5. **`LOG.md`** — dated, append-only, newest on top. Releases, migrations, evidence for future judgment calls.
-6. **`scripts/health_check.py` and `scripts/reconcile.py`** — copy them from this skill's `scripts/` directory (or fetch the current versions from the wallaby-agent-rules repo — see Source below). Zero dependencies, Python 3, exit 0 when clean and 1 with findings.
+6. **`scripts/health_check.py` and `scripts/reconcile.py`** — copy them from this skill's `scripts/` directory (or fetch the current versions from the wallaby-memory repo — see Source below). Zero dependencies, Python 3, exit 0 when clean and 1 with findings.
 
 ## Procedure
 
@@ -88,4 +88,4 @@ Thirty seconds: start a new session in the project and ask "what do you remember
 
 ## Source
 
-Maintained at [wallaby-agent-rules](https://github.com/Dawncoral/wallaby-agent-rules): templates, per-tool integration cards, version history, and the current copies of both scripts. MIT + Commons Clause; adapt freely, attribution appreciated.
+Maintained at [wallaby-memory](https://github.com/Dawncoral/wallaby-memory): templates, per-tool integration cards, version history, and the current copies of both scripts. MIT + Commons Clause; adapt freely, attribution appreciated.

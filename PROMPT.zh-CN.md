@@ -56,7 +56,7 @@ L0 不是另一套系统：它就是每题都按默认作答的 L1。两者跑�
      - 生效期间：新 `MEMORY.md` 条目**只提报不写入**——在会话结束时列出，标 ⏳ 待批、带日期、带出处；我回一个「行」你才转正。
      - 安装满两周自动到期，或者我说「关掉信任模式」即刻结束。之后恢复直写：一个事实一行带日期，照旧。
    - 一个 `## 仪式词` 节，把我的口头禅映射到动作：
-     - 「收工」（及「今天到这里」等同义说法）→ 执行收工仪式：把本次会话的每个结论分流进 MEMORY.md / LOG.md / NOW.md / 垃圾桶，跑漂移核对，几行内汇报。（完整流程见 wallaby-agent-rules 仓库的「L3 —— 收工仪式」提示词。）
+     - 「收工」（及「今天到这里」等同义说法）→ 执行收工仪式：把本次会话的每个结论分流进 MEMORY.md / LOG.md / NOW.md / 垃圾桶，跑漂移核对，几行内汇报。（完整流程见 wallaby-memory 仓库的「L3 —— 收工仪式」提示词。）
      - 「记一下」→ 把当前结论带日期追加进 `LOG.md`。
      - 「这不对」→ 记录发生了什么、本应怎样，让同样的错下次被抓到。
    - 一个 `## 红线` 节：
@@ -66,13 +66,13 @@ L0 不是另一套系统：它就是每题都按默认作答的 L1。两者跑�
 
 2. **`MEMORY.md`** —— 长期记忆。只放永久事实和铁规矩：项目是什么、关键决策及原因、绝不能破的约束（合规、安全、钱）。一个事实一行，带日期、带指针指向详情所在（文件路径、commit 号或文档——详情本身绝不内联进来）。**不确定的东西绝不许编造——写进待确认清单。** 老化规则：当 MEMORY.md 超过软上限（约 150 行带日期条目或约 8k 估算 token，token 对中文按字加权），闲置 30 天以上的事实在下次收工时降级进 `LOG.md`——git 留底。信任培养模式生效期间，这里的新增走入口文件里写的批准流程。
 
-3. **`NOW.md`** —— 当前状态。上半区：此刻正在推进的事，一条一行带日期、带详情指针。下半区：最近碰过的（30 天内），只留一行指针。闲置满 30 天的条目下次更新时移除——历史在 git 里。结构参考 wallaby-agent-rules 仓库的 `templates/NOW.md`。
+3. **`NOW.md`** —— 当前状态。上半区：此刻正在推进的事，一条一行带日期、带详情指针。下半区：最近碰过的（30 天内），只留一行指针。闲置满 30 天的条目下次更新时移除——历史在 git 里。结构参考 wallaby-memory 仓库的 `templates/NOW.md`。
 
 4. **`INDEX.md`** —— 项目地图。一个文件一行：`路径 | 它是什么，几个词`。**现在就真的扫描这个项目生成首版**——不许交一个空模板。项目大就按目录分组。管辖范围：INDEX.md 管文档与知识文件；代码文件归 git 和 CHANGELOG 管，索引不重复 git 的活。从此每个新文件在创建时登记。
 
-5. **`scripts/health_check.py`** —— 零依赖 Python 3 脚本，跑十项扫描：(a) 根目录超出白名单的散落文件；(b) 子目录顶层的生成残余（.zip/.tmp/.pyc/.log）；(c) 未登记进 INDEX.md 的 .md 文件；(d) NOW.md 里闲置超 30 天的条目；(e) INDEX.md 里指向已不存在文件的登记；(f) 入口文件撞体积墙——约 32 KiB 字节、约 500 行、约 8k 估算 token，哪个先到算哪个（中文文本每字符吃字节预算约 3 倍快）；(g) MEMORY.md 里无日期的条目行；(h) MEMORY.md 超预算（软约 150 行/硬约 200 行/约 8k 估算 token，中文按字加权）并列出闲置 30 天以上、该降级进 LOG.md 的事实——预算内则静默；(i) 密钥卫生——被 git 追踪的凭证文件（.env、.credentials/）与文本文件里的常见密钥模式（sk-…、AKIA…、私钥块、ghp_…、xox…-…），占位符白名单；(j) 提交沉默——最近一次 git 提交比 NOW.md/LOG.md 里最新带日期条目还新（无 .git 则跳过）。干净退出码 0，有发现退出码 1。能抓到 wallaby-agent-rules 仓库的 `templates/health_check.py` 就原样用，抓不到就按这个规格写。
+5. **`scripts/health_check.py`** —— 零依赖 Python 3 脚本，跑十项扫描：(a) 根目录超出白名单的散落文件；(b) 子目录顶层的生成残余（.zip/.tmp/.pyc/.log）；(c) 未登记进 INDEX.md 的 .md 文件；(d) NOW.md 里闲置超 30 天的条目；(e) INDEX.md 里指向已不存在文件的登记；(f) 入口文件撞体积墙——约 32 KiB 字节、约 500 行、约 8k 估算 token，哪个先到算哪个（中文文本每字符吃字节预算约 3 倍快）；(g) MEMORY.md 里无日期的条目行；(h) MEMORY.md 超预算（软约 150 行/硬约 200 行/约 8k 估算 token，中文按字加权）并列出闲置 30 天以上、该降级进 LOG.md 的事实——预算内则静默；(i) 密钥卫生——被 git 追踪的凭证文件（.env、.credentials/）与文本文件里的常见密钥模式（sk-…、AKIA…、私钥块、ghp_…、xox…-…），占位符白名单；(j) 提交沉默——最近一次 git 提交比 NOW.md/LOG.md 里最新带日期条目还新（无 .git 则跳过）。干净退出码 0，有发现退出码 1。能抓到 wallaby-memory 仓库的 `templates/health_check.py` 就原样用，抓不到就按这个规格写。
 
-6. **`scripts/reconcile.py`** —— 零依赖 Python 3 脚本，跑两项扫描：(a) 销项矛盾——LOG.md 声称某事已做完（已发布/已修复/已合并/已上线……）而同一事项还躺在 NOW.md 的「进行中」区；(b) 无证据销项——「已完成」条目没有任何路径、单号、链接或反引号引用可供核实。退出码约定同健康检查。能抓到 wallaby-agent-rules 仓库的 `templates/reconcile.py` 就原样用，抓不到按规格写。
+6. **`scripts/reconcile.py`** —— 零依赖 Python 3 脚本，跑两项扫描：(a) 销项矛盾——LOG.md 声称某事已做完（已发布/已修复/已合并/已上线……）而同一事项还躺在 NOW.md 的「进行中」区；(b) 无证据销项——「已完成」条目没有任何路径、单号、链接或反引号引用可供核实。退出码约定同健康检查。能抓到 wallaby-memory 仓库的 `templates/reconcile.py` 就原样用，抓不到按规格写。
 
 ## 怎么建
 
@@ -92,7 +92,7 @@ L0 不是另一套系统：它就是每题都按默认作答的 L1。两者跑�
 我要给这个项目建一套长期记忆系统——让你跨会话记得事，让我几秒内找到任何文件。由你来建，但先通过恰好 9 个问题做校准。一次问一个，带编号、带选项，等我答完再问下一个。
 
 1. **你主要用哪个 AI 编码工具？**（Kimi Code / Claude Code / Cursor / Codex / GitHub Copilot / OpenHands / Gemini CLI / 其他）
-   → 决定入口文件：AGENTS.md（大多数工具）/ CLAUDE.md（Claude Code）/ GEMINI.md（Gemini CLI）/ .cursorrules（老版 Cursor）。这是你的工具每次会话开始读的文件。各工具注意事项见 wallaby-agent-rules 仓库的 `templates/integrations/`。
+   → 决定入口文件：AGENTS.md（大多数工具）/ CLAUDE.md（Claude Code）/ GEMINI.md（Gemini CLI）/ .cursorrules（老版 Cursor）。这是你的工具每次会话开始读的文件。各工具注意事项见 wallaby-memory 仓库的 `templates/integrations/`。
 2. **这个项目涉及写代码或维护代码吗？**（涉及 / 不涉及）
    → 涉及：入口文件加一个 `## 代码与版本` 节——当前发布版本成为带日期的记忆事实，发布/迁移/回滚带 commit 号落日志，部署前必须确认工作区已提交。不涉及：这一节整个不装——系统其余部分（记忆、地图、检查、仪式）与语言和领域无关。
 3. **这个项目大约多少个文件？**（<50 / 50–300 / >300）
@@ -120,7 +120,7 @@ L0 不是另一套系统：它就是每题都按默认作答的 L1。两者跑�
 2. **`MEMORY.md`** —— 长期记忆：永久事实、关键决策带原因、铁规矩。一个事实一行，带日期、带指针指向详情所在——详情本身不内联。拿不准的绝不写成事实——进待确认清单。老化：超软上限（约 150 行带日期条目或约 8k 估算 token，token 对中文按字加权）后，闲置 30 天以上的事实在下次收工时降级进 LOG.md。信任培养模式生效期间，这里的新增走批准流程。
 3. **`NOW.md`** —— 当前状态：进行中（带日期带指针的行）在上、最近碰过的指针在下；闲置 30 天的条目下次更新时移除。上限按第 5/6 题定。
 4. **`INDEX.md`** —— 一个文件一行（`路径 | 它是什么`），粒度按第 3 题。管辖范围：管文档与知识文件；代码归 git 和 CHANGELOG 管，不重复登记。**现在就真的扫描本项目生成首版**——绝不交空模板。新文件自此创建即登记。
-5. **`scripts/health_check.py`**（第 7 题=要才装）——零依赖 Python 3，十项扫描：根目录白名单外散落文件；子目录顶层生成残余（.zip/.tmp/.pyc/.log）；未登记的 .md 文件；NOW.md 闲置超 30 天条目；INDEX.md 指向不存在文件的登记；入口文件撞体积墙——约 32 KiB 字节/约 500 行/约 8k 估算 token 先到先算（中文文本吃字节预算约 3 倍快）；MEMORY.md 无日期条目；MEMORY.md 超预算（软约 150 行/硬约 200 行/约 8k 估算 token，中文按字加权）并列降级候选，预算内静默；密钥卫生（被追踪的凭证文件与常见密钥模式，占位符白名单）；提交沉默（最近 git 提交比最新带日期记录还新，无 .git 跳过）。退出码 0=干净 / 1=有发现。能抓到 wallaby-agent-rules 仓库 `templates/health_check.py` 就原样用。
+5. **`scripts/health_check.py`**（第 7 题=要才装）——零依赖 Python 3，十项扫描：根目录白名单外散落文件；子目录顶层生成残余（.zip/.tmp/.pyc/.log）；未登记的 .md 文件；NOW.md 闲置超 30 天条目；INDEX.md 指向不存在文件的登记；入口文件撞体积墙——约 32 KiB 字节/约 500 行/约 8k 估算 token 先到先算（中文文本吃字节预算约 3 倍快）；MEMORY.md 无日期条目；MEMORY.md 超预算（软约 150 行/硬约 200 行/约 8k 估算 token，中文按字加权）并列降级候选，预算内静默；密钥卫生（被追踪的凭证文件与常见密钥模式，占位符白名单）；提交沉默（最近 git 提交比最新带日期记录还新，无 .git 跳过）。退出码 0=干净 / 1=有发现。能抓到 wallaby-memory 仓库 `templates/health_check.py` 就原样用。
 6. **`scripts/reconcile.py`**（第 7 题=要才装）——零依赖 Python 3，两项扫描：销项矛盾（LOG.md 声称已完成而 NOW.md 还在进行）与无证据销项（「已完成」无路径/单号/链接/反引号引用）。退出码约定同上。能抓到 `templates/reconcile.py` 就原样用。
 7. **`LOG.md`**（第 6 题=详细才建）——带日期、只追加、最新在上。
 
@@ -139,7 +139,7 @@ L0 不是另一套系统：它就是每题都按默认作答的 L1。两者跑�
 项目里已经有本系统早期版本（或你自己搭的）的记忆文件？把这段粘给你的 AI：
 
 ````
-这个项目已有记忆/指令文件。我要把它们升级到 wallaby-agent-rules 的最新版——增量式，不丢我写的任何东西。
+这个项目已有记忆/指令文件。我要把它们升级到 wallaby-memory 的最新版——增量式，不丢我写的任何东西。
 
 ## 三条铁律（优先级高于下面一切）
 
@@ -183,8 +183,8 @@ L0 不是另一套系统：它就是每题都按默认作答的 L1。两者跑�
 - **可选新增**——分别提供 MAP.md、CAPABILITIES.md、FAILURES.md、PROFILE.md，不把它们变成可用安装的必要条件。
 - **可选治理包**——提议运行 `python3 extras/memory-governance/memory_governance.py --target . init`，再跑 `python3 scripts/memory_governance.py doctor`。已有 scripts/memory_governance.py 的，提议先跑 `python3 extras/memory-governance/memory_governance.py --target . upgrade`（干跑），我同意后再加 `--apply`。绝不把它变成强制升级项。
 - **建议改动**——每个已有文件给一份 diff：你建议加什么（比如 `## 仪式词` 节、可选的 `## 信任培养模式` 节、代码项目的 `## 代码与版本` 节、`## Verify` 下的状态检查句、带两次读取上限与退出条件的单点只读快车道、当前版本标记）；如发现有内容显得冗余，*建议*移哪——明确标注可选，没我逐项明确同意绝不执行。
-- **替换（仅限脚手架）**——先检查两份脚本。若 scripts/health_check.py 的版本标记早于 1.4.5（或不足十项扫描），或 scripts/reconcile.py 的版本标记早于 1.5.0（或不足两项扫描），提议换成 wallaby-agent-rules 仓库的当前版本。只有这两个文件可以直接替换。
-- **指引**——如果我的工具在 wallaby-agent-rules 仓库的 `templates/integrations/` 里有卡，指给我。
+- **替换（仅限脚手架）**——先检查两份脚本。若 scripts/health_check.py 的版本标记早于 1.4.5（或不足十项扫描），或 scripts/reconcile.py 的版本标记早于 1.5.0（或不足两项扫描），提议换成 wallaby-memory 仓库的当前版本。只有这两个文件可以直接替换。
+- **指引**——如果我的工具在 wallaby-memory 仓库的 `templates/integrations/` 里有卡，指给我。
 
 ## 第 3 步：只执行我批准的
 
@@ -227,4 +227,4 @@ L0 不是另一套系统：它就是每题都按默认作答的 L1。两者跑�
 
 ---
 
-本文件是 [wallaby-agent-rules](https://github.com/Dawncoral/wallaby-agent-rules) 的一部分。版本历史与迁移说明：[CHANGELOG.md](CHANGELOG.md)。
+本文件是 [wallaby-memory](https://github.com/Dawncoral/wallaby-memory) 的一部分。版本历史与迁移说明：[CHANGELOG.md](CHANGELOG.md)。

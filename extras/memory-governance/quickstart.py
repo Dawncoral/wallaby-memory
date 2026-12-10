@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # wallaby-agent-rules 1.5.0
-"""quickstart.py — the offline first success for wallaby-agent-rules.
+"""quickstart.py — the offline first success for wallaby-memory.
 
 One standard-library file, three commands:
 
@@ -19,7 +19,7 @@ shows a LOG.md/NOW.md contradiction, fixes only the temporary NOW.md, and ends w
 `mcp-config --print` writes nothing: it prints the `mcpServers` entry to merge into a client.
 
 No model, API key, network, or git repository is needed. Subprocesses use `sys.executable`.
-Source: this file is part of wallaby-agent-rules and is not copied into the target project.
+Source: this file is part of wallaby-memory and is not copied into the target project.
 """
 from __future__ import annotations
 
@@ -142,7 +142,7 @@ MEMORY_TEMPLATE = """<!-- wallaby-agent-rules 1.0.1 -->
 
 README_TEMPLATE = """# Project
 
-This project uses wallaby-agent-rules for file-based agent memory.
+This project uses wallaby-memory for file-based agent memory.
 
 ## Start here
 
@@ -158,7 +158,7 @@ Run `python3 scripts/health_check.py`, `python3 scripts/reconcile.py`, and
 `python3 scripts/memory_governance.py --target . doctor`.
 
 Existing files are never overwritten by quickstart. For an incremental upgrade,
-see PROMPT.md in the wallaby-agent-rules repository, section "L2 - Upgrade check".
+see PROMPT.md in the wallaby-memory repository, section "L2 - Upgrade check".
 """
 
 
@@ -304,7 +304,7 @@ def check_sources(repo_root):
         if not Path(path).is_file():
             raise QuickstartError(
                 "preflight", path,
-                "missing source %s; quickstart must run from a full wallaby-agent-rules clone" % label,
+                "missing source %s; quickstart must run from a full wallaby-memory clone" % label,
                 "clone the repository again and run python3 extras/memory-governance/quickstart.py init",
             )
     return paths
@@ -698,7 +698,7 @@ def cmd_demo(args):
     example = REPO_ROOT / EXAMPLE_REL
     if not example.is_dir():
         raise QuickstartError("demo copy", example, "the fictional example directory is missing",
-                              "run demo from a full wallaby-agent-rules clone")
+                              "run demo from a full wallaby-memory clone")
     before = tree_hash(example)
     temp_root = Path(tempfile.mkdtemp(prefix="wallaby-quickstart-demo-"))
     work = temp_root / "project"
@@ -722,7 +722,7 @@ def cmd_demo(args):
         server = REPO_ROOT / MCP_SERVER_REL
         if not server.is_file():
             raise QuickstartError("step 2 locate", server, "the Memory MCP server is missing",
-                                  "run demo from a full wallaby-agent-rules clone")
+                                  "run demo from a full wallaby-memory clone")
         located = locate_decision(work, server)
         rel, row = decision_path_from_locate(located)
         if not rel:
@@ -820,7 +820,7 @@ def cmd_mcp_config(args):
     server = (REPO_ROOT / MCP_SERVER_REL).resolve()
     if not server.is_file():
         raise QuickstartError("mcp-config", server, "the Memory MCP server is missing",
-                              "run mcp-config from a full wallaby-agent-rules clone")
+                              "run mcp-config from a full wallaby-memory clone")
     config = {"mcpServers": {"wallaby-memory": {
         "command": str(Path(sys.executable).resolve()),
         "args": [str(server), "--root", str(target)],
@@ -841,7 +841,7 @@ def print_failure(error, final=None):
 
 def build_parser():
     parser = argparse.ArgumentParser(
-        description="Offline first success for wallaby-agent-rules: init, demo, mcp-config.")
+        description="Offline first success for wallaby-memory: init, demo, mcp-config.")
     parser.add_argument("--target", default=".", help="project root, default: current directory")
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("init", help="create the memory files and install the governance CLI, never overwriting")

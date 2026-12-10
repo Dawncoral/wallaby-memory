@@ -13,7 +13,8 @@ The tools follow the protocol, not a free search:
                     all of it); brief=true skips both files for a one-fact read
   memory_locate   — "look it up, don't search": rows of INDEX.md (and the INDEX/ parts it points to)
                     whose path or note match, plus the topic's latest state in NOW.md, MEMORY.md, LOG.md
-                    and PROPOSALS.md (newest first, about 1.5 KB at most); a whole query that finds
+                    and PROPOSALS.md (newest first, about 1.5 KB at most), then the undated lines of NOW.md
+                    and MEMORY.md with every word (five per file); a whole query that finds
                     nothing returns an explicit miss instead of widening the search.
                     With entry files (FAILURES.md, and what .memory/entry_files.json lists) it first gives
                     the entries that hold all the words, even on different lines of one entry, then the
@@ -541,7 +542,13 @@ def _log_files(mem):
     return [mem.path("LOG")] + extra
 
 
-def _dated_hits(path, terms):
+HEADING_RE = re.compile(r"#{1,6}\s")
+BULLET_RE = re.compile(r"^(?:[-*+]|>|\d+[.)])\s+")
+
+
+def _dated_hits(path, terms, undated=None):
+    """Dated lines ("- [YYYY-MM-DD] text") with every term. Given a list as undated, the plain lines with every term
+    and no date (not headings, code or comments) are appended to it."""
     try:
         with open(path, encoding="utf-8") as f:
             text = f.read()
@@ -551,6 +558,7 @@ def _dated_hits(path, terms):
     for n, ln in enumerate(text.splitlines(), 1):
         if ln.lstrip().startswith(("```", "~~~")):
             fence = not fence
+            continue
         if "<!--" in ln and "-->" not in ln.split("<!--", 1)[1]:
             comment = True
             continue
@@ -561,9 +569,13 @@ def _dated_hits(path, terms):
             continue
         if ln.startswith("## "):
             section = ln[3:].strip()
-        m = LINE_RE.match(ln.strip())
-        if m and has_all(terms, m.group(2).lower()):
-            out.append({"date": m.group(1), "text": m.group(2), "section": section, "line": n})
+        s = ln.strip()
+        m = LINE_RE.match(s)
+        if m:
+            if has_all(terms, m.group(2).lower()):
+                out.append({"date": m.group(1), "text": m.group(2), "section": section, "line": n})
+        elif undated is not None and s and not HEADING_RE.match(s) and has_all(terms, s.lower()):
+            undated.append({"text": BULLET_RE.sub("", s), "section": section, "line": n})
     return out
 
 
@@ -612,6 +624,32 @@ def state_text(hits):
         lines.append(f"! NOW.md still lists it in flight, but {done_log[0]['file']} says it is done on {done_log[0]['date']}: "
                      "check before you say either.")
     out, size = [], 0
+    for ln in lines:
+        size += len(ln.encode()) + 1
+        if size > STATE_BUDGET:
+            out.append("… more lines: use more specific words")
+            break
+        out.append(ln)
+    return "\n".join(out)
+
+
+UNDATED_PER_SOURCE = 5
+
+
+def undated_text(mem, terms):
+    """1.5.0: lines of NOW.md and MEMORY.md with every word and no date (terms, goals, tables), in file order.
+    Latest state lists dated lines only, so an undated line that answers the question stayed out of sight while a
+    weaker dated line on the same words was shown."""
+    lines = []
+    for key, label in (("NOW", "NOW.md"), ("MEMORY", "MEMORY.md")):
+        plain = []
+        _dated_hits(mem.path(key), terms, plain)
+        lines += [f"- {label}:{h['line']} {h['section'] or '-'}: {_short(h['text'], 160)}" for h in plain[:UNDATED_PER_SOURCE]]
+        if len(plain) > UNDATED_PER_SOURCE:
+            lines.append(f"- … {len(plain) - UNDATED_PER_SOURCE} more in {label}: use more specific words")
+    if not lines:
+        return ""
+    out, size = ["Undated lines with all the words (file order):"], 0
     for ln in lines:
         size += len(ln.encode()) + 1
         if size > STATE_BUDGET:
@@ -1108,7 +1146,7 @@ def t_locate(mem, args):
             continue
         if all(t in s.lower() for t in terms):
             rows.append(s)
-    state = state_text(state_hits(mem, terms))
+    state = "\n\n".join(t for t in (state_text(state_hits(mem, terms)), undated_text(mem, terms)) if t)
     miss = (f"Nothing in INDEX.md matches \"{q}\". If the file exists, register it in INDEX.md the moment "
             "you find it; do not guess a path.")
     files = entry_files(mem)

@@ -335,6 +335,65 @@ def tiers_checks():
         shutil.rmtree(proj, ignore_errors=True)
 
 
+UNDATED_MEMORY = ("<!-- wallaby-agent-rules 1.0.1 -->\n# MEMORY.md\n\n## Facts\n\n"
+                  "- [2026-11-26] Redis keeps slot holds and sessions.\n"
+                  "- [2026-11-27] Decision D-123 moved the cache.\n\n"
+                  "## Glossary\n\n"
+                  "- Slot hold: a 7-minute reservation while a patient books.\n"
+                  "* Chair: a bookable resource, not a person.\n"
+                  "> Waitlist: patients offered earlier slots.\n"
+                  "| Recall | sent 11 months after the last visit |\n"
+                  "D-12 is the old cache decision.\n\n"
+                  "### Slot hold rules\n\n"
+                  "```\nslot hold example inside code\n```\n"
+                  "<!-- slot hold in a comment -->\n"
+                  "<!--\nslot hold in a long comment\n-->\n"
+                  "## Goals\n\n"
+                  + "".join(f"- G{i} · Goal number {i} for the widget.\n" for i in range(1, 8)))
+
+
+def undated_checks():
+    """1.5.0: memory_locate lists the undated lines of NOW.md and MEMORY.md that hold every word, after Latest state."""
+    proj = tempfile.mkdtemp(prefix="memmcp-undated-")
+    try:
+        _write(proj, {"MEMORY.md": UNDATED_MEMORY,
+                      "NOW.md": "# NOW.md\n\n## In flight\n\n- Slot hold timer rewrite, no date yet\n",
+                      "LOG.md": "# LOG.md\n\nslot hold mentioned in the log with no date\n",
+                      "PROPOSALS.md": "# PROPOSALS.md\n\n- slot hold of 10 minutes, proposed\n"})
+        s = Server(proj)
+        s.call("initialize")
+        text, err = s.tool("memory_locate", query="slot hold")
+        dated, _, undated = text.partition("Undated lines with all the words (file order):\n")
+        check("undated: an undated line with the words is listed, with its file, line and section",
+              not err and "- MEMORY.md:11 Glossary: Slot hold: a 7-minute reservation while a patient books." in undated, text)
+        check("undated: it comes after the dated lines, which stay as they were",
+              "- MEMORY.md:6 [2026-11-26] Facts: Redis keeps slot holds and sessions." in dated
+              and "Redis keeps" not in undated, text)
+        check("undated: NOW.md is read too, and comes first", "- NOW.md:5 In flight: Slot hold timer rewrite" in undated
+              and undated.index("NOW.md:5") < undated.index("MEMORY.md:11"), undated)
+        check("undated: headings, code and comments are not lines of fact",
+              "Slot hold rules" not in undated and "inside code" not in undated and "comment" not in undated, undated)
+        check("undated: LOG.md and PROPOSALS.md are not read for it",
+              "in the log" not in undated and "10 minutes" not in undated, undated)
+        text, _ = s.tool("memory_locate", query="bookable")
+        check("undated: a bullet marker other than - is dropped", "Glossary: Chair: a bookable resource" in text, text)
+        text, _ = s.tool("memory_locate", query="waitlist")
+        check("undated: a quoted line is listed", "Glossary: Waitlist: patients offered earlier slots." in text, text)
+        text, _ = s.tool("memory_locate", query="recall months")
+        check("undated: a table row is listed whole", "Glossary: | Recall | sent 11 months after the last visit |" in text, text)
+        text, _ = s.tool("memory_locate", query="d-12")
+        check("undated: ID words stand alone, so d-12 is not d-123",
+              "D-12 is the old cache decision." in text and "D-123" not in text, text)
+        text, _ = s.tool("memory_locate", query="widget goal")
+        check("undated: five per file, then a count of the rest",
+              text.count("Goals: G") == 5 and "- … 2 more in MEMORY.md: use more specific words" in text, text)
+        text, _ = s.tool("memory_locate", query="redis")
+        check("undated: no undated line, no block", "Undated lines" not in text and "Redis keeps" in text, text)
+        s.close()
+    finally:
+        shutil.rmtree(proj, ignore_errors=True)
+
+
 def main():
     tmp = tempfile.mkdtemp(prefix="memmcp-")
     try:
@@ -635,6 +694,7 @@ def main():
             shutil.rmtree(st, ignore_errors=True)
         entries_checks()
         tiers_checks()
+        undated_checks()
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     print(f"\n{PASS} passed, {FAIL} failed")

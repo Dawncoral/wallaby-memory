@@ -126,6 +126,18 @@ class OldNumberRouteTests(Base):
         r = run(self.root, "route", "add a tool", "--paths", "README.md")
         self.assertIn('"10 tools" (README.md) -> docs/guide.md×1', r.stdout)
 
+    def test_a_file_committed_with_crlf_still_gives_the_old_number(self):
+        # Found 2026-12-10 on the Windows CI runner: git show returned the committed \r\n, the file was read with
+        # \n, every line differed by its \r, and the old number was never found.
+        g = ["git", "-C", str(self.root)]
+        (self.root / "README.md").write_bytes(b"# Server\r\n\r\nThe server has 10 tools.\r\nReleased 2026-12-01.\r\n")
+        subprocess.run(g + ["-c", "core.autocrlf=false", "add", "README.md"], check=True)
+        subprocess.run(g + ["-c", "core.autocrlf=false", "commit", "-qm", "crlf"], check=True)
+        (self.root / "README.md").write_bytes(b"# Server\r\n\r\nThe server has 11 tools.\r\nReleased 2026-12-09.\r\n")
+        card = json.loads(run(self.root, "route", "--json", "add a tool", "--paths", "README.md").stdout)
+        self.assertEqual(card.get("old_numbers"), [{"key": "10 tools", "changed_in": ["README.md"],
+                                                    "files": [{"path": "docs/guide.md", "count": 1}]}])
+
     def test_nothing_changed_means_no_section(self):
         subprocess.run(["git", "-C", str(self.root), "checkout", "-q", "--", "README.md"], check=True)
         card = json.loads(run(self.root, "route", "--json", "add a tool", "--paths", "README.md").stdout)

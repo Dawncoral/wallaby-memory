@@ -1720,12 +1720,16 @@ def _changed_line_pairs(old_text: str, new_text: str):
 
 
 def _last_commit_text(root: Path, rel: str):
+    """The file as last committed, with line ends read the way read_text reads the file now: a file committed
+    with CRLF (Windows) otherwise differs on every line by its \\r, and no changed number is found."""
     try:
         r = subprocess.run(["git", "--no-optional-locks", "-C", str(root), "show", f"HEAD:./{rel}"],
                            capture_output=True, timeout=30)
     except (OSError, subprocess.SubprocessError):
         return None
-    return r.stdout.decode("utf-8", errors="replace") if r.returncode == 0 else None
+    if r.returncode != 0:
+        return None
+    return r.stdout.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
 
 
 def old_numbers(root: Path, paths):

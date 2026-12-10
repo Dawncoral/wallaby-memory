@@ -1,26 +1,26 @@
 <!-- wallaby-agent-rules 1.5.0 -->
 # wallaby-memory
 
-[![License: MIT + Commons Clause](https://img.shields.io/badge/License-MIT%20%2B%20Commons%20Clause-yellow.svg)](LICENSE)
+**AI remembers, you find.** Long-term memory for your coding agent in plain Markdown files, and a map of the project for you.
+
+[![CI](https://github.com/Dawncoral/wallaby-memory/actions/workflows/quickstart.yml/badge.svg)](https://github.com/Dawncoral/wallaby-memory/actions/workflows/quickstart.yml)
 [![Version](https://img.shields.io/badge/version-1.5.0-blue.svg)](CHANGELOG.md)
-[![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](../../pulls)
-
-![wallaby-memory — long-term memory and a project map for any AI coding tool](assets/social-preview.png)
-
-**AI remembers, you find.**
-
-Give your project's AI a long-term memory — and give yourself a map of the project. Start with a zero-dependency offline demo, then add plain Markdown memory files to any AI coding tool. Chinese edition: [README.zh-CN.md](README.zh-CN.md) / [PROMPT.zh-CN.md](PROMPT.zh-CN.md).
-
-We use this system on our own projects. As of October 2026 it has caught 45 logged memory failures — each dated, sourced, and turned into a rule or a scan you can see in this repo ([the failure taxonomy, with receipts](https://wallabytoken.com/blog/p/ai-memory-benchmarks-wrong-thing.html)).
-
-Called wallaby-agent-rules before 1.5.0. The old GitHub address sends you here.
-
-## One command
+[![License: MIT + Commons Clause](https://img.shields.io/badge/License-MIT%20%2B%20Commons%20Clause-yellow.svg)](LICENSE)
 
 ```bash
 uvx wallaby-memory init      # with uv
 npx wallaby-memory init      # with Node.js; also needs Python 3.9 or newer
 ```
+
+<img src="docs/demo.svg" width="792" alt="A run of uvx wallaby-memory init in a project that uses Claude Code and Cursor. It creates the memory files, adds the wallaby-memory server to .mcp.json and .cursor/mcp.json, and ends with Doctor: PASS.">
+
+- **Memory the agent reads every session**: `MEMORY.md` for facts, decisions and rules, `NOW.md` for work in flight, `INDEX.md` as the map of the project, one dated line per fact.
+- **One server in every client the project uses**: Claude Code, Cursor, VS Code, Codex, Gemini CLI and eight more, each through its project-level config.
+- **Checks that need no model**: `doctor`, the health check and the weekly reconcile run offline, with no API key.
+
+Chinese edition: [README.zh-CN.md](README.zh-CN.md) / [PROMPT.zh-CN.md](PROMPT.zh-CN.md). Called wallaby-agent-rules before 1.5.0; the old GitHub address sends you here.
+
+## What `init` does
 
 Run it at your project root. It creates the memory files and the governance CLI, copies the Memory MCP server into `scripts/`, and adds a `wallaby-memory` entry to the project-level config of each client the project uses: Claude Code, Cursor, VS Code, Codex, Gemini CLI, Pi, Kimi Code, OpenCode, Kilo Code, Kiro, Factory Droid, Devin or Amp. Antigravity gets one when you ask with `--hosts antigravity`. It ends with `Doctor: PASS`. It never writes a user-wide config and never overwrites an existing file or entry. Most clients then ask you to approve the project's server once; the tool names that step for each client. Details: [extras/memory-cli/](extras/memory-cli/).
 
@@ -66,6 +66,8 @@ See [the quickstart](docs/quickstart.md), [client setup](docs/clients.md), and [
 **Rerun it yourself:** [`extras/benchmarks/longmemeval/`](extras/benchmarks/longmemeval/) runs LongMemEval-S with the same two read tools, your own API keys and the official judge prompts. Our run with it on 2026-12-10, with Claude Opus 5.5 as the reader and Kimi K3.1 Pro as the judge, scored **482/500 on the first pass** and **494/500** after the reader answered its 18 misses once more. That is one run. Its reader and judge differ from the 96.0% run above, so the two numbers are not a like-for-like pair. At list prices, the kit estimates the run cost about $44.
 
 ## The 30-second version
+
+We use this system on our own projects. As of October 2026 it has caught 45 logged memory failures — each dated, sourced, and turned into a rule or a scan you can see in this repo ([the failure taxonomy, with receipts](https://wallabytoken.com/blog/p/ai-memory-benchmarks-wrong-thing.html)).
 
 | Before | After |
 |---|---|

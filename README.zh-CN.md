@@ -1,23 +1,26 @@
 <!-- wallaby-agent-rules 1.5.0 -->
 # wallaby-memory（中文版）
 
-[![License: MIT + Commons Clause](https://img.shields.io/badge/License-MIT%20%2B%20Commons%20Clause-yellow.svg)](LICENSE)
+**AI 记得住，你找得到。** 给 AI 编码助手的长期记忆，存成纯 Markdown 文件；也给你自己一张项目地图。
+
+[![CI](https://github.com/Dawncoral/wallaby-memory/actions/workflows/quickstart.yml/badge.svg)](https://github.com/Dawncoral/wallaby-memory/actions/workflows/quickstart.yml)
 [![Version](https://img.shields.io/badge/version-1.5.0-blue.svg)](CHANGELOG.md)
-
-**AI 记得住，你找得到。**
-
-给你的项目配一个长期记忆——也给你自己一张项目地图。先跑零依赖离线示例，再把纯 Markdown 记忆文件接入任何 AI 编码工具。English: [README.md](README.md)。
-
-我们自己在真实业务里天天跑这套系统。截至 2026 年 10 月，它已记录下 45 次记忆失败——每一条都带日期、带出处，并且都变成了你能在这个仓库里看到的一条规则或一道扫描（[失败分类学全文，带证据](https://wallabytoken.com/blog/p/ai-memory-benchmarks-wrong-thing.html)）。
-
-1.5.0 之前本仓库叫 wallaby-agent-rules，旧的 GitHub 地址会自动跳转到这里。
-
-## 一条命令
+[![License: MIT + Commons Clause](https://img.shields.io/badge/License-MIT%20%2B%20Commons%20Clause-yellow.svg)](LICENSE)
 
 ```bash
 uvx wallaby-memory init      # 用 uv
 npx wallaby-memory init      # 用 Node.js；还需要 Python 3.9 或更新版本
 ```
+
+<img src="docs/demo.svg" width="792" alt="在一个用 Claude Code 和 Cursor 的项目里真实运行 uvx wallaby-memory init：建好记忆文件，把 wallaby-memory 服务写进 .mcp.json 和 .cursor/mcp.json，最后输出 Doctor: PASS。">
+
+- **每次会话都会读的记忆**：`MEMORY.md` 记事实、决定和规则，`NOW.md` 记正在做的事，`INDEX.md` 是项目地图；每条事实一行，带日期。
+- **项目用到的客户端都接上同一个服务**：Claude Code、Cursor、VS Code、Codex、Gemini CLI 等 13 个客户端，各走自己的项目级配置。
+- **不用模型的检查**：`doctor`、健康检查和每周对账都离线运行，不需要 API key。
+
+English: [README.md](README.md)。1.5.0 之前本仓库叫 wallaby-agent-rules，旧的 GitHub 地址会自动跳转到这里。
+
+## `init` 做了什么
 
 在项目根目录运行。它建好记忆文件和治理 CLI，把 Memory MCP 服务器拷进 `scripts/`，在项目用到的各客户端（Claude Code、Cursor、VS Code、Codex、Gemini CLI、Pi、Kimi Code、OpenCode、Kilo Code、Kiro、Factory Droid、Devin、Amp）的项目级配置里加一条 `wallaby-memory`；Antigravity 要用 `--hosts antigravity` 点名才写。最后以 `Doctor: PASS` 结尾。它从不写用户级的全局配置，也不覆盖已有的文件或条目。多数客户端随后会请你批准一次项目里的服务，工具会按客户端列出这一步。详见 [extras/memory-cli/](extras/memory-cli/)。
 
@@ -63,6 +66,8 @@ python3 extras/memory-governance/quickstart.py --target /path/to/your-project mc
 **自己复测**：[`extras/benchmarks/longmemeval/`](extras/benchmarks/longmemeval/) 用同样两个读取工具、你自己的 API key 和官方判分提示词跑 LongMemEval-S。我们 2026-12-10 用它跑了一场：读者 Claude Opus 5.5，裁判 Kimi K3.1 Pro，第一遍 **482/500**，判错的 18 道再答一遍后 **494/500**。这只是一场；读者和裁判都与上面 96.0% 那场不同，两个数不能直接比。按列表价估算约 44 美元。
 
 ## 30 秒看懂
+
+我们自己的项目里天天在用这套系统。截至 2026 年 10 月，它已记录下 45 次记忆失败——每一条都带日期、带出处，并且都变成了你能在这个仓库里看到的一条规则或一道扫描（[失败分类学全文，带证据](https://wallabytoken.com/blog/p/ai-memory-benchmarks-wrong-thing.html)）。
 
 | 之前 | 之后 |
 |---|---|
@@ -204,7 +209,7 @@ python3 scripts/memory_governance.py doctor
 
 ## 谁在做
 
-Wallaby Token（WALLABY DATA PTY LTD，ABN 90 701 729 964）提供开源大模型推理云服务。这套记忆系统每天跑在我们自己的项目上——不是我们卖的说辞，是我们依赖的基础设施。完整介绍：[wallabytoken.com](https://www.wallabytoken.com)。
+Wallaby Token（WALLABY DATA PTY LTD，ABN 90 701 729 964）提供精选大模型推理云服务。这套记忆系统每天跑在我们自己的项目上——不是我们卖的说辞，是我们依赖的基础设施。完整介绍：[wallabytoken.com](https://www.wallabytoken.com)。
 
 ## 许可证
 

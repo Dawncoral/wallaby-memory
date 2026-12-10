@@ -14,7 +14,8 @@ The tools follow the protocol, not a free search:
   memory_locate   — "look it up, don't search": rows of INDEX.md (and the INDEX/ parts it points to)
                     whose path or note match, plus the topic's latest state in NOW.md, MEMORY.md, LOG.md
                     and PROPOSALS.md (newest first, about 1.5 KB at most), then the undated lines of NOW.md
-                    and MEMORY.md with every word (five per file); a whole query that finds
+                    and MEMORY.md with every word (five per file). Sections that split topic moved out are
+                    read where their pointer line sends them. A whole query that finds
                     nothing returns an explicit miss instead of widening the search.
                     With entry files (FAILURES.md, and what .memory/entry_files.json lists) it first gives
                     the entries that hold all the words, even on different lines of one entry, then the
@@ -542,20 +543,63 @@ def _log_files(mem):
     return [mem.path("LOG")] + extra
 
 
+# 1.5.0: `split topic apply` moves a section to a topic file (MEMORY/<name>.md) and leaves one pointer line. Before,
+# memory_locate read only the old file, so a word that had moved out was no longer found.
+TOPIC_POINTER_RE = re.compile(r"^> Moved to `([^`]+\.md)` on \d{4}-\d{2}-\d{2}\. This is a pointer only; do not write here\.$")
+TOPIC_BODY_MARK = "<!-- split:body -->"
+TOPIC_FILES_MAX = 50
+OWN_FILES = set(FILES.values())
+
+
+def topic_files(mem, key):
+    """[(path, relative name)]: the topic files the pointer lines of a memory file name, then the ones their own pointer
+    lines name, in file order. Inside the root only, never a memory file itself, at most TOPIC_FILES_MAX."""
+    out, seen, todo = [], set(), [mem.path(key)]
+    while todo and len(out) < TOPIC_FILES_MAX:
+        try:
+            with open(todo.pop(0), encoding="utf-8") as f:
+                lines = f.read().splitlines()
+        except OSError:
+            continue
+        for ln in lines:
+            m = TOPIC_POINTER_RE.match(ln.strip())
+            if not m:
+                continue
+            try:
+                path, rel = project_file(mem, m.group(1))
+            except (ValueError, OSError):
+                continue
+            parts = rel.split("/")
+            if (rel in seen or rel in OWN_FILES or parts[0] in (".memory", ".git", "LOG", "INDEX")
+                    or any(SECRET_NAME_RE.search(p) for p in parts)):
+                continue
+            seen.add(rel)
+            out.append((path, rel))
+            todo.append(path)
+            if len(out) >= TOPIC_FILES_MAX:
+                break
+    return out
+
+
 HEADING_RE = re.compile(r"#{1,6}\s")
 BULLET_RE = re.compile(r"^(?:[-*+]|>|\d+[.)])\s+")
 
 
-def _dated_hits(path, terms, undated=None):
+def _dated_hits(path, terms, undated=None, body_only=False):
     """Dated lines ("- [YYYY-MM-DD] text") with every term. Given a list as undated, the plain lines with every term
-    and no date (not headings, code or comments) are appended to it."""
+    and no date (not headings, code or comments) are appended to it. body_only: in a topic file, skip the header
+    above the split marker."""
     try:
         with open(path, encoding="utf-8") as f:
             text = f.read()
     except OSError:
         return []
     out, section, fence, comment = [], "", False, False
+    header = body_only and TOPIC_BODY_MARK in text
     for n, ln in enumerate(text.splitlines(), 1):
+        if header:
+            header = ln.strip() != TOPIC_BODY_MARK
+            continue
         if ln.lstrip().startswith(("```", "~~~")):
             fence = not fence
             continue
@@ -598,6 +642,8 @@ def state_hits(mem, terms):
     res = {}
     for key, label in (("NOW", "NOW.md"), ("MEMORY", "MEMORY.md"), ("PROPOSALS", "PROPOSALS.md")):
         hits = _dated_hits(mem.path(key), terms)
+        for path, rel in topic_files(mem, key):
+            hits += [{**h, "file": rel} for h in _dated_hits(path, terms, body_only=True)]
         if hits:
             res[label] = sorted(hits, key=lambda h: h["date"], reverse=True)[:STATE_PER_SOURCE]
     logs = []
@@ -639,14 +685,15 @@ UNDATED_PER_SOURCE = 5
 def undated_text(mem, terms):
     """1.5.0: lines of NOW.md and MEMORY.md with every word and no date (terms, goals, tables), in file order.
     Latest state lists dated lines only, so an undated line that answers the question stayed out of sight while a
-    weaker dated line on the same words was shown."""
+    weaker dated line on the same words was shown. Each file's topic files follow it."""
     lines = []
     for key, label in (("NOW", "NOW.md"), ("MEMORY", "MEMORY.md")):
-        plain = []
-        _dated_hits(mem.path(key), terms, plain)
-        lines += [f"- {label}:{h['line']} {h['section'] or '-'}: {_short(h['text'], 160)}" for h in plain[:UNDATED_PER_SOURCE]]
-        if len(plain) > UNDATED_PER_SOURCE:
-            lines.append(f"- … {len(plain) - UNDATED_PER_SOURCE} more in {label}: use more specific words")
+        for path, name in [(mem.path(key), label)] + topic_files(mem, key):
+            plain = []
+            _dated_hits(path, terms, plain, body_only=name != label)
+            lines += [f"- {name}:{h['line']} {h['section'] or '-'}: {_short(h['text'], 160)}" for h in plain[:UNDATED_PER_SOURCE]]
+            if len(plain) > UNDATED_PER_SOURCE:
+                lines.append(f"- … {len(plain) - UNDATED_PER_SOURCE} more in {name}: use more specific words")
     if not lines:
         return ""
     out, size = ["Undated lines with all the words (file order):"], 0

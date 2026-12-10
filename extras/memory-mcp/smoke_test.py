@@ -394,6 +394,73 @@ def undated_checks():
         shutil.rmtree(proj, ignore_errors=True)
 
 
+def _pointer(target, day="2026-12-01"):
+    return f"> Moved to `{target}` on {day}. This is a pointer only; do not write here.\n"
+
+
+TOPIC_MEMORY = ("<!-- wallaby-agent-rules 1.0.1 -->\n# MEMORY.md\n\n## Facts\n\n"
+                "- [2026-11-20] Redis keeps slot holds.\n\n"
+                "## Glossary\n<!-- pointer-stub -->\n" + _pointer("MEMORY/glossary.md") + "\n"
+                "## Vendors\n<!-- pointer-stub -->\n" + _pointer("MEMORY/vendors.md") + "\n"
+                "## Odd\n" + _pointer("../outside.md") + _pointer("MEMORY/secret-notes.md")
+                + _pointer(".memory/hidden.md") + _pointer("MEMORY/missing.md")
+                + "> Moved to MEMORY/unquoted.md on 2026-12-01. This is a pointer only; do not write here.\n")
+
+TOPIC_FILES = {
+    "MEMORY/glossary.md": ("# MEMORY.md · Glossary\n\n> Split from `MEMORY.md` on 2026-12-01; slot hold header words. "
+                           "Everything below the marker is the moved text.\n\n<!-- split:body -->\n## Glossary\n\n"
+                           "- Slot hold: a 7-minute reservation while a patient books.\n"
+                           "- [2026-11-25] Slot hold length was cut from 10 to 7 minutes.\n"
+                           + _pointer("MEMORY/glossary-more.md", "2026-12-02")),
+    "MEMORY/glossary-more.md": ("# Glossary more\n\n- Slot hold extension: two more minutes for card checks.\n"
+                                + _pointer("MEMORY.md", "2026-12-03") + _pointer("MEMORY/glossary.md", "2026-12-03")),
+    "MEMORY/vendors.md": "<!-- split:body -->\n## Vendors\n\n" + "".join(f"- Vendor widget {i}\n" for i in range(1, 8)),
+    "NOW.md": "# NOW.md\n\n## In flight\n\n- Slot hold timer rewrite\n<!-- pointer-stub -->\n" + _pointer("NOW/older.md"),
+    "NOW/older.md": "<!-- split:body -->\n## Parked\n\n- Slot hold audit parked\n",
+    "MEMORY/secret-notes.md": "- slot hold zebra secret\n",
+    ".memory/hidden.md": "- slot hold zebra hidden\n",
+    "MEMORY/unquoted.md": "- slot hold zebra unquoted\n",
+    "docs/other.md": "- slot hold zebra other, named by no pointer\n",
+}
+
+
+def topic_checks():
+    """1.5.0: memory_locate reads the topic files that split topic moved sections to, by their pointer lines."""
+    base = tempfile.mkdtemp(prefix="memmcp-topic-")
+    proj = os.path.join(base, "proj")
+    try:
+        _write(proj, dict(TOPIC_FILES, **{"MEMORY.md": TOPIC_MEMORY}))
+        _write(base, {"outside.md": "- slot hold zebra outside\n"})
+        s = Server(proj)
+        s.call("initialize")
+        text, err = s.tool("memory_locate", query="slot hold")
+        dated, _, undated = text.partition("Undated lines with all the words (file order):\n")
+        check("topic: an undated line in a topic file is listed with its file, line and section",
+              not err and "- MEMORY/glossary.md:8 Glossary: Slot hold: a 7-minute reservation while a patient books." in undated, text)
+        check("topic: a dated line in a topic file joins the latest state, newest first",
+              "- MEMORY/glossary.md:9 [2026-11-25] Glossary: Slot hold length was cut" in dated
+              and -1 < dated.find("MEMORY/glossary.md:9") < dated.find("MEMORY.md:6 [2026-11-20]"), dated)
+        check("topic: the header above the split marker is not read", "header words" not in text, text)
+        check("topic: a pointer inside a topic file is followed, a file without the marker is read whole, "
+              "and a pointer back does not loop", undated.count("- MEMORY/glossary-more.md:3 -: Slot hold extension") == 1
+              and undated.count("MEMORY/glossary.md:8") == 1, undated)
+        check("topic: NOW.md's topic files follow NOW.md, and come before MEMORY.md's",
+              -1 < undated.find("NOW.md:5") < undated.find("NOW/older.md:4") < undated.find("MEMORY/glossary.md:8")
+              < undated.find("MEMORY/glossary-more.md:3"), undated)
+        check("topic: no pointer, outside the root, secret-named, under .memory/, missing or unquoted: not read",
+              "zebra" not in text, text)
+        text, err = s.tool("memory_locate", query="vendor widget")
+        check("topic: five per topic file, then a count of the rest",
+              not err and text.count("- MEMORY/vendors.md:") == 5
+              and "- … 2 more in MEMORY/vendors.md: use more specific words" in text, text)
+        text, err = s.tool("memory_locate", query="glossary")
+        check("topic: the pointer line itself is still an undated line of MEMORY.md",
+              not err and "- MEMORY.md:10 Glossary: Moved to `MEMORY/glossary.md`" in text, text)
+        s.close()
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+
+
 def main():
     tmp = tempfile.mkdtemp(prefix="memmcp-")
     try:
@@ -695,6 +762,7 @@ def main():
         entries_checks()
         tiers_checks()
         undated_checks()
+        topic_checks()
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     print(f"\n{PASS} passed, {FAIL} failed")

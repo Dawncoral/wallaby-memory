@@ -295,7 +295,7 @@ python3 scripts/memory_governance.py split topic propose
 python3 scripts/memory_governance.py split topic apply --plan-sha <sha> --confirm
 ```
 
-When MEMORY.md passes its soft wall (150 lines or about 8k tokens), `propose` nominates sections, `Dormant` and `Standby` first and never `Active`. When INDEX.md passes 300 rows or 32 KiB, it nominates `##` sections or long runs of rows under one top-level directory. A section moves intact to `MEMORY/<topic>.md` or `INDEX/<part>.md`. Its old place keeps the heading and one dated pointer line, and nothing else. A moved MEMORY.md topic gets a row in INDEX.md.
+When MEMORY.md passes its soft wall (150 lines or about 8k tokens), `propose` nominates sections, `Dormant` and `Standby` first and never `Active`. When INDEX.md passes 300 rows or 32 KiB, it nominates `##` sections or long runs of rows under one top-level directory. A section moves intact to `MEMORY/<topic>.md` or `INDEX/<part>.md`. Its old place keeps the heading and one dated pointer line, and nothing else. A moved MEMORY.md topic gets a row in INDEX.md. `memory_locate` follows the pointer line, so the moved lines are still found by their own words.
 
 Every split, in either mode:
 

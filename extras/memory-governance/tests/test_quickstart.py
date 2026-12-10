@@ -82,7 +82,7 @@ class QuickstartTestCase(unittest.TestCase):
         for rel in (
             "AGENTS.md", "README.md", "MEMORY.md", "NOW.md", "INDEX.md", "LOG.md",
             "scripts/health_check.py", "scripts/reconcile.py",
-            "scripts/memory_governance.py",
+            "scripts/memory_governance.py", "CAPABILITIES.md", "MAP.md",
             ".memory/impact.json", ".memory/premises.json",
             ".memory/contradictions.json", ".memory/receipts.jsonl",
         ):
@@ -90,7 +90,7 @@ class QuickstartTestCase(unittest.TestCase):
         self.assertIn("AGENTS.md", (target / "README.md").read_text(encoding="utf-8"))
         index = (target / "INDEX.md").read_text(encoding="utf-8")
         for rel in ("AGENTS.md", "README.md", "MEMORY.md", "NOW.md", "INDEX.md", "LOG.md",
-                    "scripts/health_check.py", "scripts/reconcile.py"):
+                    "scripts/health_check.py", "scripts/reconcile.py", "CAPABILITIES.md", "MAP.md"):
             self.assertIn(rel, index)
         self.assertNotIn(".credentials", index)
         self.assertNotIn(".memory/", index)
@@ -323,6 +323,26 @@ class QuickstartTestCase(unittest.TestCase):
         self.assertIn("file:", message)
         self.assertIn("next:", message)
         self.assertFalse(target.exists())
+
+    def test_13_a_project_with_its_own_index_gets_no_capability_table_or_map(self):
+        target = self.target()
+        (target / "INDEX.md").write_text("# INDEX.md\n\n| File | What it is |\n|---|---|\n| `README.md` | Overview |\n",
+                                         encoding="utf-8")
+        result = self.init(target)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("SKIP CAPABILITIES.md (your INDEX.md is kept;", result.stdout)
+        self.assertIn("SKIP MAP.md", result.stdout)
+        self.assertFalse((target / "CAPABILITIES.md").exists())
+        self.assertFalse((target / "MAP.md").exists())
+
+    def test_14_a_kept_capability_table_is_not_touched(self):
+        target = self.target()
+        (target / "CAPABILITIES.md").write_text("# mine\n", encoding="utf-8")
+        result = self.init(target)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("KEEP CAPABILITIES.md", result.stdout)
+        self.assertIn("CREATE MAP.md", result.stdout)
+        self.assertEqual((target / "CAPABILITIES.md").read_text(encoding="utf-8"), "# mine\n")
 
 
 if __name__ == "__main__":

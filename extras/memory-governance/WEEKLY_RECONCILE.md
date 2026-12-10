@@ -60,7 +60,7 @@ For a project using the core memory system and the governance pack:
 ```bash
 python3 scripts/health_check.py
 python3 scripts/reconcile.py
-python3 scripts/memory_governance.py doctor
+python3 scripts/memory_governance.py doctor --record
 python3 scripts/memory_governance.py split volume auto
 python3 scripts/memory_governance.py split topic propose
 ```
@@ -69,7 +69,7 @@ These cover different failure modes:
 
 - `health_check.py`: file and memory hygiene, index drift, stale entries, budgets, secrets hygiene, and commit silence.
 - `reconcile.py`: completion claims that conflict with current state or lack evidence.
-- `doctor`: premise failures, open contradictions, pending impact receipts, registry audit findings, drift in the generated MAP.md block, a broken event log, and IDs defined twice.
+- `doctor`: premise failures, open contradictions and the old claims resolved ones left behind, pending impact receipts, registry audit findings, drift in the generated MAP.md block, a broken event log, and IDs defined twice. `--record` keeps each finding with the day it was first seen, so the report can say what is new, what is gone, and what has been open for more than a week.
 - `split volume auto` moves finished months of LOG.md into volumes. `split topic propose` only nominates; a person reviews each nomination before `apply --confirm`.
 
 A nonzero exit is a finding to inspect, not a failure to hide. A zero exit is evidence only within the checks' coverage.
@@ -144,6 +144,14 @@ Use four buckets:
 - **Needs a decision**: two sources disagree, the right behavior is a judgment call, or a premise changed.
 - **Intentional history**: an old statement is allowed because it is clearly marked as historical.
 - **Checker gap**: the current rules cannot answer the question. Record the coverage gap instead of inventing a green result.
+
+Then take every finding that `doctor --record` first saw more than seven days ago, one by one. Each gets one of three outcomes this week:
+
+- **Fixed**: change the file, and the finding goes.
+- **Recorded**: it needs a decision or reflects a real disagreement, so it becomes a contradiction or a decision with an owner.
+- **Allowed**: it is intended, so allow it with a reason, such as `--allow` for a historical mention.
+
+If one cannot be cleared this week, write down what it waits for and who it waits on.
 
 ### Step 7: Record and schedule the next review
 

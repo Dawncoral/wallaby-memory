@@ -180,6 +180,161 @@ def entries_checks():
         shutil.rmtree(proj, ignore_errors=True)
 
 
+def _write(root, files):
+    for rel, body in files.items():
+        os.makedirs(os.path.dirname(os.path.join(root, rel)) or root, exist_ok=True)
+        with open(os.path.join(root, rel), "w", encoding="utf-8") as f:
+            f.write(body)
+
+
+BIG_MEMORY = ("<!-- wallaby-agent-rules 1.0.1 -->\n# MEMORY.md - permanent facts and iron rules\n\n"
+              "## Facts\n\n- [2026-11-01] Invoices go out monthly.\n\n"
+              "## Rules\n\n- [2026-11-01] Look in INDEX.md before searching.\n\n"
+              "## Team\n\n<!-- Example: - [2026-01-01] Never page anyone at night. -->\n"
+              "- [2026-11-02] Sam owns billing.\n- [2026-11-02] Never page Sam after 22:00.\n\n"
+              "## Infrastructure\n\n"
+              + "".join(f"- [2026-10-{1 + i % 28:02d}] host-{i} runs worker pool {i} behind the east gateway.\n"
+                        for i in range(90)))
+
+
+def tiers_checks():
+    """1.5.0: memory_read in tiers (brief, the MEMORY.md core), later log lines under entries, whole-ID matching,
+    and the read-it-whole hint in memory_locate."""
+    proj = tempfile.mkdtemp(prefix="memmcp-tiers-")
+    try:
+        small = "<!-- wallaby-agent-rules 1.0.1 -->\n# MEMORY.md\n\n## Facts\n\n- [2026-11-01] Invoices go out monthly.\n\n## Team\n\n- [2026-11-02] Sam owns billing.\n"
+        _write(proj, {"MEMORY.md": small, "NOW.md": "# NOW.md\n\n## In flight\n\n- [2026-11-03] Billing rewrite; details: docs/b.md\n"})
+        s = Server(proj)
+        s.call("initialize")
+        text, err = s.tool("memory_read")
+        check("read: a MEMORY.md of 6 KB or less is given whole, as before",
+              not err and "=== MEMORY.md ===\n" + small.strip() + "\n\n=== NOW.md ===" in text, text[:400])
+        s.close()
+
+        _write(proj, {"MEMORY.md": BIG_MEMORY})
+        s = Server(proj)
+        s.call("initialize")
+        text, _ = s.tool("memory_read")
+        mem = text.split("=== NOW.md ===")[0]
+        check("read: past 6 KB, the core sections whole and the others by heading",
+              len(BIG_MEMORY.encode()) > 6 * 1024 and "=== MEMORY.md — core sections (Facts, Rules): " in mem
+              and "Invoices go out monthly" in mem and "Look in INDEX.md" in mem and "host-5 runs" not in mem
+              and "Sam owns billing" not in mem
+              and "## Not shown: 2 sections, 92 lines — read one when the task touches it, with your file reader" in mem
+              and "- Team (line 12, 2 lines)" in mem and "- Infrastructure (line 18, 90 lines)" in mem, mem)
+        check("read: rule lines of the other sections come along, examples in comments do not",
+              "- (Team) [2026-11-02] Never page Sam after 22:00." in mem and "page anyone at night" not in mem, mem)
+        check("read: the core is far smaller than the file", len(mem.encode()) < len(BIG_MEMORY.encode()) // 3, len(mem.encode()))
+        text, _ = s.tool("memory_read", full=True)
+        check("read: full=true gives the whole file", "=== MEMORY.md ===\n" in text and "host-89 runs" in text, text[:200])
+        s.close()
+        s = Server(proj, env={"WALLABY_MEMORY_CORE_SPLIT": "0"})
+        s.call("initialize")
+        check("read: WALLABY_MEMORY_CORE_SPLIT=0 gives the whole file", "host-89 runs" in s.tool("memory_read")[0])
+        s.close()
+
+        s = Server(proj, tools="all,memory_section")
+        s.call("initialize")
+        mem = s.tool("memory_read")[0].split("=== NOW.md ===")[0]
+        check("read: with memory_section exposed, the pointer names it",
+              'with memory_section(file="MEMORY.md", heading=...)' in mem, mem[-400:])
+        sec, err = s.tool("memory_section", file="MEMORY.md", heading="Team")
+        check("read: a listed heading reads back with memory_section", not err and "Sam owns billing" in sec, sec)
+        s.close()
+
+        _write(proj, {".memory/read.json": json.dumps({"core_sections": ["Facts", "Rules", "Team"]})})
+        s = Server(proj)
+        s.call("initialize")
+        mem = s.tool("memory_read")[0].split("=== NOW.md ===")[0]
+        check("read: .memory/read.json names the core", "core sections (Facts, Rules, Team)" in mem
+              and "Sam owns billing" in mem and "- Infrastructure (line 18, 90 lines)" in mem, mem[:300])
+        s.close()
+        _write(proj, {".memory/read.json": json.dumps({"core_sections": ["Infrastructure"]})})
+        s = Server(proj)
+        s.call("initialize")
+        mem = s.tool("memory_read")[0].split("=== NOW.md ===")[0]
+        check("read: a core over its aim is still given whole, and says so",
+              "host-89 runs" in mem and "over the 6.3 KB aim" in mem and "split topic" in mem, mem[:300])
+        s.close()
+        _write(proj, {".memory/read.json": json.dumps({"core_sections": ["Nothing like this"]})})
+        s = Server(proj)
+        s.call("initialize")
+        check("read: no core section found means the whole file", "=== MEMORY.md ===\n" in s.tool("memory_read")[0])
+        s.close()
+        os.remove(os.path.join(proj, ".memory", "read.json"))
+
+        _write(proj, {"CAPABILITIES.md": "# CAPABILITIES.md\n\n## Capabilities\n\n"
+                                         "| Capability | Form | Entry point | Trigger words | State | Call / output |\n|---|---|---|---|---|---|\n"
+                                         "| Invoice export | Script | `scripts/invoices.py` | invoice export | active | `python3 scripts/invoices.py` |\n"})
+        os.makedirs(os.path.join(proj, "scripts"), exist_ok=True)
+        shutil.copy(os.path.join(HERE, os.pardir, "memory-governance", "memory_governance.py"),
+                    os.path.join(proj, "scripts", "memory_governance.py"))
+        s = Server(proj)
+        s.call("initialize")
+        text, err = s.tool("memory_read", brief=True)
+        check("brief: no file bodies, the status stays, and no task means nothing matched",
+              not err and "=== MEMORY.md" not in text and "=== NOW.md" not in text and "[brief]" in text
+              and "No task given" in text and "[status]" in text, text)
+        text, _ = s.tool("memory_read", brief=True, task="fix a typo in the footer")
+        check("brief: nothing hinted, no warning", "[brief]" in text and "! The task" not in text and "No task given" not in text, text)
+        text, _ = s.tool("memory_read", brief=True, task="add an invoice export")
+        check("brief: a hint says this is not a one-fact read",
+              "! The task may already have something below" in text and "Invoice export" in text
+              and text.index("! The task") < text.index("Invoice export"), text)
+        s.close()
+
+        log = ("<!-- wallaby-agent-rules 1.0.1 -->\n# LOG.md\n\n## 2026-11\n\n"
+               "- [2026-11-20] D-002 rolled back: invoices go out weekly again\n"
+               "- [2026-11-12] D-0021 unrelated cleanup\n"
+               "- [2026-11-10] D-002 decided: monthly invoices\n"
+               "- [2026-11-10] D-003 decided: no rollback plan needed for the export\n")
+        _write(proj, {"decisions.md": DECISIONS + "\n### D-003 · 2026-11-10 · Export in CSV\n- **Status**: decided\n"
+                                      "\n### D-004 · 2026-11-10 · Keep the old queue\n- **Status**: decided\n",
+                      ".memory/entry_files.json": json.dumps({"files": ["decisions.md"]}), "LOG.md": log,
+                      "LOG/2026-10.md": "# LOG.md — 2026-10\n\n- [2026-10-02] D-004 reverted the same day\n"})
+        s = Server(proj)
+        s.call("initialize")
+        text, _ = s.tool("memory_locate", query="D-002")
+        check("later: the newest log line since the entry, marked when it takes the entry back",
+              "D-002 · 2026-11-10 · Move billing to monthly invoi… | decided |" in text
+              and "\n  later: LOG.md:6 [2026-11-20] [takes it back] D-002 rolled back: invoices go out weekly again" in text
+              and "status is what was registered" in text.split("\n")[0], text)
+        text, _ = s.tool("memory_locate", query="D-002 invoices")
+        check("later: given with other words too", "later: LOG.md:6 [2026-11-20] [takes it back]" in text, text)
+        check("ID words: d-002 is not d-0021 in the latest state",
+              "D-0021" not in s.tool("memory_locate", query="D-002")[0])
+        text, _ = s.tool("memory_locate", query="D-003")
+        check("later: the entry's own day alone is the entry being logged, and a rollback plan takes nothing back",
+              "later:" not in text and "status is what was registered" not in text, text)
+        text, _ = s.tool("memory_locate", query="D-004")
+        check("later: a line older than the entry does not count", "later:" not in text, text)
+        _write(proj, {"LOG.md": log + "- [2026-11-10] D-003 reopened after review\n"})
+        text, _ = s.tool("memory_locate", query="D-003")
+        check("later: the same day counts when the line takes it back", "later: LOG.md:10 [2026-11-10] [takes it back] D-003 reopened" in text, text)
+        _write(proj, {"LOG.md": log, "LOG/2026-12.md": "# LOG.md — 2026-12\n\n- [2026-12-01] D-002 confirmed weekly\n"})
+        text, _ = s.tool("memory_locate", query="D-002")
+        check("later: month volumes are read", "later: LOG/2026-12.md:3 [2026-12-01] D-002 confirmed weekly" in text, text)
+        s.close()
+
+        s = Server(proj)
+        s.call("initialize")
+        first = s.tool("memory_locate", query="invoices")[0]
+        second = s.tool("memory_locate", query="monthly")[0]
+        check("whole: the same small file first twice in a row says to read it whole",
+              "[read it whole]" not in first and "[read it whole] decisions.md came first twice in a row" in second
+              and "(your file reader)" in second, second)
+        s.tool("memory_locate", query="nothing-matches-this")
+        third = s.tool("memory_locate", query="invoices")[0]
+        check("whole: a lookup in between starts the count again", "[read it whole]" not in third, third)
+        _write(proj, {"decisions.md": DECISIONS + "".join(f"\n### D-{100 + i} · 2026-11-11 · Filler {i}\n- **Status**: decided\n"
+                                                          + "- " + "x" * 400 + "\n" for i in range(80))})
+        s.tool("memory_locate", query="invoices")
+        check("whole: not for a file over 25 KB", "[read it whole]" not in s.tool("memory_locate", query="monthly")[0])
+        s.close()
+    finally:
+        shutil.rmtree(proj, ignore_errors=True)
+
+
 def main():
     tmp = tempfile.mkdtemp(prefix="memmcp-")
     try:
@@ -475,10 +630,11 @@ def main():
             unknown = subprocess.run([sys.executable, SERVER, "--call", "memory_nope"], capture_output=True, text=True, timeout=30)
             check("--call: an unknown tool exits 2", unknown.returncode == 2 and "unknown tool" in unknown.stderr, unknown.stderr)
             desc = subprocess.run([sys.executable, SERVER, "--describe"], capture_output=True, text=True, timeout=30)
-            check("--describe: names arguments", "memory_read(task?: string, paths?: array)" in desc.stdout, desc.stdout[:300])
+            check("--describe: names arguments", "memory_read(task?: string, paths?: array, brief?: boolean, full?: boolean)" in desc.stdout, desc.stdout[:300])
         finally:
             shutil.rmtree(st, ignore_errors=True)
         entries_checks()
+        tiers_checks()
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     print(f"\n{PASS} passed, {FAIL} failed")

@@ -3,7 +3,8 @@
 
 Zero dependencies. Python 3.8+. The scanner is read-only; only explicit init,
 impact --record, route --record, verify, contradiction mutations, map sync,
-rules sync, split, write, id take, and events adopt write.
+rules sync, split, write, id take, events adopt, and doctor --record write
+(.memory/findings.json: the findings and the day each was first seen).
 
 1.4.3 closes the loop between the registries and the memory files:
   route   one compact card per change: what to reuse, which map components,
@@ -20,6 +21,9 @@ rules sync, split, write, id take, and events adopt write.
   id      one counter per ID series (R, C, P, F, D or your own); numbers never repeat
   rules   rules sync keeps shared-rules blocks identical to their one source (1.4.5)
 A change takes two commands: route --record before it, verify after it.
+1.5.0: scan.skip in impact.json leaves copies and scratch folders out of the scans; a resolved
+contradiction whose old claim is still in a current file is listed and fails check and doctor;
+verify names the findings that are new since its receipt opened.
 """
 from __future__ import annotations
 
@@ -199,13 +203,45 @@ def read_receipts(root: Path):
     return rows
 
 
+def scan_skips(root: Path):
+    """Paths the project leaves out of every scan, from `scan.skip` in impact.json: copies, backups, scratch.
+    Same pattern rules as everywhere else: `tmp/` is a directory, `backups` is any file or folder of that name."""
+    path = config_path(root, "impact.json")
+    if not path.is_file():
+        return []
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    cfg = data.get("scan") if isinstance(data, dict) else None
+    skip = cfg.get("skip") if isinstance(cfg, dict) else None
+    return [s for s in skip if isinstance(s, str) and s.strip()] if isinstance(skip, list) else []
+
+
+def skipped_by(rel: str, skips):
+    return any(glob_hit(rel, p) for p in skips)
+
+
+def _child(base_rel: str, name: str):
+    return name if base_rel in ("", ".") else f"{base_rel}/{name}"
+
+
+def scope_line(root: Path):
+    skips = scan_skips(root)
+    return ("SCOPE also skips " + ", ".join(skips) + " (impact.json scan.skip)") if skips else ""
+
+
 def iter_text_files(root: Path):
     count = 0
+    skips = scan_skips(root)
     for base, dirs, files in os.walk(root):
-        dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
+        base_rel = Path(base).relative_to(root).as_posix()
+        dirs[:] = [d for d in dirs if d not in SKIP_DIRS and not (skips and skipped_by(_child(base_rel, d), skips))]
         for name in sorted(files):
             path = Path(base) / name
             if path.suffix.lower() not in TEXT_EXTS or not path.is_file():
+                continue
+            if skips and skipped_by(_child(base_rel, name), skips):
                 continue
             try:
                 if path.stat().st_size > MAX_FILE_BYTES:
@@ -356,6 +392,11 @@ def validate_impact(data):
     for name, rule in data["events"].items():
         if not rule.get("surfaces") or not isinstance(rule["surfaces"], list):
             raise GovernanceError(f"event {name} needs a non-empty surfaces list")
+    if "scan" in data:
+        cfg = data["scan"]
+        skip = cfg.get("skip", []) if isinstance(cfg, dict) else None
+        if not isinstance(skip, list) or not all(isinstance(s, str) for s in skip):
+            raise GovernanceError("impact.json scan.skip needs a list of path patterns, such as [\"tmp/\", \"backups\"]")
 
 
 def cmd_impact(args):
@@ -373,6 +414,9 @@ def cmd_impact(args):
     print("SURFACES " + ", ".join(rule["surfaces"]))
     print(f"PREMISE_REVIEW {'required' if rule.get('premise_review') else 'not required'}")
     print(f"CONTRADICTION_REVIEW {'required' if rule.get('contradiction_review') else 'not required'}")
+    scope = scope_line(root)
+    if scope:
+        print(scope)
     print(f"MATCHES {len(matches)}")
     for row in matches:
         print(f"  {row['path']} ({row['count']})")
@@ -391,6 +435,7 @@ def cmd_impact(args):
             "terms": terms, "matches": matches, "truncated": truncated, "skipped": skipped,
             "surfaces": rule["surfaces"], "status": "pending", "ts": now_iso(),
             "components": components or [], "capabilities": capabilities or [],
+            "findings_before": list(current_findings(root)),
         }
         append_receipt(root, receipt)
         record_event(root, "receipt.open", ref=receipt["receipt"], summary=f"{args.event}: {', '.join(terms)}")
@@ -482,6 +527,19 @@ def cmd_verify(args):
         if quiet:
             notes.append("REVIEW unchanged since the receipt was opened: " + ", ".join(quiet)
                          + " (confirm they need no change)")
+    fresh = []
+    if isinstance(impact.get("findings_before"), list):   # receipts from 1.5.0 on keep the findings they started with
+        before_keys = set(impact["findings_before"])
+        now_found = current_findings(root)
+        fresh = [k for k in now_found if k not in before_keys]
+        if fresh:
+            notes.append(f"NEW since the receipt opened: {len(fresh)} finding(s); check whether this change caused them")
+            notes += [f"  {now_found[k]}" for k in fresh[:LIST_CAP]]
+            if len(fresh) > LIST_CAP:
+                notes.append(f"  ... {len(fresh) - LIST_CAP} more; doctor lists them")
+    scope = scope_line(root)
+    if scope:
+        notes.append(scope)
     if matches or truncated or skipped or blocked:
         print(f"NOT VERIFIED {rid}: {len(matches)} unresolved and {len(skipped)} unread file(s)"
               + (f", {len(blocked)} other finding(s)" if blocked else ""))
@@ -498,6 +556,8 @@ def cmd_verify(args):
         print(line)
     evidence = "zero unresolved matches" if terms else "no old terms to scan"
     entry = {"type": "verification", "receipt": rid, "status": "verified", "evidence": evidence, "ts": now_iso()}
+    if fresh:
+        entry["new_findings"] = fresh
     if impact.get("source") == "route":
         entry["notes"] = notes
         if (root / MAP_NAME).is_file() and MAP_BEGIN in read_text(root / MAP_NAME):
@@ -591,6 +651,80 @@ def contradiction_data(root: Path):
     return data
 
 
+CURRENT_FILES = ("MEMORY.md", "NOW.md", "README.md", "MAP.md", "CAPABILITIES.md", "PROFILE.md")
+CURRENT_DIRS = ("MEMORY", "INDEX")   # where topic splits of MEMORY.md and INDEX.md go
+PHRASE_MIN = 6                       # characters; shorter words match too much to mean the old claim
+_QUOTED = re.compile(r'"([^"\n]+)"|“([^”\n]+)”|「([^」\n]+)」|`([^`\n]+)`')
+
+
+def claim_phrases(row):
+    """What to look for when a rule was reversed: the row's own phrases, else the quoted parts of
+    its old claim, else the whole old claim."""
+    given = row.get("phrases")
+    if isinstance(given, list):
+        found = [" ".join(str(p).split()) for p in given]
+    else:
+        old = str(row.get("old") or "")
+        found = [" ".join(next(g for g in m.groups() if g).split()) for m in _QUOTED.finditer(old)]
+        if not found:
+            found = [" ".join(old.split()).rstrip(" .。!！;；")]
+    return [p for p in OrderedDict.fromkeys(found) if len(p) >= PHRASE_MIN]
+
+
+def current_files(root: Path):
+    """Files agents read as how things are now: entry and rule files, skills, and the memory files
+    that are not history. LOG.md, CHANGELOG.md, FAILURES.md and PROPOSALS.md are history and are left out."""
+    resident, on_demand = rule_files(root)
+    found = list(resident) + list(on_demand)
+    found += [name for name in CURRENT_FILES if (root / name).is_file()]
+    found += [rel for rel, _ in index_texts(root)]
+    for d in CURRENT_DIRS:
+        if (root / d).is_dir():
+            found += [p.relative_to(root).as_posix() for p in sorted((root / d).glob("*.md"))]
+    skips = scan_skips(root)
+    return [rel for rel in OrderedDict.fromkeys(found) if not (skips and skipped_by(rel, skips))]
+
+
+def claim_residue(root: Path, rows):
+    """Lines where a contradiction's old claim still stands in a file agents read as current.
+    A line that names the contradiction's ID mentions it on purpose and is not counted."""
+    targets = [(r, claim_phrases(r)) for r in rows if r.get("id")]
+    targets = [(r, ps) for r, ps in targets if ps]
+    if not targets:
+        return []
+    hits = []
+    for rel in current_files(root):
+        path = root / rel
+        try:
+            if path.stat().st_size > MAX_FILE_BYTES:
+                continue
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        for n, line in enumerate(text.splitlines(), 1):
+            flat = " ".join(line.split())
+            for row, phrases in targets:
+                if row["id"] in line:
+                    continue
+                phrase = next((p for p in phrases if p in flat), None)
+                if phrase:
+                    hits.append(OrderedDict(id=row["id"], status=row.get("status") or "open",
+                                            phrase=phrase, path=rel, line=n))
+    return hits
+
+
+def residue_lines(hits, head=True):
+    out = []
+    if head:
+        out.append(f"RESIDUE {len(hits)}: the old claim of a resolved contradiction is still in a file agents read as current")
+    for h in hits[:50]:
+        out.append(f"  {h['id']} \"{h['phrase']}\" {h['path']}:{h['line']}")
+    if len(hits) > 50:
+        out.append(f"  ... {len(hits) - 50} more")
+    out.append("Change these lines. A line that keeps the old claim on purpose names the contradiction ID.")
+    return out
+
+
 def cmd_contradict(args):
     root = Path(args.target).resolve()
     data = contradiction_data(root)
@@ -601,10 +735,18 @@ def cmd_contradict(args):
             "id": cid, "old": args.old, "new": args.new, "evidence": args.evidence,
             "status": "open", "history": [{"ts": now_iso(), "status": "open", "evidence": args.evidence}],
         }
+        phrases = [" ".join(p.split()) for p in (getattr(args, "phrase", None) or []) if p and p.strip()]
+        if phrases:
+            row["phrases"] = phrases
         rows.append(row)
         atomic_json(config_path(root, "contradictions.json"), data)
         record_event(root, "contradiction.add", ref=cid, summary=f"{args.old} -> {args.new}")
         print(f"ADDED {cid} open")
+        if not claim_phrases(row):
+            print(f"NOTE the old claim is shorter than {PHRASE_MIN} characters, so check will not look for it; "
+                  "add --phrase with the exact words")
+        for h in claim_residue(root, [row])[:LIST_CAP]:
+            print(f"  old claim still in {h['path']}:{h['line']}")
         return 0
     if args.action == "resolve":
         found = next((r for r in rows if r.get("id") == args.id), None)
@@ -616,6 +758,10 @@ def cmd_contradict(args):
         atomic_json(config_path(root, "contradictions.json"), data)
         record_event(root, "contradiction.resolve", ref=args.id, summary=args.evidence)
         print(f"RESOLVED {args.id}")
+        left = claim_residue(root, [found])
+        if left:
+            for line in residue_lines(left, head=False):
+                print(line)
         return 0
     open_rows = [r for r in rows if r.get("status") != "resolved"]
     if args.action == "list":
@@ -623,10 +769,22 @@ def cmd_contradict(args):
             if not args.open or row.get("status") != "resolved":
                 print(f"{row.get('id')} {row.get('status')}: {row.get('old')} -> {row.get('new')}")
         return 0
+    hits = claim_residue(root, rows)
+    residue = [h for h in hits if h["status"] == "resolved"]
+    standing = defaultdict(list)
+    for h in hits:
+        if h["status"] != "resolved":
+            standing[h["id"]].append(h)
     if open_rows:
         print(f"OPEN CONTRADICTIONS {len(open_rows)}")
         for row in open_rows:
             print(f"  {row.get('id')}: {row.get('old')}")
+            for h in standing.get(row.get("id"), [])[:LIST_CAP]:
+                print(f"    old claim still in {h['path']}:{h['line']}")
+    if residue:
+        for line in residue_lines(residue):
+            print(line)
+    if open_rows or residue:
         return 1
     print("No open contradictions.")
     return 0
@@ -653,6 +811,81 @@ def weekly_script_lines(root: Path):
     return out
 
 
+FINDINGS_FILE = "findings.json"
+_LINE_REF = re.compile(r":\d+(?=\s|$)")
+
+
+def collect_findings(report=None, premises=(), open_rows=(), residue=(), pending=()):
+    """Every finding gets a key without line numbers, so the same problem keeps its key when lines move."""
+    out = OrderedDict()
+    for kind in AUDIT_KINDS:
+        for f in (report or {}).get(kind) or []:
+            out[f"{kind}:{_LINE_REF.sub('', f['item'])}:{f['detail']}"] = f"{kind} {f['item']}: {f['detail']}"
+    for premise, state, detail in premises:
+        if state != "ok":
+            out[f"premise:{premise['id']}:{state}"] = f"premise {premise['id']} {premise['level']} {state}: {detail}"
+    for row in open_rows:
+        out[f"contradiction:{row.get('id')}"] = f"open contradiction {row.get('id')}: {one_line(row.get('old') or '', 120)}"
+    for h in residue:
+        out[f"residue:{h['id']}:{h['path']}:{h['phrase']}"] = f"old claim of {h['id']} in {h['path']}:{h['line']}"
+    for r in pending:
+        out[f"receipt:{r.get('receipt')}"] = f"pending receipt {r.get('receipt')} {r.get('intent') or r.get('event') or ''}".rstrip()
+    return out
+
+
+def current_findings(root: Path):
+    """The findings doctor would show now, without pending receipts (route --record and verify compare these)."""
+    premises = premise_rows(root) if config_path(root, "premises.json").exists() else []
+    rows = contradiction_data(root)["contradictions"] if config_path(root, "contradictions.json").exists() else []
+    open_rows = [r for r in rows if r.get("status") != "resolved"]
+    residue = [h for h in claim_residue(root, rows) if h["status"] == "resolved"]
+    return collect_findings(audit_report(root), premises, open_rows, residue)
+
+
+def load_findings(root: Path):
+    p = config_path(root, FINDINGS_FILE)
+    if not p.is_file():
+        return None
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) and isinstance(data.get("findings"), dict) else None
+
+
+def save_findings(root: Path, current, before, today):
+    """doctor --record: keep the day each finding was first seen; drop the ones that are gone."""
+    seen = (before or {}).get("findings") or {}
+    data = OrderedDict(version=1, recorded_at=now_iso(), recorded_on=today, findings=OrderedDict(
+        (k, OrderedDict(first_seen=(seen.get(k) or {}).get("first_seen") or today, text=text))
+        for k, text in current.items()))
+    with FileLock(config_path(root, FINDINGS_FILE + ".lock")):
+        atomic_json(config_path(root, FINDINGS_FILE), data)
+    return data
+
+
+def findings_lines(current, before, recorded):
+    """Only what changed since the last record; nothing at all when there is nothing to say."""
+    seen = (before or {}).get("findings") or {}
+    if not current and not seen:
+        return []
+    if before is None:
+        return [f"FINDINGS {len(current)}; " + ("recorded the day each was first seen; later runs show only what changed"
+                                                  if recorded else "doctor --record keeps the day each was first seen")]
+    new = [k for k in current if k not in seen]
+    gone = [k for k in seen if k not in current]
+    since = str(before.get("recorded_on") or before.get("recorded_at") or "")[:10]
+    firsts = sorted(str(v.get("first_seen")) for k, v in seen.items() if k in current and isinstance(v, dict) and v.get("first_seen"))
+    out = [f"FINDINGS {len(current)}: {len(new)} new, {len(gone)} gone since {since}"
+           + (f"; the oldest was first seen {firsts[0]}" if firsts else "")]
+    out += [f"  NEW {current[k]}" for k in new[:LIST_CAP]]
+    out += [f"  GONE {(seen[k] or {}).get('text', k) if isinstance(seen[k], dict) else k}" for k in gone[:LIST_CAP]]
+    more = max(0, len(new) - LIST_CAP) + max(0, len(gone) - LIST_CAP)
+    if more:
+        out.append(f"  ... {more} more; audit and contradict check list every finding")
+    return out
+
+
 def cmd_doctor(args):
     root = Path(args.target).resolve()
     impact = load_json(config_path(root, "impact.json"))
@@ -660,10 +893,12 @@ def cmd_doctor(args):
     code = cmd_premise(args)
     contradictions = contradiction_data(root)["contradictions"]
     open_rows = [r for r in contradictions if r.get("status") != "resolved"]
+    residue = [h for h in claim_residue(root, contradictions) if h["status"] == "resolved"]
     pending = pending_receipts(read_receipts(root))
-    print(f"CONTRADICTIONS open={len(open_rows)}")
+    print(f"CONTRADICTIONS open={len(open_rows)}"
+          + (f" residue={len(residue)} (contradict check lists them)" if residue else ""))
     print(f"RECEIPTS pending={len(pending)}")
-    if open_rows or pending:
+    if open_rows or pending or residue:
         code = max(code, 1)
     report = audit_report(root)
     counts = " ".join(f"{k}={len(report[k])}" for k in AUDIT_KINDS)
@@ -699,6 +934,13 @@ def cmd_doctor(args):
         if prof["errors"]:
             code = max(code, 1)
     for line in weekly_script_lines(root):   # report only: the scripts keep their own exit codes
+        print(line)
+    found = collect_findings(report, premise_rows(root), open_rows, residue, pending)
+    before = load_findings(root)
+    record = bool(getattr(args, "record", False))
+    if record:
+        save_findings(root, found, before, local_today(getattr(args, "date", None)))
+    for line in findings_lines(found, before, record):   # report only
         print(line)
     if any(report[k] for k in AUDIT_KINDS) or map_state["status"] == "drift" or stream["problems"] or dupes \
             or shared["drift"] or shared["problems"]:
@@ -937,9 +1179,13 @@ def load_impact_or_default(root: Path):
 
 def walk_files(root: Path, limit=50000):
     count = 0
+    skips = scan_skips(root)
     for base, dirs, files in os.walk(root):
-        dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS)
+        base_rel = Path(base).relative_to(root).as_posix()
+        dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS and not (skips and skipped_by(_child(base_rel, d), skips)))
         for name in sorted(files):
+            if skips and skipped_by(_child(base_rel, name), skips):
+                continue
             count += 1
             if count > limit:
                 return
@@ -1230,6 +1476,7 @@ def open_route_receipt(root: Path, card, full, terms, actor=None):
         components=full["components"], capabilities=full["capabilities"], source="route", intent=card["intent"],
         paths=card["paths"], tier=card["tier"], premise_review=card["premise_review"], premises=full["premises"],
         register=full["register"], surface_sha256=surface_hashes(root, card["surfaces"]),
+        findings_before=list(current_findings(root)),
     )
     append_receipt(root, receipt)
     record_event(root, "receipt.open", actor=actor, ref=receipt["receipt"],
@@ -1765,6 +2012,7 @@ def rule_files(root: Path):
     """Files agents load. Resident: the root entry files. On demand: nested entry files, skills, rule folders.
     Only the places agents read; a symlink or a second path to the same file counts once."""
     seen, resident, on_demand = set(), [], []
+    skips = scan_skips(root)
 
     def add(bucket, p: Path):
         try:
@@ -1773,14 +2021,18 @@ def rule_files(root: Path):
             real = p.resolve()
         except OSError:
             return
+        rel = p.relative_to(root).as_posix()
+        if skips and skipped_by(rel, skips):
+            return
         if real not in seen:
             seen.add(real)
-            bucket.append(p.relative_to(root).as_posix())
+            bucket.append(rel)
 
     for name in RESIDENT_FILES:
         add(resident, root / name)
     for base, dirs, files in os.walk(root):
-        dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS)
+        base_rel = Path(base).relative_to(root).as_posix()
+        dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS and not (skips and skipped_by(_child(base_rel, d), skips)))
         if Path(base) == root:
             continue
         for name in sorted(files):
@@ -5187,7 +5439,12 @@ def build_parser():
     contradiction.add_argument("--new")
     contradiction.add_argument("--evidence")
     contradiction.add_argument("--open", action="store_true")
-    sub.add_parser("doctor", help="run all governance checks")
+    contradiction.add_argument("--phrase", action="append", default=[],
+                               help="add: exact words of the old claim that check should look for; repeatable")
+    doctor = sub.add_parser("doctor", help="run all governance checks")
+    doctor.add_argument("--record", action="store_true",
+                        help="save the findings with the day each was first seen, so the next run shows what changed")
+    doctor.add_argument("--date", help="YYYY-MM-DD to record as today (default: the local date)")
     upgrade = sub.add_parser("upgrade", help="preview or apply a lossless CLI-only upgrade")
     upgrade.add_argument("--source", help="newer memory_governance.py; defaults to the current source file")
     upgrade.add_argument("--apply", action="store_true", help="back up and replace the CLI after the preview")

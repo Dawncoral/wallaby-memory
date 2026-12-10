@@ -15,6 +15,7 @@ Run it at the project root. It ends with `Doctor: PASS`, then lists the one step
 Everything stays inside the project:
 
 - `AGENTS.md` (or the entry file you already have), `MEMORY.md`, `NOW.md`, `LOG.md`, `INDEX.md` — created only if missing
+- `CAPABILITIES.md` and `MAP.md` — in a new project, from the templates; a project that keeps its own `INDEX.md` does not get them
 - `scripts/memory_governance.py` and `.memory/` — the governance CLI and its data
 - `scripts/wallaby_memory_mcp.py` — the MCP server, standard library only
 - one `wallaby-memory` entry in the project-level config of each client the project uses (for Antigravity, an entry named for the project):

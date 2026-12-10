@@ -141,6 +141,8 @@ python3 scripts/memory_governance.py contradict resolve \
 
 `contradict check` and `doctor` return nonzero while any item remains open.
 
+**The old claim left behind (1.5.0).** Resolving a contradiction does not change the files that still state the old claim. `contradict add` and `resolve` list where it still sits in the files agents read as current: the entry and rule files, `MEMORY.md`, `NOW.md`, `README.md`, `MAP.md`, `CAPABILITIES.md`, `PROFILE.md`, and the index with its parts. History is not checked: `LOG.md`, the changelog, `FAILURES.md` and `PROPOSALS.md`. A line that names the contradiction's ID, such as `C-002`, keeps the claim on purpose and is not listed. The claim is what you pass with `--phrase`, which you can repeat, else the quoted parts of `--old`, else all of `--old`; a phrase under 6 characters is not checked, and `add` says so. After `resolve`, `contradict check` exits 1 while the claim is left in a current file, and `doctor` counts it as `residue=N` and exits 1.
+
 ## Route, audit, map, and split (1.4.3)
 
 These commands connect the governance pack to `MAP.md`, `CAPABILITIES.md`, and the memory files. None of them calls a model, and each one skips the checks for files your project does not have.
@@ -186,6 +188,26 @@ python3 scripts/memory_governance.py verify
 `verify` also prints a `REVIEW` line with the surfaces whose content is the same as when the receipt was opened. That line does not block, because a surface may need no change. With one receipt pending, `verify` takes no argument. With several, name one with `--receipt`.
 
 The longer path still works: `impact --record` opens a receipt for one event and a list of terms, and `verify --receipt <id>` closes it.
+
+**What is new since the receipt opened (1.5.0).** A receipt notes what `doctor` would find when it opens. `verify` lists the findings that appeared since, so you can tell whether this change caused them. The list is a note: it does not block the receipt.
+
+### Keep the findings and the day each was first seen
+
+```bash
+python3 scripts/memory_governance.py doctor --record
+```
+
+Plain `doctor` reads and writes nothing, as before. `doctor --record` saves its findings to `.memory/findings.json` with the day each was first seen; `--date YYYY-MM-DD` sets the day. After that, `doctor` prints `FINDINGS N: x new, y gone since <day>` and the oldest first-seen day, then the new and gone findings. The weekly reconciliation uses it to handle findings that stay open for more than a week.
+
+### Leave folders out of the scans
+
+Copies, backups and scratch folders hold old names on purpose. List them in `.memory/impact.json`:
+
+```json
+{"scan": {"skip": ["tmp/", "backups", "drafts/*.md"]}}
+```
+
+`impact`, `verify` and the old-claim check leave those paths out, and their output starts with a `SCOPE also skips` line. A value that is not a list of path patterns stops the command with an error.
 
 ### Look a row up
 
@@ -494,6 +516,7 @@ python3 scripts/memory_governance.py lookup --registry goal
 | `.memory/premises.json` | Premise levels, assertions, signals, and status |
 | `.memory/contradictions.json` | Old and new statements with append-only history |
 | `.memory/receipts.jsonl` | Pending impact scans, later verifications, and split receipts |
+| `.memory/findings.json` | What `doctor --record` found, and the day each finding was first seen |
 | `.memory/splits/` | One manifest per split, plus backups of every file a split changed |
 | `.memory/domains.json` | The domains: each one's doc, the paths it owns, and a one-line brief |
 | `.memory/rules_baseline.json` | The always-loaded instructions at first run, plus the user's guardrails answer |

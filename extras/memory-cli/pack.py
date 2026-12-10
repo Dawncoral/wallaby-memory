@@ -35,6 +35,8 @@ TREE = (
     "templates/NOW.md",
     "templates/LOG.md",
     "templates/INDEX.md",
+    "templates/CAPABILITIES.md",
+    "templates/MAP.md",
 )
 
 

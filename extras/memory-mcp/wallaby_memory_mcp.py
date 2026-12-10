@@ -8,7 +8,9 @@ It adds no store of its own: the files are the single source; nothing here is ca
 
 The tools follow the protocol, not a free search:
   memory_read     — the session-start read: MEMORY.md + NOW.md, with versions and the conflict rule,
-                    ending with a short status block (in flight, proposals, budget, upgrade, fingerprints)
+                    ending with a short status block (in flight, proposals, budget, upgrade, fingerprints).
+                    Past 6 KB, MEMORY.md comes as its core sections plus a list of the others (full=true for
+                    all of it); brief=true skips both files for a one-fact read
   memory_locate   — "look it up, don't search": rows of INDEX.md (and the INDEX/ parts it points to)
                     whose path or note match, plus the topic's latest state in NOW.md, MEMORY.md, LOG.md
                     and PROPOSALS.md (newest first, about 1.5 KB at most); a whole query that finds
@@ -16,7 +18,9 @@ The tools follow the protocol, not a free search:
                     With entry files (FAILURES.md, and what .memory/entry_files.json lists) it first gives
                     the entries that hold all the words, even on different lines of one entry, then the
                     lines that hold them all (about 3 KB). WALLABY_MEMORY_RELAX=1 lets a query that matches
-                    nothing in the entry files answer for fewer words, and says which it dropped
+                    nothing in the entry files answer for fewer words, and says which it dropped.
+                    An entry found by ID carries the newest later LOG.md line naming it; a word shaped like an
+                    ID matches that ID only; a small file that comes first twice in a row is worth reading whole
   memory_section  — read part of a file: the section under a heading, or up to 400 lines from start_line,
                     with the fingerprint. Not in --tools all: name it to expose it
   memory_propose  — a new durable fact goes to PROPOSALS.md, dated and sourced, never into MEMORY.md;
@@ -273,16 +277,128 @@ def status_block(mem):
     return block
 
 
+def _flag(value):
+    return value in (True, 1, "1", "true", "True", "yes")
+
+
 def t_read(mem, args):
     memory, now = mem.read("MEMORY"), mem.read("NOW")
     if not memory and not now:
         return f"No memory files under {mem.root}. Install wallaby-agent-rules there first (see its README).", True
     head = [f"[wallaby memory · files {mem.installed_version() or 'unmarked'} · server {SERVER_VERSION}]",
             CONFLICT_RULE]
-    text = ("\n".join(head) + "\n\n=== MEMORY.md ===\n" + memory.strip() + "\n\n=== NOW.md ===\n" + now.strip()
-            + "\n\n" + status_block(mem))
     blocks = [b for b in (hints_block(mem, args), domain_block(mem, args)) if b]
+    if _flag(args.get("brief")):
+        return brief_text(mem, args, head, blocks), False
+    core, label = (memory.strip(), "MEMORY.md") if _flag(args.get("full")) else memory_core(mem, memory)
+    text = ("\n".join(head) + f"\n\n=== {label} ===\n" + core + "\n\n=== NOW.md ===\n" + now.strip()
+            + "\n\n" + status_block(mem))
     return text + "".join("\n\n" + b for b in blocks), False
+
+
+# ---- 1.5.0 · read in tiers -------------------------------------------------------------------------------------
+# brief=true: the hints and the status, not the files: for a one-fact read or a small local change, which reads
+#   no memory body anyway. When the hints name something that may already exist, the answer says to read in full.
+# MEMORY.md past CORE_SPLIT_MIN: its core sections in full, every other section by heading and size, and the
+#   lines of those sections that state a rule ("never", "do not"). Nothing is cut inside a section, and a file
+#   with no core section, or no other section, is given whole. full=true, or WALLABY_MEMORY_CORE_SPLIT=0, gives
+#   the whole file. The core is the sections named in .memory/read.json {"core_sections": [...]}, else CORE_NAMES.
+
+CORE_SPLIT_MIN = 6 * 1024      # bytes: MEMORY.md at or under this is given whole
+CORE_BUDGET = 6500             # bytes the core aims at; a bigger core is still given whole, and the head says so
+CORE_NAMES = ("active", "rules", "goals", "facts", "red lines",
+              "当前", "规则", "目标", "事实", "红线", "铁律")  # and in Chinese
+READ_CONFIG = os.path.join(".memory", "read.json")
+RULE_LINE_RE = re.compile(r"\b(never|must not|do not|don't)\b|禁止|不得|严禁|永不|不要", re.I)
+RULE_LINES_MAX = 20
+
+
+def core_names(mem):
+    """Lowercase heading words that make a MEMORY.md section core: .memory/read.json core_sections, else CORE_NAMES."""
+    try:
+        with open(os.path.join(mem.root, READ_CONFIG), encoding="utf-8") as f:
+            listed = json.load(f).get("core_sections")
+        if isinstance(listed, list) and listed and all(isinstance(x, str) and x.strip() for x in listed):
+            return tuple(x.strip().lower() for x in listed)
+    except (OSError, ValueError, AttributeError):
+        pass
+    return CORE_NAMES
+
+
+def _plain_lines(lines):
+    """Indexes of lines outside fenced code and HTML comments (template examples sit in comments)."""
+    out, fence, comment = [], False, False
+    for i, ln in enumerate(lines):
+        s = ln.lstrip()
+        if s.startswith(("```", "~~~")):
+            fence = not fence
+            continue
+        if comment:
+            comment = "-->" not in ln
+            continue
+        if s.startswith("<!--"):
+            comment = "-->" not in ln
+            continue
+        if not fence:
+            out.append(i)
+    return out
+
+
+def memory_core(mem, text):
+    """(text, label) for MEMORY.md in memory_read: the whole file, or its core sections plus a list of the others."""
+    whole = (text.strip(), "MEMORY.md")
+    size = len(text.encode("utf-8"))
+    if size <= CORE_SPLIT_MIN or os.environ.get("WALLABY_MEMORY_CORE_SPLIT", "1") == "0":
+        return whole
+    lines = text.splitlines()
+    plain = _plain_lines(lines)
+    heads = [i for i in plain if lines[i].startswith("## ")]
+    if not heads:
+        return whole
+    names = core_names(mem)
+    out, core, others, rules = list(lines[:heads[0]]), [], [], []
+    plain_set = set(plain)
+    for k, start in enumerate(heads):
+        end = heads[k + 1] if k + 1 < len(heads) else len(lines)
+        title = lines[start][3:].strip()
+        if any(n in title.lower() for n in names):
+            core.append(title)
+            out += lines[start:end]
+            continue
+        body = [i for i in range(start + 1, end) if i in plain_set and lines[i].strip()]
+        others.append((title, start + 1, len(body)))
+        rules += [f"- ({_short(title, 40)}) {lines[i].strip().lstrip('-* ').strip()}" for i in body
+                  if RULE_LINE_RE.search(lines[i])]
+    if not core or not others:
+        return whole
+    body = "\n".join(out).strip()
+    if rules:
+        shown = rules[:RULE_LINES_MAX]
+        more = f"\n- … {len(rules) - len(shown)} more: read their sections" if len(rules) > len(shown) else ""
+        body += "\n\n## Rule lines from the sections below (each whole; its section in brackets)\n" + "\n".join(shown) + more
+    how = ('memory_section(file="MEMORY.md", heading=...)' if SECTION_ON
+           else "your file reader (MEMORY.md at that line)")
+    body += (f"\n\n## Not shown: {_count(len(others), 'section')}, {_count(sum(n for _, _, n in others), 'line')} "
+             f"— read one when the task touches it, with {how}, or call memory_read with full=true\n"
+             + "\n".join(f"- {title} (line {at}, {_count(n, 'line')})" for title, at, n in others))
+    used = len(body.encode("utf-8"))
+    over = (f"; the core is {used / 1024:.1f} KB, over the {CORE_BUDGET / 1024:.1f} KB aim: retire lines, "
+            "or let the governance CLI's `split topic` move a section out") if used > CORE_BUDGET else ""
+    return body, (f"MEMORY.md — core sections ({', '.join(_short(t, 30) for t in core)}): "
+                  f"{used / 1024:.1f} of {size / 1024:.1f} KB{over}")
+
+
+def brief_text(mem, args, head, blocks):
+    """memory_read with brief=true: no file bodies; the hints, the domains, the status."""
+    lines = ["\n".join(head), "[brief] MEMORY.md and NOW.md were not read: for one fact or a small local change. "
+                              "Open-ended or multi-part work reads them: call memory_read without brief."]
+    hinted = any(ln.startswith(("- Already there", "- Maybe")) for b in blocks for ln in b.splitlines())
+    if hinted:
+        lines.append("! The task may already have something below: this is not a one-fact read. Call memory_read "
+                     "without brief, and check those rows before you build or decide.")
+    elif not str(args.get("task") or "").strip():
+        lines.append("No task given, so nothing was matched; pass task (the user's words) and paths.")
+    return "\n\n".join(lines + blocks + [status_block(mem)])
 
 
 DOMAIN_BLOCK_MAX = 2048
@@ -446,9 +562,23 @@ def _dated_hits(path, terms):
         if ln.startswith("## "):
             section = ln[3:].strip()
         m = LINE_RE.match(ln.strip())
-        if m and all(t in m.group(2).lower() for t in terms):
+        if m and has_all(terms, m.group(2).lower()):
             out.append({"date": m.group(1), "text": m.group(2), "section": section, "line": n})
     return out
+
+
+ID_WORD_RE = re.compile(r"[a-z]{1,2}-\d+[a-z]?")
+
+
+def has_all(words, low):
+    """Every word is in the lowercase text; a word shaped like an ID (d-12) must stand alone, so d-123 is not d-12."""
+    for w in words:
+        if ID_WORD_RE.fullmatch(w):
+            if not re.search(r"(?<![a-z0-9])" + re.escape(w) + r"(?![0-9a-z])", low):
+                return False
+        elif w not in low:
+            return False
+    return True
 
 
 def state_hits(mem, terms):
@@ -515,6 +645,7 @@ LOCATE_FLOOR = 1024
 LOCATE_OUT = 12 * 1024                   # bytes for the lines when the caller gives limit
 LOCATE_SNIPPET, LOCATE_HEAD = 70, 24     # characters of each line, and of its section heading
 ENTRY_TITLE, ENTRY_STATE = 30, 18        # characters of an entry's title and status
+LATER_TEXT = 120                         # characters of a later log line under an entry
 BIG_FILE = 100 * 1024
 MAX_SCAN_FILE = 8 * 1024 * 1024
 RELAX_MARK = "[fewer words]"             # first line of an answer given for fewer words than were asked
@@ -755,7 +886,55 @@ def _entry_hits(files, words, ids):
     return rows[:LOCATE_ENTRIES], len(rows), bool(direct)
 
 
-def entry_block(files, words, ids):
+LATER_ROWS = 3                           # later lines are given when this many entries or fewer matched (or by ID)
+REVERSAL_RE = re.compile(r"\b(?:revert(?:ed|s)?|roll(?:ed|s)? back|rollback|withdr[ae]wn?|cancell?ed|called off|paused|"
+                         r"reopened|superseded|undone|backed out)\b|\u6682\u505c|\u56de\u6eda|\u64a4\u56de|\u5e9f\u6b62|"
+                         r"\u53d6\u6d88|\u91cd\u5f00|\u4f5c\u5e9f", re.I)   # and pause, roll back, withdraw, repeal, cancel, reopen, void in Chinese
+NOT_BEFORE_RE = re.compile(r"\b(?:no|not|never|without)\s+(?:\w+\s+)?$", re.I)
+ZH_NOT_BEFORE = ("\u65e0", "\u672a", "\u4e0d", "\u6ca1", "\u975e", "\u514d", "\u9632")   # no, not yet, not, none, non-, free of, against
+ZH_NOUN_AFTER = ("\u5f00\u5173", "\u9884\u6848", "\u65b9\u6848", "\u6761\u4ef6", "\u673a\u5236", "\u7b56\u7565",
+                 "\u6d4b\u8bd5", "\u6f14\u7ec3")   # switch, plan, scheme, condition, mechanism, policy, test, drill
+
+
+def is_reversal(text):
+    """The line takes something back (reverted, rolled back, withdrawn ...), and not as "not rolled back" or a "rollback plan"."""
+    for m in REVERSAL_RE.finditer(text):
+        before, after = text[max(0, m.start() - 16):m.start()], text[m.end():m.end() + 2]
+        if NOT_BEFORE_RE.search(before) or before.rstrip().endswith(ZH_NOT_BEFORE) \
+                or after.startswith(ZH_NOUN_AFTER) or re.match(r"\s*(?:plan|drill|test|switch)\b", text[m.end():], re.I):
+            continue
+        return True
+    return False
+
+
+def log_lines(mem):
+    """Every dated line of LOG.md and its month volumes, with the file each is in."""
+    out = []
+    for path in _log_files(mem):
+        rel = os.path.relpath(path, mem.root).replace(os.sep, "/")
+        out += [{**h, "file": rel} for h in _dated_hits(path, [])]
+    return out
+
+
+def later_line(logs, eid, registered):
+    """The newest dated log line naming the ID after the entry's date. On the entry's own date a line counts only when
+    it takes the entry back or the ID is named twice that day (the first is usually the entry being logged)."""
+    if not registered:
+        return None
+    pat = re.compile(r"(?<![A-Za-z0-9])" + re.escape(eid) + r"(?![0-9A-Za-z])", re.I)
+    hits = [h for h in logs if h["date"] >= registered and pat.search(h["text"])]
+    if not hits:
+        return None
+    day = max(h["date"] for h in hits)
+    last = [h for h in hits if h["date"] == day]
+    rev = [h for h in last if is_reversal(h["text"])]
+    pick = (rev or sorted(last, key=lambda h: (h["file"] != "LOG.md", h["file"], h["line"])))[0]
+    if day == registered and not rev and len(last) < 2:
+        return None
+    return pick, bool(rev)
+
+
+def entry_block(files, words, ids, logs=()):
     """The entries part: (text, the line span of each listed entry). It states facts; it does not judge them."""
     shown, total, direct = _entry_hits(files, words, ids)
     if not shown:
@@ -766,13 +945,21 @@ def entry_block(files, words, ids):
     else:
         head = (f"[entries] {total} with all the words in one entry"
                 + (f", showing {len(shown)} (current first, words together first)" if total > len(shown) else "") + "; " + read)
-    out, spans = [head], []
+    out, spans, later = [head], [], 0
     for r in shown:
         state = r["status"] or "(no status line)"
         tag = " [superseded]" if r["superseded"] and not _marked(state) and not _marked(r["title"]) else ""
         out.append(f"{r['id']} \u00b7 {r['date']} \u00b7 {_short(r['title'], ENTRY_TITLE)}{tag} | {_short(state, ENTRY_STATE)}"
                    f" | {r['file']}:{r['line']}, {_count(r['lines'], 'line')}")
         spans.append((r["file"], r["line"], r["line"] + r["lines"] - 1))
+        found = later_line(logs, r["id"], r["date"]) if logs and (direct or total <= LATER_ROWS) else None
+        if found:
+            h, rev = found
+            later += 1
+            out.append(f"  later: {h['file']}:{h['line']} [{h['date']}]{' [takes it back]' if rev else ''} "
+                       f"{_short(h['text'], LATER_TEXT)}")
+    if later:
+        out[0] += "; status is what was registered, a later line is the newest log line naming the ID since"
     return "\n".join(out), spans
 
 
@@ -795,7 +982,7 @@ def _scan(files, words, limit, spans=()):
             if m:
                 heading = m.group(1)
             low = line.lower()
-            if not all(w in low for w in words):
+            if not has_all(words, low):
                 continue
             total += 1
             if any(a <= n <= b for a, b in mine):
@@ -860,11 +1047,14 @@ def _relax_groups(files, words):
     return [([w for i, w in enumerate(words) if m >> i & 1], cnt) for cnt, m in groups]
 
 
-def locate_entries(files, words, args, relax=True):
-    """The entry part of memory_locate: (text, found anything). Raises ValueError for a limit that is not a number."""
+def locate_entries(files, words, args, relax=True, logs=(), seen=None):
+    """The entry part of memory_locate: (text, found anything). Raises ValueError for a limit that is not a number.
+    logs: dated log lines for the later lines under entries; seen: a dict that gets the file of the first hit ("top")."""
     limit = _cap_int(args.get("limit"), LOCATE_DEFAULT, LOCATE_MAX)
     words, ids = split_ids(words)
-    block, spans = entry_block(files, words, ids)
+    block, spans = entry_block(files, words, ids, logs)
+    if seen is not None and spans:
+        seen["top"] = spans[0][0]
     if block and not args.get("limit"):
         limit = LOCATE_WITH_ENTRIES
     hits, total, inside = _scan(files, words, limit, spans)
@@ -880,7 +1070,7 @@ def locate_entries(files, words, args, relax=True):
         groups = _relax_groups(files, words) if relax and _relax_on() else []
         if len(groups) == 1:
             kept = groups[0][0]
-            inner, found = locate_entries(files, kept, args, relax=False)
+            inner, found = locate_entries(files, kept, args, relax=False, logs=logs, seen=seen)
             if found:
                 dropped = [w for w in dict.fromkeys(words) if w not in kept]
                 return (f"{RELAX_MARK} nothing matched all the words; showing \"{' '.join(kept)}\" without "
@@ -899,6 +1089,8 @@ def locate_entries(files, words, args, relax=True):
     head = note + shown + ("" if block else read) + "; for more, give limit or add words"
     budget = LOCATE_OUT if args.get("limit") else max(LOCATE_BUDGET - len(block.encode("utf-8")), LOCATE_FLOOR)
     body, cut = _clip_lines(hits, budget)
+    if seen is not None and not spans and hits:
+        seen["top"] = hits[0].split(":", 1)[0]
     return "\n\n".join(([block] if block else []) + [head + (" (cut)" if cut else "") + "\n" + "\n".join(body)]), True
 
 
@@ -924,16 +1116,42 @@ def t_locate(mem, args):
         if not rows:
             return miss + ("\n\n" + state if state else ""), False
         return "INDEX.md rows (a lookup, not a search):\n" + "\n".join(rows[:30]) + ("\n\n" + state if state else ""), False
+    seen = {}
     try:
-        entries, found = locate_entries(files, str(args.get("query")).lower().split(), args)
+        entries, found = locate_entries(files, str(args.get("query")).lower().split(), args, logs=log_lines(mem), seen=seen)
     except ValueError as e:
         return f"limit: {e}", True
     parts = [entries] if found else []
+    fuse = fuse_line(mem, seen.get("top"))
+    if fuse:
+        parts.append(fuse)
     if rows:
         parts.append("INDEX.md rows (a lookup, not a search):\n" + "\n".join(rows[:30]))
     elif not found:
         parts += ([miss] if os.path.isfile(mem.path("INDEX")) else []) + [entries]
     return "\n\n".join(parts + ([state] if state else [])), False
+
+
+FUSE_FILE_MAX = 25 * 1024     # a file this small that comes first twice in a row is cheaper to read whole
+_LAST_TOP = []                # (root, file) that came first in the last memory_locate of this process
+
+
+def fuse_line(mem, top):
+    """1.5.0: the same small file came first in two memory_locate answers in a row: say reading it whole costs less."""
+    key = (mem.root, top)
+    again = bool(top) and _LAST_TOP == [key]
+    _LAST_TOP[:] = [key]
+    if not again:
+        return ""
+    try:
+        size = os.path.getsize(os.path.join(mem.root, top))
+    except OSError:
+        return ""
+    if size > FUSE_FILE_MAX:
+        return ""
+    how = "memory_section with start_line=1" if SECTION_ON else "your file reader"
+    return (f"[read it whole] {top} came first twice in a row and is {size / 1024:.1f} KB: reading it whole "
+            f"({how}) costs less than more lookups.")
 
 
 SECTION_EXT = (".md", ".yaml", ".yml", ".json", ".txt", ".csv")
@@ -1187,11 +1405,13 @@ def t_changes(mem, args):
 
 
 TOOLS = {
-    "memory_read": (t_read, "Read the project memory at the start of a session: MEMORY.md and NOW.md, with the conflict rule, ending with a status block. Call this before taking work; no memory_status needed. Pass task (the user's words) to see capabilities it may already have.",
+    "memory_read": (t_read, "Call at the start of a task: MEMORY.md (core sections once it is big), NOW.md, the conflict rule, a status block. Pass task (the user's words) to see what may already exist; brief skips the files for a one-fact read.",
                     {"type": "object", "properties": {
                         "task": {"type": "string", "description": "the user's words for the task"},
-                        "paths": {"type": "array", "items": {"type": "string"}, "description": "files the task points to"}}}),
-    "memory_locate": (t_locate, "Find a topic: entries (FAILURES.md and listed entry files), INDEX.md rows, and its latest state in NOW.md, MEMORY.md, LOG.md and PROPOSALS.md. Call it before you say something is done, shipped, or pending.",
+                        "paths": {"type": "array", "items": {"type": "string"}, "description": "files the task points to"},
+                        "brief": {"type": "boolean"},
+                        "full": {"type": "boolean", "description": "all of MEMORY.md"}}}),
+    "memory_locate": (t_locate, "Find a topic: entries, INDEX.md rows, and its latest state in NOW.md, MEMORY.md, LOG.md and PROPOSALS.md. Call it before you say something is done, shipped, or pending.",
                       {"type": "object", "properties": {"query": {"type": "string", "description": "words to look up, e.g. 'pricing spec'"},
                                                         "limit": {"type": "integer"}},
                        "required": ["query"]}),
@@ -1203,7 +1423,7 @@ TOOLS = {
                     {"type": "object", "properties": {"text": {"type": "string"}, "source": {"type": "string"}}, "required": ["text"]}),
     "memory_now": (t_now, "Tracked work moved: add one dated line under 'In flight' in NOW.md, with a pointer to the detail.",
                    {"type": "object", "properties": {"item": {"type": "string"}, "pointer": {"type": "string"}}, "required": ["item", "pointer"]}),
-    "memory_check": (t_check, "Run the weekly checks: doctor when installed, else scripts/health_check.py and reconcile.py. Read-only.",
+    "memory_check": (t_check, "Run the weekly checks (doctor, else health_check.py and reconcile.py). Read-only.",
                      {"type": "object", "properties": {}}),
     "memory_status": (t_status, "Versions, counts and the memory budget; says when an upgrade is due.",
                       {"type": "object", "properties": {}}),
@@ -1214,7 +1434,7 @@ TOOLS = {
                           "status": {"type": "string", "description": "capability state: active, incubating, retired"},
                           "limit": {"type": "integer", "description": "1-50, default 10"},
                           "detail": {"type": "boolean", "description": "every column, untruncated"}}}),
-    "memory_route": (t_route, "Before or after a change: a card of about 2 KB with what to reuse, the components and surfaces it touches, the tier, and the premises the paths depend on. Read-only JSON.",
+    "memory_route": (t_route, "Before or after a change: a card with what to reuse, the components and surfaces it touches, the tier, and the premises the paths depend on. Read-only JSON.",
                      {"type": "object", "properties": {
                          "intent": {"type": "string", "description": "the change in plain words"},
                          "paths": {"type": "array", "items": {"type": "string"}, "description": "paths the change touches"},

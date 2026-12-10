@@ -73,6 +73,8 @@ KNOWN_DESCRIPTIONS = {
     "scripts/health_check.py": "Weekly tidy-up check",
     "scripts/reconcile.py": "Consistency audit between LOG.md and NOW.md",
     "scripts/memory_governance.py": "Memory governance CLI",
+    "CAPABILITIES.md": "Reusable capabilities - search here before building",
+    "MAP.md": "System map - what else a change may affect",
 }
 EXT_DESCRIPTIONS = {
     ".md": "Markdown document",
@@ -291,6 +293,8 @@ def source_paths(repo_root):
         "now": repo_root / TEMPLATES_REL / "NOW.md",
         "log": repo_root / TEMPLATES_REL / "LOG.md",
         "index": repo_root / TEMPLATES_REL / "INDEX.md",
+        "capabilities": repo_root / TEMPLATES_REL / "CAPABILITIES.md",
+        "map": repo_root / TEMPLATES_REL / "MAP.md",
     }
 
 
@@ -528,6 +532,23 @@ def init_project(root, repo_root=REPO_ROOT):
                        ("scripts/reconcile.py", "reconcile")):
         text = read_source(sources[label])
         if write_new(root, rel, text):
+            created.append(rel)
+            print("CREATE %s" % rel)
+        else:
+            kept.append(rel)
+            print("KEEP %s" % rel)
+
+    # 1.5.0: a new project also gets the capability table and the system map, so hints, lookup, route and audit
+    # have their files from day one. A project that keeps its own INDEX.md does not: the two files would be
+    # missing from that index, and quickstart never edits an existing file. Its upgrade check offers them.
+    new_index = not (root / "INDEX.md").exists()
+    for rel, label in (("CAPABILITIES.md", "capabilities"), ("MAP.md", "map")):
+        if (root / rel).exists():
+            kept.append(rel)
+            print("KEEP %s" % rel)
+        elif not new_index:
+            print("SKIP %s (your INDEX.md is kept; the L2 upgrade check in PROMPT.md offers it)" % rel)
+        elif write_new(root, rel, read_source(sources[label])):
             created.append(rel)
             print("CREATE %s" % rel)
         else:

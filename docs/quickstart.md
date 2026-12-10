@@ -47,6 +47,8 @@ The real project's `doctor` prints `DOCTOR OK` when its checks pass.
 | `MEMORY.md` | Permanent facts and iron rules, one dated line each |
 | `NOW.md` | Work in flight and recently touched |
 | `INDEX.md` | One line per file, generated from relative paths and suffixes |
+| `CAPABILITIES.md` | Reusable scripts and tools; search it before building. New projects only |
+| `MAP.md` | The parts of the system and what a change may affect. New projects only |
 | `LOG.md` | Dated append-only log, with one initialization line |
 | `scripts/health_check.py` | The weekly tidy-up check |
 | `scripts/reconcile.py` | The LOG.md/NOW.md contradiction audit |

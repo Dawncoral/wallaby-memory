@@ -235,7 +235,7 @@ class LockTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as d:
             lock = mg.FileLock(Path(d) / "ids.lock")
-            with mock.patch.object(mg.os, "name", "nt"), mock.patch.object(mg.os, "open", deleting_then_free), \
+            with mock.patch.object(mg, "WINDOWS", True), mock.patch.object(mg.os, "open", deleting_then_free), \
                     mock.patch.object(mg.time, "sleep") as sleep:
                 with lock:
                     self.assertTrue(lock.path.exists())
@@ -248,7 +248,7 @@ class LockTests(unittest.TestCase):
             raise PermissionError(13, "Permission denied", path)
 
         with tempfile.TemporaryDirectory() as d:
-            with mock.patch.object(mg.os, "name", "posix"), mock.patch.object(mg.os, "open", denied), \
+            with mock.patch.object(mg, "WINDOWS", False), mock.patch.object(mg.os, "open", denied), \
                     mock.patch.object(mg.time, "sleep") as sleep:
                 with self.assertRaises(PermissionError):
                     with mg.FileLock(Path(d) / "ids.lock"):

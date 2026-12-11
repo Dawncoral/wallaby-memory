@@ -134,6 +134,7 @@ def atomic_json(path: Path, data):
 
 
 LOCK_STALE_SECONDS = 120
+WINDOWS = os.name == "nt"   # FileLock reads this; tests set it to try the other system
 
 
 class FileLock:
@@ -158,7 +159,7 @@ class FileLock:
                     pass
             except PermissionError:
                 # Windows refuses to create a lock file that another writer is still deleting: wait as for a held lock.
-                if os.name != "nt":
+                if not WINDOWS:
                     raise
             time.sleep(0.1)
         raise GovernanceError(f"could not acquire lock {self.path}; another writer may be active")

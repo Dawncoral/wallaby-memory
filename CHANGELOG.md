@@ -6,6 +6,7 @@ All notable changes to wallaby-memory, called wallaby-agent-rules before 1.5.0. 
 ## Unreleased
 
 - **Windows: a writer waits while another deletes the lock.** When one writer deleted its lock file just as another tried to create it, Windows answered "Permission denied" instead of "file exists", and the second writer stopped with an error instead of waiting. It now waits and tries again, as it does for a lock that is held. On other systems a permission error is still reported at once. Every command that writes under a `.memory` lock, such as `id take`, gets the fix. CI showed it as an occasional Windows failure of `test_parallel_takes_never_collide`. The writer that stopped had written nothing, so no number was given twice.
+- **README demo and social preview.** The terminal demo in the README now opens on the finished run, so a visitor sees the whole output before the replay. It colors CREATE, KEEP, the client tags, DOCTOR OK and PASS. It also folds two groups of hint lines that the steps inside `init` print, and a dim row marks each fold with the number of lines it holds. Every other line is as recorded. `assets/social-preview.png` now shows the new name and the install command.
 
 ## 1.5.0 — 2026-12-11
 

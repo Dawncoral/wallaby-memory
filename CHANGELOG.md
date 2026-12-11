@@ -3,6 +3,10 @@
 
 All notable changes to wallaby-memory, called wallaby-agent-rules before 1.5.0. This project versions by marker comment: every user-facing file carries a first-line `<!-- wallaby-agent-rules vX -->`, and the marker keeps the old name.
 
+## Unreleased
+
+- **Windows: a writer waits while another deletes the lock.** When one writer deleted its lock file just as another tried to create it, Windows answered "Permission denied" instead of "file exists", and the second writer stopped with an error instead of waiting. It now waits and tries again, as it does for a lock that is held. On other systems a permission error is still reported at once. Every command that writes under a `.memory` lock, such as `id take`, gets the fix. CI showed it as an occasional Windows failure of `test_parallel_takes_never_collide`. The writer that stopped had written nothing, so no number was given twice.
+
 ## 1.5.0 — 2026-12-11
 
 **One command.** `uvx wallaby-memory init` or `npx wallaby-memory init` sets up a project in one step: the memory files, the governance CLI, the Memory MCP server, and the project-level config of each client the project uses.

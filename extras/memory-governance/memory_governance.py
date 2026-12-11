@@ -156,7 +156,11 @@ class FileLock:
                         continue
                 except OSError:
                     pass
-                time.sleep(0.1)
+            except PermissionError:
+                # Windows refuses to create a lock file that another writer is still deleting: wait as for a held lock.
+                if os.name != "nt":
+                    raise
+            time.sleep(0.1)
         raise GovernanceError(f"could not acquire lock {self.path}; another writer may be active")
 
     def __exit__(self, *_):

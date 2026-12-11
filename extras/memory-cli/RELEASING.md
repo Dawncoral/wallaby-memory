@@ -25,7 +25,7 @@ Offline. Writes the wheel, the sdist and the npm tarball to `extras/memory-cli/d
 
 ## Publishing the next version
 
-1. Bump the version, date its CHANGELOG section, and let both workflows pass on `main`.
+1. Bump the version, turn `## Unreleased` in CHANGELOG into the version and its date, and let both workflows pass on `main`.
 2. Push a tag `vX.Y.Z` that matches the version in `npm/package.json`.
 3. `.github/workflows/release.yml` checks the tag against that version, runs the memory-cli tests and builds the three packages.
 4. Approve the run on GitHub. It waits in the `release` environment until you do, then publishes to PyPI and npm without a stored token, because both registries trust this workflow through OpenID Connect.

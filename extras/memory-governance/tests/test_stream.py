@@ -14,9 +14,12 @@ import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 CLI = HERE.parents[0] / "memory_governance.py"
+sys.path.insert(0, str(CLI.parent))
+import memory_governance as mg  # noqa: E402
 REPO = HERE.parents[2]
 TEMPLATES = REPO / "templates"
 OLD_CLI_PATH = "extras/memory-governance/memory_governance.py"
@@ -216,6 +219,41 @@ class IdTests(Base):
         r = self.cli("id", "audit", ok=1)
         self.assertIn("DUPLICATE duplicate C-001", r.stdout)
         self.assertIn("IDS duplicate C-001", self.cli("doctor", ok=1).stdout)
+
+
+class LockTests(unittest.TestCase):
+    """FileLock on Windows: creating a lock file that another writer is still deleting fails with PermissionError."""
+
+    def test_windows_waits_while_another_writer_deletes_the_lock(self):
+        real_open, calls = os.open, []
+
+        def deleting_then_free(path, flags, *rest):
+            calls.append(path)
+            if len(calls) == 1:
+                raise PermissionError(13, "Permission denied", path)
+            return real_open(path, flags, *rest)
+
+        with tempfile.TemporaryDirectory() as d:
+            lock = mg.FileLock(Path(d) / "ids.lock")
+            with mock.patch.object(mg.os, "name", "nt"), mock.patch.object(mg.os, "open", deleting_then_free), \
+                    mock.patch.object(mg.time, "sleep") as sleep:
+                with lock:
+                    self.assertTrue(lock.path.exists())
+            self.assertEqual(len(calls), 2)
+            sleep.assert_called_once_with(0.1)
+            self.assertFalse(lock.path.exists())
+
+    def test_elsewhere_a_permission_error_is_reported_at_once(self):
+        def denied(path, flags, *rest):
+            raise PermissionError(13, "Permission denied", path)
+
+        with tempfile.TemporaryDirectory() as d:
+            with mock.patch.object(mg.os, "name", "posix"), mock.patch.object(mg.os, "open", denied), \
+                    mock.patch.object(mg.time, "sleep") as sleep:
+                with self.assertRaises(PermissionError):
+                    with mg.FileLock(Path(d) / "ids.lock"):
+                        pass
+            sleep.assert_not_called()
 
 
 class WriteTests(Base):

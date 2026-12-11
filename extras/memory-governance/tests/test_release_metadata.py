@@ -88,9 +88,10 @@ class ReleaseMetadataTests(unittest.TestCase):
         self.assertNotIn("secrets.", text)
 
     def test_changelog_dates_the_current_release(self):
-        """A published release has a date in its CHANGELOG header, not "unreleased"."""
-        first = re.search(r"^## .*$", (ROOT / "CHANGELOG.md").read_text(encoding="utf-8"), re.M).group(0)
-        self.assertRegex(first, r"^## %s — \d{4}-\d{2}-\d{2}$" % re.escape(release()))
+        """A published release has a date in its CHANGELOG header. Work not released yet sits above it under "## Unreleased"."""
+        headers = re.findall(r"^## .*$", (ROOT / "CHANGELOG.md").read_text(encoding="utf-8"), re.M)
+        newest = headers[1] if headers[0] == "## Unreleased" else headers[0]
+        self.assertRegex(newest, r"^## %s — \d{4}-\d{2}-\d{2}$" % re.escape(release()))
 
     def test_changelog_has_one_145_section(self):
         top = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8").split("## 1.4.4", 1)[0]

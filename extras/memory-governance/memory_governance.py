@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Memory governance CLI: conduction, premises, contradictions, and receipts.
 
-Zero dependencies. Python 3.8+. The scanner is read-only; only explicit init,
+Zero dependencies. Python 3.9+. The scanner is read-only; only explicit init,
 impact --record, route --record, verify, contradiction mutations, map sync,
 rules sync, split, write, id take, events adopt, and doctor --record write
 (.memory/findings.json: the findings and the day each was first seen).
@@ -120,7 +120,17 @@ def load_json(path: Path):
         raise GovernanceError(f"cannot read {path}: {e}")
 
 
+_WRITE_ROOT = None   # main() sets it: every file this CLI writes must land under the project root
+
+
+def guard_write(path: Path):
+    if _WRITE_ROOT is not None:
+        inside_root(_WRITE_ROOT, path)
+    return path
+
+
 def atomic_json(path: Path, data):
+    guard_write(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(prefix=path.name + ".", dir=str(path.parent))
     try:
@@ -186,7 +196,7 @@ def receipts_path(root: Path):
 
 
 def append_receipt(root: Path, entry):
-    path = receipts_path(root)
+    path = guard_write(receipts_path(root))
     with FileLock(Path(str(path) + ".lock")):
         with path.open("a", encoding="utf-8") as f:
             f.write(json.dumps(entry, ensure_ascii=False) + "\n")
@@ -798,12 +808,15 @@ def cmd_contradict(args):
 WEEKLY_SCRIPTS = (("HEALTH", "scripts/health_check.py"), ("RECONCILE", "scripts/reconcile.py"))
 
 
-def weekly_script_lines(root: Path):
+def weekly_script_lines(root: Path, skip=False):
     """Run the weekly scripts when they are installed, so one doctor run shows everything."""
     out = []
     for label, rel in WEEKLY_SCRIPTS:
         path = root / rel
         if not path.is_file():
+            continue
+        if skip:
+            out.append(f"{label} skipped: --skip-scripts (run python3 {rel} yourself)")
             continue
         try:
             r = subprocess.run([sys.executable, str(path), str(root)], capture_output=True, text=True, timeout=120)
@@ -938,7 +951,8 @@ def cmd_doctor(args):
               + (" (profile check lists them)" if prof["errors"] or prof["due"] else ""))
         if prof["errors"]:
             code = max(code, 1)
-    for line in weekly_script_lines(root):   # report only: the scripts keep their own exit codes
+    weekly = weekly_script_lines(root, skip=getattr(args, "skip_scripts", False))
+    for line in weekly:   # report only: the scripts keep their own exit codes
         print(line)
     found = collect_findings(report, premise_rows(root), open_rows, residue, pending)
     before = load_findings(root)
@@ -951,7 +965,8 @@ def cmd_doctor(args):
             or shared["drift"] or shared["problems"]:
         code = max(code, 1)
     if code == 0:
-        print("DOCTOR OK")
+        flagged = [ln.split(" ", 1)[0] for ln in weekly if " exit=" in ln and " exit=0" not in ln or " not run" in ln]
+        print("DOCTOR OK" + (f" · weekly checks found something: {', '.join(flagged)} (lines above)" if flagged else ""))
     else:
         print(f"DOCTOR FINDINGS exit={code}")
     return code
@@ -984,6 +999,7 @@ def read_text(path: Path):
 
 
 def write_text_atomic(path: Path, text: str, mode=None):
+    guard_write(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     if mode is None:
         if path.exists():
@@ -1012,6 +1028,15 @@ def norm_path(p: str):
     while p.startswith("./"):
         p = p[2:]
     return p
+
+
+def inside_root(root: Path, path: Path, what=None):
+    """Refuse a path whose real place (links followed) is not under the real project root. Returns the path."""
+    real_root = os.path.realpath(str(root))
+    real = os.path.realpath(str(path))
+    if os.path.commonpath([real_root, real]) != real_root:
+        raise GovernanceError(f"{what or path} is outside the project root ({real}); nothing was written")
+    return path
 
 
 def relp(root: Path, p: Path):
@@ -3383,7 +3408,7 @@ def record_event(root: Path, event: str, actor=None, file=None, summary="", ref=
     seq is the line's position in the log. prev ties each line to the one before it, so a removed or edited line shows."""
     if not memory_dir(root).is_dir():
         return None
-    path = events_path(root)
+    path = guard_write(events_path(root))
     with FileLock(Path(str(path) + ".lock")):
         seq, prev = 1, ""
         last = _tail_line(path) if path.is_file() else None
@@ -3396,13 +3421,16 @@ def record_event(root: Path, event: str, actor=None, file=None, summary="", ref=
         row = OrderedDict(seq=seq, ts=now_iso(), actor=resolve_actor(actor), event=event)
         if file:
             row["file"] = norm_path(file)
-            sha = file_sha(root / row["file"])
+            try:
+                sha = file_sha(inside_root(root, root / row["file"]))
+            except GovernanceError:
+                sha = None
             if sha:
                 row["sha256"] = sha
         if ref:
             row["ref"] = ref
         if summary:
-            row["summary"] = " ".join(str(summary).split())[:200]
+            row["summary"] = redact(" ".join(str(summary).split()))[:200]
         for k, v in (extra or {}).items():
             row[k] = v
         row["prev"] = prev
@@ -3724,13 +3752,34 @@ def cmd_id(args):
 # 1.4.3 · write: one checked way to add a line to a memory file
 # ---------------------------------------------------------------------------
 
+# Redaction, run on every line a write tool puts in a memory file. The same list sits in
+# extras/memory-governance/memory_governance.py and extras/memory-mcp/wallaby_memory_mcp.py; a test keeps them equal.
+# Key shapes carry a left boundary, so words such as risk-assessment or task-scheduler stay as they are.
+_KEY = "[REDACTED_KEY]"
 REDACT_RULES = [
-    (re.compile(r"sk-[A-Za-z0-9_\-]{16,}"), "[REDACTED_KEY]"),
-    (re.compile(r"Bearer\s+[A-Za-z0-9._\-]{10,}"), "[REDACTED_TOKEN]"),
-    (re.compile(r"(?i)(token|apikey|api_key|secret|password)\s*[:=]\s*\S+"), r"\1=[REDACTED]"),
+    (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)"), "[REDACTED_PRIVATE_KEY]"),
+    (re.compile(r"(?<![A-Za-z0-9])sk-[A-Za-z0-9_\-]{16,}"), _KEY),
+    (re.compile(r"(?<![A-Za-z0-9])(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{16,}"), _KEY),
+    (re.compile(r"(?<![A-Za-z0-9])whsec_[A-Za-z0-9]{16,}"), _KEY),
+    (re.compile(r"(?<![A-Za-z0-9])(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})"), _KEY),
+    (re.compile(r"(?<![A-Za-z0-9])(?:AKIA|ASIA)[0-9A-Z]{16}(?![A-Za-z0-9])"), _KEY),
+    (re.compile(r"(?<![A-Za-z0-9])AIza[0-9A-Za-z_\-]{30,}"), _KEY),
+    (re.compile(r"(?<![A-Za-z0-9])xox[abprs]-[A-Za-z0-9\-]{10,}"), _KEY),
+    (re.compile(r"(?<![A-Za-z0-9])xkeysib-[A-Za-z0-9\-]{20,}"), _KEY),
+    (re.compile(r"(?<![0-9])[0-9]{8,10}:AA[A-Za-z0-9_\-]{30,}"), _KEY),
+    (re.compile(r"Bearer\s+[A-Za-z0-9._~+/\-]{10,}=*"), "[REDACTED_TOKEN]"),
+    # name = value, name: value, "name": "value". A quoted value may hold spaces. Passwords and secrets of any length;
+    # tokens and API keys from 8 characters, so "price per token: $0.30" stays readable.
+    (re.compile(r"""(?i)(?<![A-Za-z0-9])((?:password|passwd|pwd|secret|client[_-]?secret|secret[_-]?key)["']?\s*[:=]\s*)"""
+                r"""("[^"\n]*"|'[^'\n]*'|[^\s,;]+)"""), r"\1[REDACTED]"),
+    (re.compile(r"""(?i)(?<![A-Za-z0-9])((?:api[_-]?key|apikey|access[_-]?token|auth[_-]?token|token)["']?\s*[:=]\s*)"""
+                r"""("[^"\n]{8,}"|'[^'\n]{8,}'|[^\s,;"']{8,})"""), r"\1[REDACTED]"),
     (re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"), "[REDACTED_EMAIL]"),
     (re.compile(r"\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b"), "[REDACTED_IP]"),
-    (re.compile(r"/(?:Users|home)/[A-Za-z0-9_\-]+/"), "~/"),
+    (re.compile(r"(?<![\w:])(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}(?![\w:])"), "[REDACTED_IP]"),
+    (re.compile(r"(?<![\w:])(?:[0-9A-Fa-f]{1,4}:){1,6}:(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4}){0,5})?(?![\w:])"), "[REDACTED_IP]"),
+    (re.compile(r"/(?:Users|home)/[^/\s]+/"), "~/"),
+    (re.compile(r"(?i)\b[A-Z]:\\Users\\[^\\\s]+\\"), r"~\\"),
 ]
 DATED_LINE = re.compile(r"^- \[(\d{4}-\d{2}-\d{2})\]\s+(.*)$")
 LOG_HEADER = "# LOG.md — dated log\n\n> Append-only. Newest entry on top. One line per thing that happened.\n\n"
@@ -3772,7 +3821,9 @@ class Edit:
 
     def __init__(self, root: Path, rel: str, header=""):
         self.root, self.rel = root, norm_path(rel)
-        self.path = root / self.rel
+        if not self.rel or Path(self.rel).is_absolute() or re.match(r"^[A-Za-z]:", self.rel):
+            raise GovernanceError(f"{rel!r}: give a path relative to the project root")
+        self.path = inside_root(root, root / self.rel, self.rel)
         self.existed = self.path.is_file()
         self.old_text = read_text(self.path) if self.existed else header
         self.nl = "\r\n" if "\r\n" in self.old_text else "\n"
@@ -4093,6 +4144,8 @@ def _build(root: Path, face: str, a, day: str, ident):
         return [_section_edit(root, rel, f"- [{day}] {tag}{text} — source: {source}", a.get("section"))]
     if face == "index":
         rel = norm_path(one_line(a.get("path"), 300))
+        if rel and redact(rel) != rel:
+            raise GovernanceError("--path looks like it holds a key, an e-mail or an IP address; register the file under a plain name")
         note = _cell(a.get("text"), "the note")
         if not rel or not note:
             raise GovernanceError("index needs --path and a few words on what the file is")
@@ -4201,7 +4254,7 @@ def _build(root: Path, face: str, a, day: str, ident):
         ed.add(pos, [_row(cells)])
         return [ed]
     if face == "failure":
-        kind = one_line(a.get("kind"), 40) or "missing"
+        kind = redact(one_line(a.get("kind"), 40)) or "missing"
         vals = {k: redact(one_line(a.get(k), 600)) for k, _ in FAILURE_FIELDS}
         if not (vals["observed"] and vals["expected"]):
             raise GovernanceError("failure needs --observed (what happened) and --expected (what should have happened)")
@@ -4347,6 +4400,8 @@ def _emit(data, as_json, lines):
 
 def cmd_split(args):
     root = Path(args.target).resolve()
+    if getattr(args, "file", None):
+        inside_root(root, root / norm_path(args.file), args.file)
     if args.split_kind == "domain":
         return cmd_split_domain(args, root)
     today = parse_today(getattr(args, "today", None))
@@ -5454,6 +5509,8 @@ def build_parser():
     doctor.add_argument("--record", action="store_true",
                         help="save the findings with the day each was first seen, so the next run shows what changed")
     doctor.add_argument("--date", help="YYYY-MM-DD to record as today (default: the local date)")
+    doctor.add_argument("--skip-scripts", action="store_true",
+                        help="do not run scripts/health_check.py and scripts/reconcile.py (they are the project's code)")
     upgrade = sub.add_parser("upgrade", help="preview or apply a lossless CLI-only upgrade")
     upgrade.add_argument("--source", help="newer memory_governance.py; defaults to the current source file")
     upgrade.add_argument("--apply", action="store_true", help="back up and replace the CLI after the preview")
@@ -5643,54 +5700,67 @@ def build_parser():
 
 
 def main(argv=None):
+    global _WRITE_ROOT
     args = build_parser().parse_args(argv)
+    target = getattr(args, "target", None)
+    _WRITE_ROOT = Path(target).resolve() if target else None
     try:
-        if args.command == "init":
-            return cmd_init(args)
-        if args.command == "impact":
-            return cmd_impact(args)
-        if args.command == "verify":
-            return cmd_verify(args)
-        if args.command == "premise":
-            return cmd_premise(args)
-        if args.command == "contradict":
-            if args.action == "add" and not all([args.old, args.new, args.evidence]):
-                raise GovernanceError("contradict add needs --old, --new, and --evidence")
-            if args.action == "resolve" and not all([args.id, args.evidence]):
-                raise GovernanceError("contradict resolve needs --id and --evidence")
-            return cmd_contradict(args)
-        if args.command == "doctor":
-            return cmd_doctor(args)
-        if args.command == "upgrade":
-            return cmd_upgrade(args)
-        if args.command == "route":
-            return cmd_route(args)
-        if args.command == "profile":
-            return cmd_profile(args)
-        if args.command == "lookup":
-            return cmd_lookup(args)
-        if args.command == "hints":
-            return cmd_hints(args)
-        if args.command == "audit":
-            return cmd_audit(args)
-        if args.command == "map":
-            return cmd_map(args)
-        if args.command == "rules":
-            return cmd_rules(args)
-        if args.command == "split":
-            return cmd_split(args)
-        if args.command == "events":
-            return cmd_events(args)
-        if args.command == "domain":
-            return cmd_domain(args)
-        if args.command == "id":
-            return cmd_id(args)
-        if args.command == "write":
-            return cmd_write(args)
-        return 2
+        return _dispatch(args)
     except GovernanceError as e:
         print(f"ERROR {e}", file=sys.stderr)
         return 2
+    finally:
+        _WRITE_ROOT = None
+
+
+def _dispatch(args):
+    if _WRITE_ROOT is not None:
+        for name in (".memory", "scripts"):   # every write lands under one of these or in a checked Edit
+            if (_WRITE_ROOT / name).is_symlink():
+                inside_root(_WRITE_ROOT, _WRITE_ROOT / name, name + "/")
+    if args.command == "init":
+        return cmd_init(args)
+    if args.command == "impact":
+        return cmd_impact(args)
+    if args.command == "verify":
+        return cmd_verify(args)
+    if args.command == "premise":
+        return cmd_premise(args)
+    if args.command == "contradict":
+        if args.action == "add" and not all([args.old, args.new, args.evidence]):
+            raise GovernanceError("contradict add needs --old, --new, and --evidence")
+        if args.action == "resolve" and not all([args.id, args.evidence]):
+            raise GovernanceError("contradict resolve needs --id and --evidence")
+        return cmd_contradict(args)
+    if args.command == "doctor":
+        return cmd_doctor(args)
+    if args.command == "upgrade":
+        return cmd_upgrade(args)
+    if args.command == "route":
+        return cmd_route(args)
+    if args.command == "profile":
+        return cmd_profile(args)
+    if args.command == "lookup":
+        return cmd_lookup(args)
+    if args.command == "hints":
+        return cmd_hints(args)
+    if args.command == "audit":
+        return cmd_audit(args)
+    if args.command == "map":
+        return cmd_map(args)
+    if args.command == "rules":
+        return cmd_rules(args)
+    if args.command == "split":
+        return cmd_split(args)
+    if args.command == "events":
+        return cmd_events(args)
+    if args.command == "domain":
+        return cmd_domain(args)
+    if args.command == "id":
+        return cmd_id(args)
+    if args.command == "write":
+        return cmd_write(args)
+    return 2
 
 
 if __name__ == "__main__":

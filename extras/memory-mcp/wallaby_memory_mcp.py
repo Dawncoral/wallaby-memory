@@ -61,6 +61,7 @@ marker in this release), not against the release number, so an install that is c
 Protocol: MCP over stdio, JSON-RPC 2.0, newline-delimited frames. Standard library only.
 Source: this is the canonical copy (extras/memory-mcp/ in wallaby-memory, included from 1.4.3).
 """
+import contextlib
 import datetime
 import hashlib
 import json
@@ -68,6 +69,8 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
+import time
 
 SERVER_NAME = "wallaby-memory-mcp"
 SERVER_VERSION = "0.5.3"
@@ -92,13 +95,34 @@ LOG_HEADER = """# LOG.md — dated log
 CONFLICT_RULE = ("Conflict order: what these files say > what you remember > what you infer. "
                  "On a conflict, follow the file and tell the user.")
 
+# Redaction, run on every line a write tool puts in a memory file. The same list sits in
+# extras/memory-governance/memory_governance.py and extras/memory-mcp/wallaby_memory_mcp.py; a test keeps them equal.
+# Key shapes carry a left boundary, so words such as risk-assessment or task-scheduler stay as they are.
+_KEY = "[REDACTED_KEY]"
 REDACT_RULES = [
-    (re.compile(r"sk-[A-Za-z0-9_\-]{16,}"), "[REDACTED_KEY]"),
-    (re.compile(r"Bearer\s+[A-Za-z0-9._\-]{10,}"), "[REDACTED_TOKEN]"),
-    (re.compile(r"(?i)(token|apikey|api_key|secret|password)\s*[:=]\s*\S+"), r"\1=[REDACTED]"),
+    (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)"), "[REDACTED_PRIVATE_KEY]"),
+    (re.compile(r"(?<![A-Za-z0-9])sk-[A-Za-z0-9_\-]{16,}"), _KEY),
+    (re.compile(r"(?<![A-Za-z0-9])(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{16,}"), _KEY),
+    (re.compile(r"(?<![A-Za-z0-9])whsec_[A-Za-z0-9]{16,}"), _KEY),
+    (re.compile(r"(?<![A-Za-z0-9])(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})"), _KEY),
+    (re.compile(r"(?<![A-Za-z0-9])(?:AKIA|ASIA)[0-9A-Z]{16}(?![A-Za-z0-9])"), _KEY),
+    (re.compile(r"(?<![A-Za-z0-9])AIza[0-9A-Za-z_\-]{30,}"), _KEY),
+    (re.compile(r"(?<![A-Za-z0-9])xox[abprs]-[A-Za-z0-9\-]{10,}"), _KEY),
+    (re.compile(r"(?<![A-Za-z0-9])xkeysib-[A-Za-z0-9\-]{20,}"), _KEY),
+    (re.compile(r"(?<![0-9])[0-9]{8,10}:AA[A-Za-z0-9_\-]{30,}"), _KEY),
+    (re.compile(r"Bearer\s+[A-Za-z0-9._~+/\-]{10,}=*"), "[REDACTED_TOKEN]"),
+    # name = value, name: value, "name": "value". A quoted value may hold spaces. Passwords and secrets of any length;
+    # tokens and API keys from 8 characters, so "price per token: $0.30" stays readable.
+    (re.compile(r"""(?i)(?<![A-Za-z0-9])((?:password|passwd|pwd|secret|client[_-]?secret|secret[_-]?key)["']?\s*[:=]\s*)"""
+                r"""("[^"\n]*"|'[^'\n]*'|[^\s,;]+)"""), r"\1[REDACTED]"),
+    (re.compile(r"""(?i)(?<![A-Za-z0-9])((?:api[_-]?key|apikey|access[_-]?token|auth[_-]?token|token)["']?\s*[:=]\s*)"""
+                r"""("[^"\n]{8,}"|'[^'\n]{8,}'|[^\s,;"']{8,})"""), r"\1[REDACTED]"),
     (re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"), "[REDACTED_EMAIL]"),
     (re.compile(r"\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b"), "[REDACTED_IP]"),
-    (re.compile(r"/Users/[A-Za-z0-9_\-]+/"), "~/"),
+    (re.compile(r"(?<![\w:])(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}(?![\w:])"), "[REDACTED_IP]"),
+    (re.compile(r"(?<![\w:])(?:[0-9A-Fa-f]{1,4}:){1,6}:(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4}){0,5})?(?![\w:])"), "[REDACTED_IP]"),
+    (re.compile(r"/(?:Users|home)/[^/\s]+/"), "~/"),
+    (re.compile(r"(?i)\b[A-Z]:\\Users\\[^\\\s]+\\"), r"~\\"),
 ]
 MARKER_RE = re.compile(r"wallaby-agent-rules\s+(v?)(\d+(?:\.\d+){0,2})\b")
 LINE_RE = re.compile(r"^- \[(\d{4}-\d{2}-\d{2})\]\s+(.*)$")
@@ -122,25 +146,80 @@ def today():
     return now.strftime("%Y-%m-%d"), now.strftime("%Y-%m")
 
 
+def inside_root(root, path):
+    """True when the real place of path (links followed) is under the real root."""
+    real_root = os.path.realpath(root)
+    return os.path.commonpath([real_root, os.path.realpath(path)]) == real_root
+
+
+LOCK_WAIT = 10.0    # seconds a write waits for another writer
+LOCK_STALE = 120    # seconds after which a left-behind lock belongs to a process that died
+
+
 class Memory:
     def __init__(self, root):
         self.root = os.path.abspath(os.path.expanduser(root))
 
     def path(self, key):
-        return os.path.join(self.root, FILES[key])
+        """The file's path. A link that leads out of the project is refused here, so no reader follows it."""
+        path = os.path.join(self.root, FILES[key])
+        if os.path.islink(path) and not inside_root(self.root, path):
+            raise ValueError(f"{FILES[key]} leads outside the project root ({os.path.realpath(path)}); not read")
+        return path
 
     def read(self, key):
+        path = self.path(key)
+        if not os.path.lexists(path):
+            return ""
         try:
-            with open(self.path(key), encoding="utf-8") as f:
+            with open(path, encoding="utf-8", errors="replace") as f:
                 return f.read()
         except FileNotFoundError:
             return ""
 
     def write(self, key, text):
-        tmp = self.path(key) + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            f.write(text)
-        os.replace(tmp, self.path(key))  # atomic: a reader never sees half a file
+        """Atomic, and never through a link that leads out of the project: a reader never sees half a file."""
+        path = self.path(key)
+        fd, tmp = tempfile.mkstemp(prefix=FILES[key] + ".", suffix=".tmp", dir=self.root)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(text)
+            os.replace(tmp, path)
+        finally:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+
+    @contextlib.contextmanager
+    def locked(self):
+        """One writer at a time for this root, across processes. Without .memory/ the project gets no new file:
+        the lock lives in the system temp directory, named after the root."""
+        name = "wallaby-memory-" + hashlib.sha256(os.path.realpath(self.root).encode("utf-8")).hexdigest()[:16] + ".lock"
+        lock = os.path.join(tempfile.gettempdir(), name)
+        deadline = time.time() + LOCK_WAIT
+        while True:
+            try:
+                fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
+                break
+            except FileExistsError:
+                try:
+                    if time.time() - os.lstat(lock).st_mtime > LOCK_STALE:
+                        os.unlink(lock)
+                        continue
+                except OSError:
+                    pass
+            except PermissionError:
+                pass   # Windows: the file is still being deleted by the last writer
+            if time.time() > deadline:
+                raise RuntimeError("another write to this memory is still running; try again")
+            time.sleep(0.02)
+        try:
+            yield
+        finally:
+            os.close(fd)
+            try:
+                os.unlink(lock)
+            except OSError:
+                pass
 
     def insert_after(self, key, heading, line, header=""):
         text = self.read(key) or header
@@ -180,8 +259,8 @@ class Memory:
     def installed_version(self):
         found = []
         for key in ("MEMORY", "NOW", "INDEX", "LOG"):
-            head = self.read(key)[:400]
-            m = MARKER_RE.search(head)
+            first = self.read(key)[:400].lstrip("\ufeff").split("\n", 1)[0].strip()
+            m = MARKER_RE.search(first) if first.startswith("<!--") else None   # the marker is the first-line comment
             if m:
                 found.append(m.group(1) + m.group(2))
         return max(found, key=_vkey) if found else None
@@ -216,9 +295,18 @@ def project_file(mem, name):
     path = os.path.realpath(os.path.join(root, name))
     if os.path.commonpath([root, path]) != root:
         raise ValueError("outside the project root")
+    rel = os.path.relpath(path, root).replace(os.sep, "/")
+    if off_limits(rel):
+        raise ValueError(f"not read here: {rel} (.memory/, .git/ and files named like secrets are off limits)")
     if not os.path.isfile(path):
         raise FileNotFoundError("no such file")
-    return path, os.path.relpath(path, root).replace(os.sep, "/")
+    return path, rel
+
+
+def off_limits(rel):
+    """.memory/, .git/ and files named like secrets. Case does not matter: on macOS and Windows .Memory is .memory."""
+    parts = [p for p in rel.replace("\\", "/").split("/") if p]
+    return bool(parts) and (parts[0].casefold() in (".memory", ".git") or any(SECRET_NAME_RE.search(p) for p in parts))
 
 
 # ---- tools ---------------------------------------------------------------
@@ -416,7 +504,7 @@ def domain_block(mem, args):
     if not paths or not os.path.isfile(os.path.join(mem.root, ".memory", "domains.json")):
         return ""
     head = "=== Domains of these paths (.memory/domains.json; read the doc's contract before changing them) ==="
-    r = run_governance(mem, ["domain", "of", "--json", "--recent", "--paths"] + paths)
+    r = run_governance(mem, ["domain", "of", "--json", "--recent", "--paths"] + [safe_arg(x) for x in paths])
     if r is None or r.returncode != 0:
         return head + "\nNot read: this project's governance CLI has no domain command, or it failed; " \
                       "update it with its `upgrade --apply`."
@@ -449,7 +537,7 @@ def hints_block(mem, args):
     if not task and not paths:
         return ""
     head = "=== Maybe already there (CAPABILITIES.md; matched on your words, a hint, not a check) ==="
-    r = run_governance(mem, ["hints", "--json", "--task", task] + (["--paths"] + paths if paths else []))
+    r = run_governance(mem, ["hints", "--json", "--task=" + task] + (["--paths"] + [safe_arg(x) for x in paths] if paths else []))
     if r is None or r.returncode != 0:
         return head + "\nNot checked: this project's governance CLI has no hints command (update it with its " \
                       "`upgrade --apply`). memory_lookup(registry=\"capability\", query=...) searches by hand."
@@ -483,16 +571,37 @@ def index_text(mem):
     texts = [main]
     for rel in sorted(set(INDEX_PART_RE.findall(main))):
         part = os.path.join(mem.root, rel)
+        if ".." in rel.split("/") or not inside_root(mem.root, part):
+            continue   # INDEX/<part>.md lives under INDEX/; nothing else is read through this pointer
         if os.path.isfile(part):
-            with open(part, encoding="utf-8") as f:
+            with open(part, encoding="utf-8", errors="replace") as f:
                 texts.append(f.read())
     return "\n".join(texts)
 
 
+SERVER_DIR = os.path.dirname(os.path.realpath(__file__))
+TRUST_ENV = "WALLABY_MEMORY_TRUST_SCRIPTS"
+
+
+def project_scripts_trusted(mem):
+    """The scripts in <root>/scripts/ are code. This server runs them only when it is itself the copy installed there
+    (the client config already runs code from that folder), or when WALLABY_MEMORY_TRUST_SCRIPTS=1 says so. A server
+    started from elsewhere against a project it did not come with uses the governance CLI it was shipped with."""
+    return os.path.realpath(os.path.join(mem.root, "scripts")) == SERVER_DIR or os.environ.get(TRUST_ENV) == "1"
+
+
+def safe_arg(value):
+    """A path or word for the governance CLI that argparse can never read as an option."""
+    value = str(value)
+    return "./" + value if value.startswith("-") else value
+
+
 def run_governance(mem, argv):
-    """Run the project's governance CLI (else the bundled copy) with --target; None when neither has the command."""
+    """Run the project's governance CLI (when trusted, see above; else the bundled copy) with --target; None when
+    neither has the command."""
     tried = []
-    for cli in (os.path.join(mem.root, "scripts", "memory_governance.py"), GOVERNANCE_BUNDLED):
+    own = os.path.join(mem.root, "scripts", "memory_governance.py")
+    for cli in ([own] if project_scripts_trusted(mem) else []) + [GOVERNANCE_BUNDLED]:
         if not os.path.isfile(cli) or cli in tried:
             continue
         tried.append(cli)
@@ -541,7 +650,8 @@ STATE_RULE = ("Current state comes from NOW.md and MEMORY.md; LOG.md explains ho
 
 def _log_files(mem):
     vols = os.path.join(mem.root, "LOG")
-    extra = sorted((os.path.join(vols, n) for n in os.listdir(vols) if re.fullmatch(r"\d{4}-\d{2}\.md", n)),
+    extra = sorted((os.path.join(vols, n) for n in os.listdir(vols) if re.fullmatch(r"\d{4}-\d{2}\.md", n)
+                    and inside_root(mem.root, os.path.join(vols, n))),
                    reverse=True) if os.path.isdir(vols) else []
     return [mem.path("LOG")] + extra
 
@@ -572,9 +682,7 @@ def topic_files(mem, key):
                 path, rel = project_file(mem, m.group(1))
             except (ValueError, OSError):
                 continue
-            parts = rel.split("/")
-            if (rel in seen or rel in OWN_FILES or parts[0] in (".memory", ".git", "LOG", "INDEX")
-                    or any(SECRET_NAME_RE.search(p) for p in parts)):
+            if rel in seen or rel in OWN_FILES or off_limits(rel) or rel.split("/")[0] in ("LOG", "INDEX"):
                 continue
             seen.add(rel)
             out.append((path, rel))
@@ -1269,8 +1377,7 @@ def t_section(mem, args):
         path, rel = project_file(mem, args.get("file"))
     except (ValueError, OSError) as e:
         return f"file: {e}", True
-    parts = rel.split("/")
-    if parts[0] in (".memory", ".git") or any(SECRET_NAME_RE.search(p) for p in parts):
+    if off_limits(rel):
         return f"not read here: {rel} (.memory/, .git/ and files named like secrets are off limits)", True
     if os.path.splitext(rel)[1].lower() not in SECTION_EXT:
         return f"only text files are read here ({', '.join(SECTION_EXT)}): {rel}", True
@@ -1333,8 +1440,9 @@ def t_propose(mem, args):
         return f"Proposed (not a fact until a person approves it):\n{written_line(res)}", False
     d, _ = today()
     line = f"- [{d}] {fact} — source: {source} (proposed" + (f" · from {origin}" if origin else "") + ")"
-    text = mem.read("PROPOSALS") or PROPOSALS_HEADER
-    mem.write("PROPOSALS", text.rstrip("\n") + "\n" + line + "\n")
+    with mem.locked():   # read and write as one step, or two writers at once lose a line
+        text = mem.read("PROPOSALS") or PROPOSALS_HEADER
+        mem.write("PROPOSALS", text.rstrip("\n") + "\n" + line + "\n")
     return f"Proposed (not a fact until a person approves it):\n{line}", False
 
 
@@ -1350,7 +1458,8 @@ def t_note(mem, args):
         return f"Logged in LOG.md:\n{written_line(res)}", False
     d, month = today()
     line = f"- [{d}] {text} — {who}"
-    mem.insert_log(month, line)
+    with mem.locked():
+        mem.insert_log(month, line)
     return f"Logged in LOG.md:\n{line}", False
 
 
@@ -1368,23 +1477,29 @@ def t_now(mem, args):
         return f"NOW.md updated:\n{written_line(res)}", False
     d, _ = today()
     line = f"- [{d}] {item}; details: {pointer}"
-    mem.insert_after("NOW", "## In flight", line)
+    with mem.locked():
+        mem.insert_after("NOW", "## In flight", line)
     return f"NOW.md updated:\n{line}", False
 
 
 def t_check(mem, args):
     out, ran = [], 0
+    trusted = project_scripts_trusted(mem)
     if os.path.isdir(os.path.join(mem.root, ".memory")):
-        r = run_governance(mem, ["doctor"])
+        r = run_governance(mem, ["doctor"] + ([] if trusted else ["--skip-scripts"]))
         if r is not None:
             text = (r.stdout + r.stderr).strip()
-            if "HEALTH exit=" in text or "RECONCILE exit=" in text or not any(
+            if not trusted or "HEALTH exit=" in text or "RECONCILE exit=" in text or not any(
                     os.path.exists(os.path.join(mem.root, "scripts", n)) for n in ("health_check.py", "reconcile.py")):
                 return f"== doctor (exit {r.returncode}) ==\n{text[:4000]}", False
             out.append(f"== doctor (exit {r.returncode}) ==\n{text[:4000]}")   # an older CLI: add the scripts below
     for script in ("health_check.py", "reconcile.py"):
         p = os.path.join(mem.root, "scripts", script)
         if not os.path.exists(p):
+            continue
+        if not trusted:
+            out.append(f"== {script} == not run: this server is not the copy installed in {mem.root}/scripts/, so it "
+                       f"does not run that project's code. Run it yourself, or set {TRUST_ENV}=1 for this server.")
             continue
         ran += 1
         try:
@@ -1393,7 +1508,7 @@ def t_check(mem, args):
         except subprocess.TimeoutExpired:
             out.append(f"== {script} == timed out after 120 s")
     if not ran:
-        return "No scripts/health_check.py or scripts/reconcile.py under this memory root; nothing was run.", False
+        return "\n\n".join(out) or "No scripts/health_check.py or scripts/reconcile.py under this memory root; nothing was run.", False
     return "\n\n".join(out), False
 
 
@@ -1401,9 +1516,9 @@ def t_lookup(mem, args):
     registry = one_line(args.get("registry") or "capability", 20).lower()
     if registry not in ("capability", "map", "goal"):
         return "registry must be 'capability' (CAPABILITIES.md), 'map' (MAP.md), or 'goal' (Goals in MEMORY.md).", True
-    argv = ["lookup", "--json", "--registry", registry, "--query", one_line(args.get("query"), 200)]
+    argv = ["lookup", "--json", "--registry", registry, "--query=" + one_line(args.get("query"), 200)]
     if args.get("status"):
-        argv += ["--status", one_line(args.get("status"), 40)]
+        argv += ["--status=" + one_line(args.get("status"), 40)]
     try:
         limit = max(1, min(50, int(args.get("limit") or 10)))
     except (TypeError, ValueError):
@@ -1422,7 +1537,7 @@ def t_route(mem, args):
         return "say what the change is (intent) or list the paths it touches.", True
     argv = ["route", "--json"]
     for e in (args.get("events") or [])[:9]:
-        argv += ["--event", one_line(e, 40)]
+        argv += ["--event=" + one_line(e, 40)]
     if args.get("reversible"):
         argv.append("--reversible")
     if args.get("single_area"):
@@ -1430,7 +1545,7 @@ def t_route(mem, args):
     if args.get("detail"):
         argv.append("--detail")
     if paths:
-        argv += ["--paths"] + paths
+        argv += ["--paths"] + [safe_arg(x) for x in paths]
     argv += ["--", intent]
     r = run_governance(mem, argv)
     if r is None:
@@ -1511,7 +1626,7 @@ TOOLS = {
                     {"type": "object", "properties": {"text": {"type": "string"}, "source": {"type": "string"}}, "required": ["text"]}),
     "memory_now": (t_now, "Tracked work moved: add one dated line under 'In flight' in NOW.md, with a pointer to the detail.",
                    {"type": "object", "properties": {"item": {"type": "string"}, "pointer": {"type": "string"}}, "required": ["item", "pointer"]}),
-    "memory_check": (t_check, "Run the weekly checks (doctor, else health_check.py and reconcile.py). Read-only.",
+    "memory_check": (t_check, "Weekly checks: doctor, else health_check.py and reconcile.py. Runs project scripts; no writes.",
                      {"type": "object", "properties": {}}),
     "memory_status": (t_status, "Versions, counts and the memory budget; says when an upgrade is due.",
                       {"type": "object", "properties": {}}),
@@ -1733,14 +1848,27 @@ def serve(mem, allowed):
         except ValueError:
             send({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "parse error"}})
             continue
-        rid, method, params = msg.get("id"), msg.get("method"), msg.get("params") or {}
+        if not isinstance(msg, dict):   # an array, null, a string or a number: answer, never crash
+            send({"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "invalid request: expected a JSON object"}})
+            continue
+        rid, method, params = msg.get("id"), msg.get("method"), msg.get("params")
         if rid is None:  # notifications (initialized, cancelled) need no answer
+            continue
+        if params is None:
+            params = {}
+        if not isinstance(method, str):
+            send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32600, "message": "invalid request: method must be a string"}})
+            continue
+        if not isinstance(params, dict):
+            send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": "invalid params: params must be an object"}})
             continue
         if method == "initialize":
             info = params.get("clientInfo") if isinstance(params.get("clientInfo"), dict) else {}
             CLIENT = str(info.get("name") or "")
+            asked = params.get("protocolVersion")
             send({"jsonrpc": "2.0", "id": rid, "result": {
-                "protocolVersion": params.get("protocolVersion") or PROTOCOL,
+                # the client's version back, so newer clients connect; only a date-shaped one, else ours
+                "protocolVersion": asked if isinstance(asked, str) and re.match(r"^\d{4}-\d{2}-\d{2}$", asked) else PROTOCOL,
                 "capabilities": {"tools": {"listChanged": True}},
                 "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
                 "instructions": "Project memory in wallaby-memory files. Call memory_read before taking work; "
@@ -1752,11 +1880,17 @@ def serve(mem, allowed):
                 {"name": n, "description": d, "inputSchema": s} for n, (_, d, s) in TOOLS.items() if n in allowed]}})
         elif method == "tools/call":
             name = params.get("name")
-            if name not in allowed:
+            if not isinstance(name, str) or name not in allowed:
                 send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": f"unknown tool: {name}"}})
                 continue
+            arguments = params.get("arguments")
+            if arguments is None:
+                arguments = {}
+            if not isinstance(arguments, dict):
+                send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": "invalid params: arguments must be an object"}})
+                continue
             try:
-                text, is_err = TOOLS[name][0](mem, params.get("arguments") or {})
+                text, is_err = TOOLS[name][0](mem, arguments)
             except Exception as e:  # noqa: BLE001 — report, never crash the session
                 text, is_err = f"{type(e).__name__}: {e}", True
             content = [{"type": "text", "text": text}]

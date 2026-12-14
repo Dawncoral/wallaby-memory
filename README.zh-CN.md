@@ -26,6 +26,8 @@ English: [README.md](README.md)。1.5.0 之前本仓库叫 wallaby-agent-rules�
 
 在项目根目录运行。它建好记忆文件和治理 CLI，把 Memory MCP 服务器拷进 `scripts/`，在项目用到的各客户端（Claude Code、Cursor、VS Code、Codex、Gemini CLI、Pi、Kimi Code、OpenCode、Kilo Code、Kiro、Factory Droid、Devin、Amp）的项目级配置里加一条 `wallaby-memory`；Antigravity 要用 `--hosts antigravity` 点名才写。最后以 `Doctor: PASS` 结尾。它从不写用户级的全局配置，也不覆盖已有的文件或条目。多数客户端随后会请你批准一次项目里的服务，工具会按客户端列出这一步。详见 [extras/memory-cli/](extras/memory-cli/)。
 
+**在别人写的仓库里**，把 `scripts/` 和客户端配置当代码看：一条 MCP 条目就是让客户端运行一个程序。`init`、`connect` 和 `doctor` 只在 `scripts/` 下四个脚本都与某个 wallaby-memory 发布版的原件一致时才运行或接入它们；否则列出文件并停下，等你读过后加 `--trust-scripts` 再跑一次，这个批准只管那一次。Memory MCP 服务器只在它本身就是该项目 `scripts/` 里那份副本，或设了 `WALLABY_MEMORY_TRUST_SCRIPTS=1` 时，才运行项目里的脚本。指向项目外的链接一律不读、不写。
+
 ## 先跑通一个成功示例
 
 ```bash

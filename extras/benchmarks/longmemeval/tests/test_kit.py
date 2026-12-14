@@ -44,8 +44,8 @@ DATA = [
 class FakeAPI:
     """Answers like the model API would: locate, then read, then answer. Keeps every request body it got."""
 
-    def __init__(self, api, answer="Biscuit", always_tools=False, status=None):
-        self.api, self.answer, self.always_tools, self.status = api, answer, always_tools, status
+    def __init__(self, api, answer="Biscuit", always_tools=False, status=None, verdict=None):
+        self.api, self.answer, self.always_tools, self.status, self.verdict = api, answer, always_tools, status, verdict
         self.bodies = []
 
     def __call__(self, url, headers, body, timeout=900, tries=6):
@@ -56,7 +56,8 @@ class FakeAPI:
         if self.api == "judge":
             text = body["messages"][0]["content"]
             yes = "Biscuit" in text.split("Model Response:")[1] or "not enough" in text.split("Model Response:")[1]
-            return {"model": "judge-x", "choices": [{"message": {"content": "yes" if yes else "no"}}],
+            reply = self.verdict if self.verdict is not None else ("yes" if yes else "no")
+            return {"model": "judge-x", "choices": [{"message": {"content": reply}}],
                     "usage": {"prompt_tokens": 100, "completion_tokens": 1}}, "", False
         step = (n - 1) // 2 if self.api == "anthropic" else (n - 2) // 2
         if self.always_tools:
@@ -240,6 +241,76 @@ class KitTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("nothing sent", out)
         self.assertFalse(os.path.exists(os.path.join(self.out, "answers.jsonl")))
+
+    def test_the_answer_keys_stay_out_of_the_readers_reach(self):
+        self.assertFalse(os.path.exists(os.path.join(self.ws, "q1", "question.json")))
+        self.assertTrue(os.path.isfile(os.path.join(self.ws, lc.KEYS, "q1.json")))
+        run.MCP = run.load_mcp()
+        root = os.path.join(self.ws, "q1")
+        for f in ("../" + lc.KEYS + "/q1.json", ".memory/entry_files.json", "question.json"):
+            text = run.run_tool(root, "memory_section", {"file": f})
+            self.assertNotIn("Biscuit", text, f)
+            self.assertIn("reads only history.md", text, f)
+        self.assertIn("Biscuit", run.run_tool(root, "memory_section", {"file": "./history.md", "start_line": 1}))
+        text = run.run_tool(root, "memory_locate", {"query": "Biscuit"})
+        self.assertNotIn(lc.KEYS, text)
+
+    def test_a_workspace_with_answers_inside_is_refused(self):
+        with open(os.path.join(self.ws, "q1", "question.json"), "w", encoding="utf-8") as f:
+            json.dump(lc.load_question_dir(self.ws, "q1"), f)
+        lc.post_json = None
+        with self.assertRaises(SystemExit) as cm:
+            self.run_cli(run, "--preset", "opus", "--ws", self.ws, "--out", self.out)
+        self.assertIn("run prepare.py again", str(cm.exception))
+        self.assertFalse(os.path.exists(os.path.join(self.out, "answers.jsonl")))
+
+    def test_a_question_id_that_is_not_a_plain_name_is_refused(self):
+        bad = dict(DATA[0], question_id="../q1")
+        with open(self.data, "w", encoding="utf-8") as f:
+            json.dump([bad], f)
+        with self.assertRaises(SystemExit):
+            self.run_cli(prepare, "--data", self.data, "--ws", os.path.join(self.tmp, "ws2"))
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "q1")))
+
+    def test_another_judge_judges_again_and_the_report_can_count_one(self):
+        lc.post_json = FakeAPI("anthropic")
+        self.run_cli(run, "--preset", "opus", "--ws", self.ws, "--out", self.out, "--workers", "1")
+        lc.post_json = FakeAPI("judge")
+        self.run_cli(judge, "--ws", self.ws, "--out", self.out, "--model", "judge-a")
+        second = FakeAPI("judge", verdict="no")
+        lc.post_json = second
+        _, said = self.run_cli(judge, "--ws", self.ws, "--out", self.out, "--model", "judge-b")
+        self.assertEqual(len(second.bodies), 3, said)          # nothing judge-a said counts for judge-b
+        again = FakeAPI("judge")
+        lc.post_json = again
+        self.run_cli(judge, "--ws", self.ws, "--out", self.out, "--model", "judge-b")
+        self.assertEqual(again.bodies, [])                     # judge-b already judged them all
+        _, md = self.run_cli(report, "--ws", self.ws, "--out", self.out, "--judge", "judge-a")
+        with open(os.path.join(self.out, "report.json"), encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["first_pass"], 3)
+        _, md = self.run_cli(report, "--ws", self.ws, "--out", self.out, "--judge", "judge-b")
+        with open(os.path.join(self.out, "report.json"), encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["first_pass"], 0)
+        _, md = self.run_cli(report, "--ws", self.ws, "--out", self.out)
+        self.assertIn("More than one judge on file (judge-a, judge-b)", md)
+
+    def test_a_refused_judge_key_stops_and_an_empty_reply_is_not_a_no(self):
+        lc.post_json = FakeAPI("anthropic")
+        self.run_cli(run, "--preset", "opus", "--ws", self.ws, "--out", self.out, "--workers", "1")
+        lc.post_json = FakeAPI("judge", status=403)
+        code, said = self.run_cli(judge, "--ws", self.ws, "--out", self.out, "--workers", "1")
+        self.assertEqual(code, 1)
+        self.assertIn("2 not sent", said)
+        self.assertEqual(len(lc.read_jsonl(os.path.join(self.out, "judge.jsonl"))), 1)
+        lc.post_json = FakeAPI("judge", verdict="")
+        code, _ = self.run_cli(judge, "--ws", self.ws, "--out", self.out)
+        self.assertEqual(code, 1)
+        recs = lc.read_jsonl(os.path.join(self.out, "judge.jsonl"))
+        self.assertTrue(all("label" not in r and "empty reply" in r["error"] for r in recs[1:]), recs)
+        fine = FakeAPI("judge")
+        lc.post_json = fine
+        code, _ = self.run_cli(judge, "--ws", self.ws, "--out", self.out)
+        self.assertEqual((code, len(fine.bodies)), (0, 3))     # the empty replies were sent again
 
     def test_key_shaped_text_is_scrubbed(self):
         self.assertEqual(lc.scrub("bad key sk-abcdefghijklmnop here"), "bad key <key> here")

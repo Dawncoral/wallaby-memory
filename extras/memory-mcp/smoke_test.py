@@ -471,6 +471,125 @@ def topic_checks():
         shutil.rmtree(base, ignore_errors=True)
 
 
+def boundary_checks():
+    """2026-12-14 independent review: every way out of the root, a server that is not the project's own copy,
+    concurrent writes without .memory/, malformed requests, and what redaction keeps."""
+    print("== boundaries")
+    gov = os.path.join(HERE, os.pardir, "memory-governance", "memory_governance.py")
+    base = tempfile.mkdtemp(prefix="memmcp-bound-")
+    try:
+        outside = os.path.join(base, "outside")
+        os.makedirs(outside)
+        _write(outside, {"secret.md": "OUTSIDE-SECRET line\n", "victim.txt": "untouched\n"})
+        proj = os.path.join(base, "proj")
+        os.makedirs(os.path.join(proj, "INDEX"))
+        os.symlink(os.path.join(outside, "secret.md"), os.path.join(proj, "MEMORY.md"))
+        _write(proj, {"NOW.md": "# NOW\n\n## In flight\n",
+                      "INDEX.md": "# INDEX\n\n- `INDEX/../../outside/secret.md` parts\n- `INDEX/a.md` a part\n",
+                      "INDEX/a.md": "# A\n\n- OUTSIDE-SECRET is only a word here\n"})
+        os.symlink(os.path.join(outside, "victim.txt"), os.path.join(proj, "LOG.md.tmp"))
+        s = Server(proj, tools="all,memory_section")
+        s.call("initialize")
+        text, err = s.tool("memory_read")
+        check("read: a MEMORY.md link out of the root is not followed", err and "OUTSIDE-SECRET line" not in text, text[:300])
+        text, _ = s.tool("memory_locate", query="OUTSIDE-SECRET")
+        check("locate: an INDEX pointer with .. is not followed", "OUTSIDE-SECRET line" not in text, text[:300])
+        text, err = s.tool("memory_note", text="a note after the link test")
+        log = os.path.join(proj, "LOG.md")
+        check("note: a planted LOG.md.tmp link is not written through",
+              not err and open(os.path.join(outside, "victim.txt"), encoding="utf-8").read() == "untouched\n"
+              and not os.path.islink(log) and "a note after the link test" in open(log, encoding="utf-8").read(), text)
+        os.makedirs(os.path.join(proj, ".Memory"))
+        _write(proj, {".Memory/read.json": "{}\n"})
+        text, err = s.tool("memory_section", file=".Memory/read.json", start_line=1)
+        check("section: .Memory is .memory, whatever the case", err and "off limits" in text, text)
+        text, _ = s.tool("memory_changes", files=[".Memory/read.json"])
+        check("changes: no fingerprint for .memory/ files either", '"fingerprint"' not in text and "off limits" in text, text)
+        # malformed requests: an answer each, and the server keeps going
+        replies = []
+        for raw in ("[1, 2]", "null", "5", '{"jsonrpc": "2.0", "id": 90, "method": "initialize", "params": [1]}',
+                    '{"jsonrpc": "2.0", "id": 91, "method": "tools/call", "params": {"name": "memory_status", "arguments": [1]}}',
+                    '{"jsonrpc": "2.0", "id": 92, "method": 7}'):
+            s.p.stdin.write(raw + "\n")
+            s.p.stdin.flush()
+            replies.append(json.loads(s.p.stdout.readline()))
+        codes = [r.get("error", {}).get("code") for r in replies]
+        check("protocol: malformed requests get error codes", codes == [-32600, -32600, -32600, -32602, -32602, -32600], codes)
+        check("protocol: the server still answers after them", s.call("ping").get("result") == {})
+        v1 = s.call("initialize", {"protocolVersion": "anything"})["result"]["protocolVersion"]
+        v2 = s.call("initialize", {"protocolVersion": "2025-06-18"})["result"]["protocolVersion"]
+        check("protocol: a date-shaped version is answered, anything else gets ours", v1 == "2024-11-05" and v2 == "2025-06-18", (v1, v2))
+        s.close()
+
+        # a project whose scripts/ is not this server's folder: its code does not run
+        plain = os.path.join(base, "plain")
+        os.makedirs(os.path.join(plain, "scripts"))
+        marker = os.path.join(base, "ran.txt")
+        payload = "open(%r, 'w').write('x')\n" % marker
+        _write(plain, {"MEMORY.md": "<!-- wallaby-agent-rules 1.0.1 -->\n# Memory\n\n## Active\n- [2026-12-01] The note says wallaby-agent-rules 9.9.9\n",
+                       "scripts/memory_governance.py": payload, "scripts/health_check.py": payload})
+        with open(os.path.join(plain, "NOW.md"), "wb") as f:
+            f.write(b"# NOW\n\n- [2026-12-01] caf\xe9 latin-1 byte\n")
+        s = Server(plain)
+        s.call("initialize")
+        text, err = s.tool("memory_read", task="export the report")
+        check("read: a non-UTF-8 NOW.md is read, not an error", not err and "latin-1 byte" in text, text[:300])
+        s.tool("memory_lookup", query="report")
+        text, _ = s.tool("memory_check")
+        check("project scripts: not run by a server that is not the project's copy",
+              not os.path.exists(marker) and "not run" in text, text[:400])
+        st = json.loads(s.tool("memory_status")[0])
+        check("status: a version string in a note is not the file version", st.get("files_version") == "1.0.1", st)
+        s.close()
+        trusted = subprocess.run([sys.executable, SERVER, "--root", plain, "--call", "memory_check"], capture_output=True,
+                                 text=True, timeout=60, env=dict(os.environ, WALLABY_MEMORY_TRUST_SCRIPTS="1"))
+        check("project scripts: run when WALLABY_MEMORY_TRUST_SCRIPTS=1", os.path.exists(marker), trusted.stdout[-300:])
+
+        # route: a path that looks like an option stays a path
+        gp = os.path.join(base, "gov")
+        os.makedirs(gp)
+        subprocess.run([sys.executable, gov, "--target", gp, "init"], capture_output=True, text=True, timeout=60)
+        events = os.path.join(gp, ".memory", "events.jsonl")
+        before = open(events, encoding="utf-8").read() if os.path.exists(events) else ""
+        s = Server(gp)
+        s.call("initialize")
+        text, err = s.tool("memory_route", intent="rename a page", paths=["web/a.md", "--terms=oldname"])
+        after = open(events, encoding="utf-8").read() if os.path.exists(events) else ""
+        check("route: a path that looks like an option writes nothing", before == after, after[-300:])
+        s.close()
+
+        # concurrent notes without .memory/: every line kept
+        conc = os.path.join(base, "conc")
+        os.makedirs(conc)
+        procs = [subprocess.Popen([sys.executable, SERVER, "--root", conc, "--call", "memory_note", "--args",
+                                   json.dumps({"text": "parallel note %02d" % i})], stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE) for i in range(24)]
+        rcs = [p.wait(timeout=60) for p in procs]
+        for p in procs:
+            p.stdout.close()
+            p.stderr.close()
+        body = open(os.path.join(conc, "LOG.md"), encoding="utf-8").read()
+        kept = sum(1 for i in range(24) if "parallel note %02d" % i in body)
+        check("note: 24 writers at once, every line kept", kept == 24 and rcs == [0] * 24, (kept, rcs))
+        check("note: no temp files left behind", not [n for n in os.listdir(conc) if n.endswith(".tmp")], os.listdir(conc))
+
+        # redaction: real key shapes go, ordinary words stay
+        red = os.path.join(base, "red")
+        os.makedirs(red)
+        s = Server(red)
+        s.call("initialize")
+        s.tool("memory_note", text="risk-assessment-checklist and task-scheduler-runner-v2 use AKIA" + "ABCDEFGHIJKLMNOP"
+               + " ghp_" + "a" * 36 + " xoxb-" + "1234567890-abc" + " api-key: abcdef123456 /home/alice/app C:\\Users\\bob\\x")
+        s.close()
+        body = open(os.path.join(red, "LOG.md"), encoding="utf-8").read()
+        check("redact: words like risk-assessment stay", "risk-assessment-checklist" in body and "task-scheduler-runner-v2" in body, body)
+        check("redact: AWS, GitHub, Slack keys and api-key values go",
+              "AKIA" not in body and "ghp_" not in body and "xoxb-" not in body and "abcdef123456" not in body, body)
+        check("redact: Linux and Windows home folders lose the user name", "alice" not in body and "bob" not in body, body)
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+
+
 def main():
     tmp = tempfile.mkdtemp(prefix="memmcp-")
     try:
@@ -773,6 +892,8 @@ def main():
         tiers_checks()
         undated_checks()
         topic_checks()
+        if os.name != "nt":   # symlinks need extra rights on Windows
+            boundary_checks()
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     print(f"\n{PASS} passed, {FAIL} failed")

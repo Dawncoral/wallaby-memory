@@ -95,6 +95,8 @@ def run_tool(root, name, args):
                 a["limit"] = args["limit"]
             return MCP.t_locate(mem, a)[0]
         if name == "memory_section":
+            if os.path.normpath(str(args.get("file") or "")) != lc.HISTORY:
+                return f"memory_section reads only {lc.HISTORY} here"
             return MCP.t_section(mem, {k: args[k] for k in ("file", "heading", "start_line", "max_lines", "max_bytes") if k in args})[0]
         return f"unknown tool: {name}"
     except Exception as e:  # noqa: BLE001 — the model gets the error; the question goes on
@@ -327,6 +329,7 @@ def main(argv=None):
         ids = [i for i in ids if i in want]
     if a.limit:
         ids = ids[:a.limit]
+    lc.check_workspace(a.ws, ids)
     effort, out_name = cfg["effort"], "answers.jsonl"
     if a.retry_wrong:
         answers = lc.latest(os.path.join(a.out, "answers.jsonl"))

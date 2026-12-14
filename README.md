@@ -26,6 +26,8 @@ Chinese edition: [README.zh-CN.md](README.zh-CN.md) / [PROMPT.zh-CN.md](PROMPT.z
 
 Run it at your project root. It creates the memory files and the governance CLI, copies the Memory MCP server into `scripts/`, and adds a `wallaby-memory` entry to the project-level config of each client the project uses: Claude Code, Cursor, VS Code, Codex, Gemini CLI, Pi, Kimi Code, OpenCode, Kilo Code, Kiro, Factory Droid, Devin or Amp. Antigravity gets one when you ask with `--hosts antigravity`. It ends with `Doctor: PASS`. It never writes a user-wide config and never overwrites an existing file or entry. Most clients then ask you to approve the project's server once; the tool names that step for each client. Details: [extras/memory-cli/](extras/memory-cli/).
 
+**In a repository you did not write**, treat `scripts/` and the client configs as code: an MCP entry tells your client to run a program. `init`, `connect` and `doctor` run or wire the four scripts in `scripts/` only when each is a copy that a wallaby-memory release shipped. Otherwise they list the files and stop until you have read them and run again with `--trust-scripts`, which covers that run only. The Memory MCP server runs a project's scripts only when it is that project's own copy in `scripts/`, or when `WALLABY_MEMORY_TRUST_SCRIPTS=1` is set. The CLI and the server never read or write through a link that leads out of the project.
+
 ## Start with a passing demo
 
 ```bash

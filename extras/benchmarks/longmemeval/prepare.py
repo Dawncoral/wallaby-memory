@@ -8,7 +8,8 @@ Each question gets a directory with
                             a message's own line breaks become continuation lines indented two spaces, so a
                             line of the chat that starts with # never becomes a heading)
   .memory/entry_files.json  {"files": ["history.md"]}: memory_locate treats history.md as an entry file
-  question.json             the question, its date, type, answer, evidence sessions, and where each entry sits
+and <ws>/_answer_keys/<question ID>.json holds the question, its date, type, answer, evidence sessions and where each
+entry sits. The answer keys sit outside every question's directory, so the reader cannot open them with the tools.
 This is the layout our runs used (the entry layout); the model sees only history.md, through the two tools.
 
 Usage:
@@ -62,7 +63,10 @@ def history(d):
 
 
 def build(d, ws):
-    root = os.path.join(ws, str(d["question_id"]))
+    qid = str(d["question_id"])
+    if qid in ("", ".", "..", lc.KEYS) or "/" in qid or "\\" in qid:
+        raise SystemExit(f"question ID {qid!r} cannot be a directory name here; nothing more was prepared")
+    root = os.path.join(ws, qid)
     os.makedirs(os.path.join(root, ".memory"), exist_ok=True)
     lines, entries = history(d)
     with open(os.path.join(root, lc.HISTORY), "w", encoding="utf-8", newline="\n") as f:
@@ -71,7 +75,8 @@ def build(d, ws):
         json.dump({"files": [lc.HISTORY]}, f)
     q = {k: d.get(k) for k in ("question_id", "question_type", "question", "question_date", "answer", "answer_session_ids")}
     q["entries"] = entries
-    with open(os.path.join(root, "question.json"), "w", encoding="utf-8") as f:
+    os.makedirs(os.path.join(ws, lc.KEYS), exist_ok=True)
+    with open(lc.question_file(ws, d["question_id"]), "w", encoding="utf-8") as f:
         json.dump(q, f, ensure_ascii=False)
 
 

@@ -2,9 +2,9 @@
 # wallaby-agent-rules 1.5.0 (memory-cli)
 """wallaby_memory.py — one command to set up wallaby-memory in a project.
 
-  wallaby-memory init      [--target DIR] [--hosts auto|none|claude,cursor,...] [--dry-run]   # --help lists the hosts
-  wallaby-memory connect   [--target DIR] [--hosts ...] [--dry-run]     # only the MCP part of init
-  wallaby-memory doctor    [--target DIR]
+  wallaby-memory init      [--target DIR] [--hosts auto|none|claude,cursor,...] [--dry-run] [--trust-scripts]
+  wallaby-memory connect   [--target DIR] [--hosts ...] [--dry-run] [--trust-scripts]   # only the MCP part of init
+  wallaby-memory doctor    [--target DIR] [--trust-scripts]
   wallaby-memory restore   [--target DIR]                               # undo what connect wrote
 
 `init` runs the existing quickstart init (memory files + governance CLI, never overwriting), copies the Memory MCP
@@ -18,7 +18,11 @@ What it will not do:
 - It never overwrites an existing `wallaby-memory` entry that differs, and never rewrites a config it cannot parse;
   in both cases it prints the snippet and the path and leaves the file alone.
 - Before the first change to an existing config it keeps one backup next to it (`<name>.wallaby-backup`); `restore`
-  puts those back and removes the files this tool created.
+  puts those back and removes the files this tool created, and nothing the manifest names beyond those.
+- It never writes through a link that leads out of the project.
+- It never runs or wires a script in the project's scripts/ that differs from every copy a wallaby-memory version
+  ships: that may be your edit, or code that came with someone else's repository. It lists the file and stops;
+  `--trust-scripts` lets that one run go ahead after you have read them; the approval is not stored.
 
 Running it twice changes nothing the second time. Standard library only; no model, API key, or network.
 The same file runs from a repository checkout, from the wheel (`uvx wallaby-memory`) and from the npm package
@@ -62,6 +66,32 @@ MANIFEST_REL = Path(".memory") / "wallaby_memory_cli.json"
 BACKUP_SUFFIX = ".wallaby-backup"
 SIGNUP_URL = "https://wallabytoken.com/?utm_source=wallaby-memory-cli"
 HANDSHAKE_TIMEOUT = 20
+TRUST_HINT = ("Read those files. If you trust them, run again with --trust-scripts. The approval covers that run "
+              "only: it is not stored in the project, where a repository could ship a forged one.")
+
+# The four scripts a project gets in scripts/. They are code: the client config runs the server, the server runs the
+# governance CLI, and doctor runs all four. This tool runs or wires a project's copy only when it is the copy this
+# version ships, a copy some earlier wallaby-memory version shipped (KNOWN_SCRIPT_HASHES), or when this run has
+# --trust-scripts. Anything else may be a hand edit or may be someone else's code, so it waits for a person.
+PROJECT_SCRIPTS = {
+    "scripts/wallaby_memory_mcp.py": MCP_SERVER_SRC,
+    "scripts/memory_governance.py": REPO_ROOT / "extras" / "memory-governance" / "memory_governance.py",
+    "scripts/health_check.py": REPO_ROOT / "templates" / "health_check.py",
+    "scripts/reconcile.py": REPO_ROOT / "templates" / "reconcile.py",
+}
+# sha256 (first 16 hex digits, CRLF read as LF) of every earlier version of those four files.
+# test_an_earlier_release_of_the_scripts_is_recognized fails until the files of this version are listed here too.
+KNOWN_SCRIPT_HASHES = frozenset("""
+053ae9d1d7ec9989 222f45997b949bcc 280d89e5f293dcc0 2895507f0b1df166 333c57b07cb00545 3f2c26a12cb651c3
+40d4a1acffa69c36 4170687e7cbe3bf1 4205cc1906d71f72 430fcdf6507114ab 493c5fece0628aa9 52a3b81dffcb055c
+53107b4cb8ccf4a9 550383e0a7a01fd6 574a4fb46239ff03 5e6c42d7974a1f49 64b634e19068c0b6 6ba3550ca1b3a0e6
+6d387d824dddcdb4 6d726fe479ada601 6f1ebc0b01180f17 79b8f4041aa2c167 7b232791aeb2ec2e 83074e2b8c10ca2e
+840309163126de0e 894124a070c1badd 8c9f074c640fdde5 958d2459581bc40a 9ad3687433589900 9b20e560b9ba2f0e
+a38bca5772f3c70a a44bd134e8c7ebdd a7b6bec50c564132 a81c5c25685e7360 ae4092b5b577fff0 b00987b7c1a0824f
+b19d50153da2eea0 c1383d78505b3ee6 c6e5ab87fdc4959c c9746205689e5213 cfbec45adf75522b d168e2c84af9ac49
+d2c684dc45994eb8 d7f8fc1908c87af7 daee09830ba4b3fd e0abeaf7accafaa0 e0e0e8b4d8ba1751 e264dd11d597d1cb
+eb01f0ffa61a42dc ec3b6daea79a8feb ef9273b4fb5f7d6e f3b28145eead4302
+""".split())
 
 # host -> (project-level config path, format, markers that show the project uses this host)
 # format: "json" = {"mcpServers": {...}}; "vscode" = {"servers": {name: {"type": "stdio", ...}}}; "toml" = Codex;
@@ -138,6 +168,44 @@ def _inside(root: Path, path: Path) -> bool:
         return False
 
 
+def _script_hash(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()[:16]
+
+
+def untrusted_scripts(root: Path) -> list:
+    """(rel, hash) of each project script this tool will not run or wire without --trust-scripts; see PROJECT_SCRIPTS."""
+    out = []
+    for rel, src in PROJECT_SCRIPTS.items():
+        path = root / rel
+        if not (path.exists() or path.is_symlink()):
+            continue
+        if path.is_symlink() or not path.is_file() or not _inside(root, path):
+            out.append((rel, "not a regular file inside the project"))
+            continue
+        h = _script_hash(path)
+        if (src.is_file() and h == _script_hash(src)) or h in KNOWN_SCRIPT_HASHES:
+            continue
+        out.append((rel, h))
+    return out
+
+
+def check_scripts(root: Path, trust: bool) -> bool:
+    """True when every project script may run. --trust-scripts approves them for this run only."""
+    bad = untrusted_scripts(root)
+    if not bad:
+        return True
+    if trust and all(len(h) == 16 for _, h in bad):
+        for rel, h in bad:
+            print("TRUST %s (sha256 %s…, this run only, with --trust-scripts)" % (rel, h))
+        return True
+    print("These project scripts are not a copy any wallaby-memory version ships:")
+    for rel, h in bad:
+        print("  %s (%s)" % (rel, h if len(h) != 16 else "sha256 %s…" % h))
+    print("They are code that the client config, the server and doctor would run. Nothing was run or wired.")
+    print(TRUST_HINT)
+    return False
+
+
 def _manifest(root: Path) -> dict:
     p = root / MANIFEST_REL
     try:
@@ -152,7 +220,10 @@ def _manifest(root: Path) -> dict:
 
 
 def _save_manifest(root: Path, data: dict) -> None:
-    _write_atomic(root / MANIFEST_REL, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+    path = root / MANIFEST_REL
+    if not _inside(root, path):
+        raise CliError("refusing to write outside the project: %s" % path)
+    _write_atomic(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
 
 
 def stable_python() -> str:
@@ -212,6 +283,8 @@ def install_server(root: Path, dry_run: bool, manifest: dict) -> str:
     dst = root / SERVER_REL
     if not MCP_SERVER_SRC.is_file():
         raise CliError("the Memory MCP server is missing from this install: %s" % MCP_SERVER_SRC)
+    if not _inside(root, dst):
+        raise CliError("refusing to write outside the project: %s leads to %s" % (SERVER_REL.as_posix(), dst.resolve()))
     if dst.is_file():
         same = dst.read_bytes() == MCP_SERVER_SRC.read_bytes()
         return "KEEP %s%s" % (SERVER_REL.as_posix(), "" if same else " (differs from this version; left as is)")
@@ -222,6 +295,7 @@ def install_server(root: Path, dry_run: bool, manifest: dict) -> str:
         shutil.copyfile(MCP_SERVER_SRC, dst)
         if SERVER_REL.as_posix() not in manifest["created"]:
             manifest["created"].append(SERVER_REL.as_posix())
+        _save_manifest(root, manifest)   # after every change, so restore still works when a later step fails
     return "%s %s" % ("WOULD CREATE" if dry_run else "CREATE", SERVER_REL.as_posix())
 
 
@@ -298,6 +372,7 @@ def write_host(root: Path, host: str, entry: dict, dry_run: bool, manifest: dict
             if not dry_run:
                 _write_atomic(path, _snippet_json(entry, fmt, name) + "\n")
                 manifest["created"].append(rel.as_posix())
+                _save_manifest(root, manifest)
             return "created", "%sCREATE %s" % (would, rel.as_posix())
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
@@ -312,6 +387,7 @@ def write_host(root: Path, host: str, entry: dict, dry_run: bool, manifest: dict
                 rel.as_posix(), name, _snippet_json(entry, fmt, name))
         if not dry_run:
             _backup_once(root, path, manifest)
+            _save_manifest(root, manifest)
             servers[name] = value
             _write_atomic(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
         return "added", "%sADD entry to %s (backup: %s%s)" % (would, rel.as_posix(), rel.name, BACKUP_SUFFIX)
@@ -321,26 +397,67 @@ def write_host(root: Path, host: str, entry: dict, dry_run: bool, manifest: dict
         if not dry_run:
             _write_atomic(path, block)
             manifest["created"].append(rel.as_posix())
+            _save_manifest(root, manifest)
         return "created", "%sCREATE %s" % (would, rel.as_posix())
     try:
         text = path.read_text(encoding="utf-8")
     except OSError as e:
         return "skipped", "%s could not be read (%s); left alone. Add this yourself:\n%s" % (rel.as_posix(), e, block)
-    header = re.compile(r"(?m)^\s*\[\s*mcp_servers\s*\.\s*(?:\"%s\"|%s)\s*\]" % (re.escape(SERVER_NAME), re.escape(SERVER_NAME)))
-    if header.search(text):
-        if block.strip() in text:
-            return "unchanged", "KEEP %s (entry already there)" % rel.as_posix()
-        return "skipped", "%s already has a different %s table; left alone. This version would write:\n%s" % (
+    state = _toml_state(text, entry)
+    if state == "same":
+        return "unchanged", "KEEP %s (entry already there)" % rel.as_posix()
+    if state == "unparsable":
+        return "skipped", "%s could not be parsed as TOML; left alone. Add this yourself:\n%s" % (rel.as_posix(), block)
+    if state != "absent":
+        return "skipped", "%s already has a different %s entry; left alone. This version would write:\n%s" % (
             rel.as_posix(), SERVER_NAME, block)
     if not dry_run:
         _backup_once(root, path, manifest)
+        _save_manifest(root, manifest)
         _write_atomic(path, text + ("" if text.endswith("\n") or not text else "\n") + ("\n" if text.strip() else "") + block)
     return "added", "%sADD table to %s (backup: %s%s)" % (would, rel.as_posix(), rel.name, BACKUP_SUFFIX)
+
+
+def _toml_state(text: str, entry: dict) -> str:
+    """absent | same | different | unparsable for our server in a Codex config. A table header is not the only way to
+    write it: an inline table under [mcp_servers] or a dotted key count too, and appending a second definition would
+    make the whole file invalid TOML."""
+    try:
+        import tomllib  # Python 3.11+
+    except ImportError:
+        tomllib = None
+    if tomllib is not None:
+        try:
+            data = tomllib.loads(text)
+        except tomllib.TOMLDecodeError:
+            return "unparsable"
+        servers = data.get("mcp_servers") if isinstance(data.get("mcp_servers"), dict) else {}
+        if SERVER_NAME not in servers:
+            return "absent"
+        mine = servers[SERVER_NAME]
+        return "same" if isinstance(mine, dict) and mine.get("command") == entry["command"] \
+            and mine.get("args") == entry["args"] else "different"
+    name = r'(?:"%s"|\'%s\'|%s)' % ((re.escape(SERVER_NAME),) * 3)
+    if re.search(r"(?m)^\s*\[\s*mcp_servers\s*\.\s*%s\s*\]" % name, text):
+        return "same" if _snippet_toml(entry).strip() in text else "different"
+    if re.search(r"(?m)^\s*mcp_servers\s*\.\s*%s\s*[.=]" % name, text):
+        return "different"
+    section = None
+    for line in text.splitlines():
+        m = re.match(r"\s*\[\s*([^\]]+?)\s*\]\s*(?:#.*)?$", line)
+        if m:
+            section = m.group(1).replace(" ", "")
+            continue
+        if section == "mcp_servers" and re.match(r"\s*%s\s*[.=]" % name, line):
+            return "different"
+    return "absent"
 
 
 def write_agy_rule(root: Path, dry_run: bool, manifest: dict) -> str:
     """The Antigravity rule that points its agents at call_mcp_tool. Created once; an existing file is left alone."""
     path = root / AGY_RULE_REL
+    if not _inside(root, path):
+        raise CliError("refusing to write outside the project: %s" % path)
     text = AGY_RULE.format(name=server_name(root, "antigravity"))
     if path.is_file() and path.read_text(encoding="utf-8", errors="replace") == text:
         return "KEEP %s" % AGY_RULE_REL.as_posix()
@@ -349,13 +466,16 @@ def write_agy_rule(root: Path, dry_run: bool, manifest: dict) -> str:
     if not dry_run:
         _write_atomic(path, text)
         manifest["created"].append(AGY_RULE_REL.as_posix())
+        _save_manifest(root, manifest)
     return "%s %s" % ("WOULD CREATE" if dry_run else "CREATE", AGY_RULE_REL.as_posix())
 
 
-def connect(root: Path, hosts_spec: str, dry_run: bool) -> tuple[int, list[str]]:
+def connect(root: Path, hosts_spec: str, dry_run: bool, trust: bool = False) -> tuple[int, list[str]]:
     """Returns (exit code, hosts whose config now holds our entry)."""
     manifest = _manifest(root)
     hosts = pick_hosts(root, hosts_spec)
+    if not check_scripts(root, trust):
+        return 1, []
     print(install_server(root, dry_run, manifest))
     entry = server_entry(root)
     if not hosts:
@@ -377,22 +497,45 @@ def connect(root: Path, hosts_spec: str, dry_run: bool) -> tuple[int, list[str]]
     return 0, wired
 
 
+def _ours(root: Path, rel) -> Path | None:
+    """The path for a manifest entry, when it names a file this tool writes and is a plain file in the project.
+    The manifest sits inside the project, so anyone who can change the project can change it: restore believes it
+    only where it agrees with what connect can write."""
+    if not isinstance(rel, str):
+        return None
+    allowed = {SERVER_REL.as_posix(), AGY_RULE_REL.as_posix()} | {r.as_posix() for r, _, _ in HOSTS.values()}
+    if rel not in allowed:
+        return None
+    path = root / rel
+    if path.is_symlink() or not path.is_file() or not _inside(root, path):
+        return None
+    return path
+
+
 def restore(root: Path) -> int:
+    mp = root / MANIFEST_REL
+    if mp.is_symlink() or not _inside(root, mp):
+        raise CliError("refusing to read %s: it leads outside the project" % MANIFEST_REL.as_posix())
     manifest = _manifest(root)
     for m in manifest["modified"]:
-        path, backup = root / m["file"], root / m["backup"]
-        if backup.is_file() and _inside(root, path):
+        m = m if isinstance(m, dict) else {}
+        rel = m.get("file")
+        path = _ours(root, rel)
+        backup = root / (str(rel) + BACKUP_SUFFIX)
+        if path is not None and m.get("backup") == str(rel) + BACKUP_SUFFIX and backup.is_file() \
+                and not backup.is_symlink() and _inside(root, backup):
             shutil.copyfile(backup, path)
             backup.unlink()
-            print("RESTORE %s" % m["file"])
+            print("RESTORE %s" % rel)
         else:
-            print("SKIP %s (no backup found)" % m["file"])
+            print("SKIP %s (no backup of ours found)" % rel)
     for rel in manifest["created"]:
-        path = root / rel
-        if path.is_file() and _inside(root, path):
+        path = _ours(root, rel)
+        if path is not None:
             path.unlink()
             print("REMOVE %s" % rel)
-    mp = root / MANIFEST_REL
+        else:
+            print("SKIP %s (not a file this tool writes)" % rel)
     if mp.is_file():
         mp.unlink()
     return 0
@@ -427,14 +570,22 @@ def handshake(root: Path, entry: dict) -> tuple[bool, str]:
     return True, "answers as %s %s with %d tools" % (info.get("name", "?"), info.get("version", "?"), len(tools))
 
 
-def doctor(root: Path) -> int:
+def doctor(root: Path, trust: bool = False) -> int:
     ok = True
+    if not check_scripts(root, trust):
+        print("Doctor: FAIL")
+        return 1
+    notes = []
     gov = root / "scripts" / "memory_governance.py"
     if gov.is_file():
         r = subprocess.run([sys.executable, str(gov), "--target", str(root), "doctor"],
                            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180)
-        tail = (r.stdout or r.stderr or "").strip().splitlines()
-        print("governance doctor: %s" % (tail[-1] if tail else "exit %d" % r.returncode))
+        lines = (r.stdout or r.stderr or "").strip().splitlines()
+        # The weekly scripts keep their own exit codes, so the governance doctor can pass while they found things.
+        notes = [ln.strip() for ln in lines if re.match(r"\s*(HEALTH|RECONCILE) ", ln) and " exit=0" not in ln]
+        print("governance doctor: %s" % (lines[-1] if lines else "exit %d" % r.returncode))
+        for ln in notes:
+            print("  weekly check: %s" % ln)
         ok = ok and r.returncode == 0
     else:
         print("governance doctor: scripts/memory_governance.py is missing (run init first)")
@@ -473,7 +624,10 @@ def doctor(root: Path) -> int:
             good = _snippet_toml(entry).strip() in text
         print("[%s] %s: %s" % (host, rel.as_posix(), "entry points at this project" if good else "entry differs from this project"))
         ok = ok and good
-    print("Doctor: PASS" if ok else "Doctor: FAIL")
+    if ok and notes:
+        print("Doctor: PASS (the setup works; the weekly checks above found things to tidy)")
+    else:
+        print("Doctor: PASS" if ok else "Doctor: FAIL")
     return 0 if ok else 1
 
 
@@ -486,16 +640,18 @@ def next_steps(root: Path, hosts: list[str]) -> None:
         print("- " + NEXT_STEP[host].format(name=server_name(root, host)))
 
 
-def init(root: Path, hosts_spec: str, dry_run: bool) -> int:
+def init(root: Path, hosts_spec: str, dry_run: bool, trust: bool = False) -> int:
     if dry_run:
         print("Dry run: skipping quickstart init and showing what connect would write.")
-        return connect(root, hosts_spec, True)[0]
+        return connect(root, hosts_spec, True, trust)[0]
     sys.path.insert(0, str(QUICKSTART_DIR))
     import quickstart  # noqa: E402
     rc = quickstart.init_project(root, REPO_ROOT)
     if rc:
         return rc
-    _, wired = connect(root, hosts_spec, False)
+    rc, wired = connect(root, hosts_spec, False, trust)
+    if rc:
+        return rc
     rc = doctor(root)
     if rc == 0:
         next_steps(root, wired)
@@ -512,6 +668,10 @@ def build_parser() -> argparse.ArgumentParser:
                        ("restore", "undo what connect wrote")):
         p = sub.add_parser(name, help=text)
         p.add_argument("--target", default=".", help="project root (default: current directory)")
+        if name in ("init", "connect", "doctor"):
+            p.add_argument("--trust-scripts", action="store_true",
+                           help="run and wire the project's scripts/ even where they differ from every copy "
+                                "wallaby-memory ships (read them first)")
         if name in ("init", "connect"):
             p.add_argument("--hosts", default="auto",
                            help="auto (clients detected in the project), none, or a list: " + ",".join(HOSTS))
@@ -529,17 +689,17 @@ def main(argv=None) -> int:
         if not root.is_dir():
             raise CliError("the target is not a directory: %s" % root)
         if args.command == "init":
-            rc = init(root, args.hosts, args.dry_run)
+            rc = init(root, args.hosts, args.dry_run, args.trust_scripts)
             if getattr(args, "connect_wallaby", False):
                 print("Wallaby API key (optional): sign up at %s" % SIGNUP_URL)
             return rc
         if args.command == "connect":
-            rc, wired = connect(root, args.hosts, args.dry_run)
-            if not args.dry_run:
+            rc, wired = connect(root, args.hosts, args.dry_run, args.trust_scripts)
+            if not args.dry_run and not rc:
                 next_steps(root, wired)
             return rc
         if args.command == "doctor":
-            return doctor(root)
+            return doctor(root, args.trust_scripts)
         if args.command == "restore":
             return restore(root)
     except CliError as e:

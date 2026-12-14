@@ -1,0 +1,73 @@
+{
+ "questions": 500,
+ "judged": 500,
+ "first_pass": 482,
+ "with_retry": 494,
+ "retried": 18,
+ "retry_correct": 12,
+ "retry_effort": [
+  "max"
+ ],
+ "by_type": {
+  "knowledge-update": {
+   "questions": 78,
+   "first_pass": 76,
+   "with_retry": 78
+  },
+  "multi-session": {
+   "questions": 133,
+   "first_pass": 121,
+   "with_retry": 128
+  },
+  "single-session-assistant": {
+   "questions": 56,
+   "first_pass": 56,
+   "with_retry": 56
+  },
+  "single-session-preference": {
+   "questions": 30,
+   "first_pass": 29,
+   "with_retry": 30
+  },
+  "single-session-user": {
+   "questions": 70,
+   "first_pass": 70,
+   "with_retry": 70
+  },
+  "temporal-reasoning": {
+   "questions": 133,
+   "first_pass": 130,
+   "with_retry": 132
+  }
+ },
+ "abstention": {
+  "questions": 30,
+  "first_pass": 29,
+  "with_retry": 30
+ },
+ "evidence_sessions": {
+  "total": 948,
+  "read": 898,
+  "listed_not_read": 33,
+  "never_shown": 17
+ },
+ "rounds_mean": 4.73,
+ "hit_round_limit": 0,
+ "tool_calls": {
+  "memory_locate": 1675,
+  "memory_section": 1409
+ },
+ "served_models": [
+  "claude-opus-5-5"
+ ],
+ "judge_models": [
+  "kimi-k3.1-pro"
+ ],
+ "errors": 0,
+ "estimated_cost_usd": {
+  "answers.jsonl": 36.9,
+  "retry.jsonl": 6.61,
+  "judge.jsonl": 0.48,
+  "judge_retry.jsonl": 0.02
+ }
+}

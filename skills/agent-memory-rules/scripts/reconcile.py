@@ -2,7 +2,7 @@
 # wallaby-agent-rules 1.5.0
 """reconcile.py — weekly consistency audit between the dated log and current state.
 
-Zero dependencies, Python 3.8+. Two scans:
+Zero dependencies, Python 3.9+. Two scans:
 
   1. Closure contradictions: LOG.md entries that claim something is done
      (shipped / fixed / merged / published / resolved / ...) while the same

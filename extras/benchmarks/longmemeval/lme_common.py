@@ -12,6 +12,7 @@ import urllib.request
 DATA_URL = "https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned/resolve/main/longmemeval_s_cleaned.json"
 DATA_SHA256 = "d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442"   # the file our runs used
 HISTORY = "history.md"
+KEYS = "_answer_keys"      # beside the question directories, outside every root the reader can see
 USER_AGENT = "longmemeval-kit/1.0"
 RETRY_CODES = {408, 409, 425, 429, 500, 502, 503, 504, 529}
 LOCK = threading.Lock()
@@ -53,19 +54,37 @@ def latest(path):
     return {r["question_id"]: r for r in read_jsonl(path) if not r.get("error")}
 
 
-def labels(path, answers):
-    """question_id -> True/False, only where the judged text is the answer on file now."""
+def labels(path, answers, judge=None):
+    """question_id -> True/False, only where the judged text is the answer on file now.
+    With judge, only that judge's verdicts count (the model asked for; older records name the model that answered)."""
     out = {}
     for j in read_jsonl(path):
         q = j.get("question_id")
+        if judge and j.get("judge_asked", j.get("judge_model")) != judge:
+            continue
         if not j.get("error") and "label" in j and q in answers and j.get("hyp_sha") == sha16(answers[q].get("hypothesis")):
             out[q] = bool(j["label"])
     return out
 
 
+def question_file(ws, qid):
+    return os.path.join(ws, KEYS, str(qid) + ".json")
+
+
 def load_question_dir(ws, qid):
-    with open(os.path.join(ws, qid, "question.json"), encoding="utf-8") as f:
+    with open(question_file(ws, qid), encoding="utf-8") as f:
         return json.load(f)
+
+
+def check_workspace(ws, ids):
+    """Stop on a workspace an earlier prepare.py made: it kept each answer inside the project the reader can read."""
+    old = [q for q in ids if os.path.exists(os.path.join(ws, q, "question.json"))]
+    if old:
+        raise SystemExit(f"{ws} keeps the answers inside the question directories ({old[0]}/question.json and "
+                         f"{len(old) - 1} more), where the reader can open them; run prepare.py again into a new directory")
+    missing = [q for q in ids if not os.path.isfile(question_file(ws, q))]
+    if missing:
+        raise SystemExit(f"{ws} has no answer key for {missing[0]} ({len(missing)} missing); run prepare.py again")
 
 
 def question_ids(ws):

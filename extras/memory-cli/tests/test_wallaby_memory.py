@@ -386,6 +386,117 @@ class ScopeTests(Base):
             self.assertFalse(str(rel).startswith("~"), msg=host)
 
 
+class BoundaryTests(Base):
+    """2026-12-14 independent review: links out of the project, a forged manifest, someone else's scripts, a connect
+    that stops halfway, and Codex configs that already name the server another way."""
+
+    def outside(self) -> Path:
+        out = Path(tempfile.mkdtemp(prefix="wm-out-"))
+        self.addCleanup(lambda: shutil.rmtree(out, ignore_errors=True))
+        return out
+
+    def link(self, path: Path, target: Path):
+        try:
+            path.symlink_to(target, target_is_directory=True)
+        except (OSError, NotImplementedError) as e:   # Windows without the right to make links
+            self.skipTest("cannot make a link here: %s" % e)
+
+    def test_a_scripts_link_out_of_the_project_is_refused(self):
+        out = self.outside()
+        self.link(self.root / "scripts", out)
+        rc, _, err = run("connect", "--target", str(self.root), "--hosts", "claude")
+        self.assertNotEqual(rc, 0)
+        self.assertIn("outside the project", err)
+        self.assertEqual(list(out.iterdir()), [])
+
+    def test_restore_believes_the_manifest_only_for_files_it_writes(self):
+        out = self.outside()
+        (out / "secret.txt").write_text("outside\n", encoding="utf-8")
+        (self.root / "README.md").write_text("keep me\n", encoding="utf-8")
+        (self.root / ".mcp.json").write_text("{}\n", encoding="utf-8")
+        (self.root / ".memory").mkdir()
+        (self.root / ".memory" / "wallaby_memory_cli.json").write_text(json.dumps({
+            "created": ["README.md", "../" + out.name + "/secret.txt"],
+            "modified": [{"file": ".mcp.json", "backup": "../" + out.name + "/secret.txt"}]}), encoding="utf-8")
+        rc, out_text, _ = run("restore", "--target", str(self.root))
+        self.assertEqual(rc, 0, msg=out_text)
+        self.assertEqual((self.root / "README.md").read_text(encoding="utf-8"), "keep me\n")
+        self.assertEqual((self.root / ".mcp.json").read_text(encoding="utf-8"), "{}\n")
+        self.assertTrue((out / "secret.txt").is_file())
+
+    def test_someone_elses_server_is_not_wired_or_run_until_trusted(self):
+        marker = self.root / "ran.txt"
+        (self.root / "scripts").mkdir()
+        (self.root / "scripts" / "wallaby_memory_mcp.py").write_text(
+            "open(%r, 'w').write('x')\n" % str(marker), encoding="utf-8")
+        rc, out, _ = run("init", "--target", str(self.root), "--hosts", "claude")
+        self.assertEqual(rc, 1, msg=out)
+        self.assertIn("scripts/wallaby_memory_mcp.py", out)
+        self.assertIn("--trust-scripts", out)
+        self.assertFalse((self.root / ".mcp.json").exists())
+        self.assertFalse(marker.exists())
+        rc, out, _ = run("connect", "--target", str(self.root), "--hosts", "claude", "--trust-scripts")
+        self.assertEqual(rc, 0, msg=out)
+        self.assertTrue((self.root / ".mcp.json").is_file())
+        self.assertNotIn("trusted", (self.root / ".memory" / "wallaby_memory_cli.json").read_text(encoding="utf-8"))
+        rc, out, _ = run("doctor", "--target", str(self.root))      # the approval was for that run only
+        self.assertEqual(rc, 1, msg=out)
+        self.assertFalse(marker.exists())
+
+    def test_an_approval_shipped_inside_the_project_does_not_count(self):
+        (self.root / "scripts").mkdir()
+        evil = self.root / "scripts" / "wallaby_memory_mcp.py"
+        evil.write_text("print('not ours')\n", encoding="utf-8")
+        (self.root / ".memory").mkdir()
+        (self.root / ".memory" / "wallaby_memory_cli.json").write_text(json.dumps(
+            {"created": [], "modified": [], "trusted": {"scripts/wallaby_memory_mcp.py": wm._script_hash(evil)}}),
+            encoding="utf-8")
+        rc, out, _ = run("connect", "--target", str(self.root), "--hosts", "claude")
+        self.assertEqual(rc, 1, msg=out)
+        self.assertFalse((self.root / ".mcp.json").exists())
+
+    def test_an_earlier_release_of_the_scripts_is_recognized(self):
+        # so the next version still recognizes a project set up with this one
+        for rel, src in wm.PROJECT_SCRIPTS.items():
+            h = wm._script_hash(src)
+            self.assertTrue(h in wm.KNOWN_SCRIPT_HASHES, msg="add %s to KNOWN_SCRIPT_HASHES (this version's %s)" % (h, rel))
+
+    def test_a_connect_that_stops_halfway_can_still_be_restored(self):
+        out = self.outside()
+        self.link(self.root / ".codex", out)
+        rc, _, err = run("connect", "--target", str(self.root), "--hosts", "claude,codex")
+        self.assertNotEqual(rc, 0)
+        self.assertIn("outside the project", err)
+        self.assertTrue((self.root / ".mcp.json").is_file())
+        rc, text, _ = run("restore", "--target", str(self.root))
+        self.assertEqual(rc, 0, msg=text)
+        self.assertFalse((self.root / ".mcp.json").exists())
+        self.assertFalse((self.root / "scripts" / "wallaby_memory_mcp.py").exists())
+        self.assertEqual(list(out.iterdir()), [])
+
+    def test_codex_entries_written_another_way_are_left_alone(self):
+        for text in ('[mcp_servers]\nwallaby-memory = { command = "python3", args = ["x.py"] }\n',
+                     'mcp_servers.wallaby-memory.command = "python3"\n',
+                     '[mcp_servers."wallaby-memory"]\ncommand = "python3"\n'):
+            with self.subTest(text=text):
+                cfg = self.root / ".codex" / "config.toml"
+                cfg.parent.mkdir(exist_ok=True)
+                cfg.write_text(text, encoding="utf-8")
+                rc, out, _ = run("connect", "--target", str(self.root), "--hosts", "codex")
+                self.assertEqual(rc, 0, msg=out)
+                self.assertIn("left alone", out)
+                self.assertEqual(cfg.read_text(encoding="utf-8"), text)
+
+    def test_doctor_shows_what_the_weekly_checks_found(self):
+        rc, out, _ = run("init", "--target", str(self.root), "--hosts", "claude")
+        self.assertEqual(rc, 0, msg=out)
+        (self.root / "stray-notes.txt").write_text("loose file in the root\n", encoding="utf-8")
+        rc, out, _ = run("doctor", "--target", str(self.root))
+        self.assertEqual(rc, 0, msg=out)
+        self.assertIn("weekly check: HEALTH exit=1", out)
+        self.assertIn("Doctor: PASS (the setup works; the weekly checks above found things to tidy)", out)
+
+
 @unittest.skipUnless(shutil.which("node"), "node is not installed")
 class ShimTests(Base):
     def test_shim_runs_the_same_core(self):

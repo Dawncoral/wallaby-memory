@@ -12,11 +12,13 @@ Usage:
   a judge that reasons first needs room to answer: --max-tokens 1024 --effort low
   Kimi K3.1 Pro as the judge, as in our Opus run: --url https://api.moonshot.cn/v1/chat/completions
     --model kimi-k3.1-pro --effort low --max-tokens 1024 --temperature 1 (it accepts no other temperature)
-Only answers not yet judged (or changed since) are sent."""
+Only answers not yet judged by this judge model (or changed since) are sent. An empty reply from the judge is kept
+as an error, not as a "no", and is sent again next time; a refused key or billing stops the run."""
 import argparse
 import concurrent.futures as cf
 import os
 import sys
+import threading
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import lme_common as lc  # noqa: E402
@@ -65,22 +67,30 @@ def main(argv=None):
     src = os.path.join(a.out, "retry.jsonl" if a.retry else "answers.jsonl")
     dst = os.path.join(a.out, "judge_retry.jsonl" if a.retry else "judge.jsonl")
     answers = lc.latest(src)
-    judged = lc.labels(dst, answers)
+    lc.check_workspace(a.ws, list(answers))
+    judged = lc.labels(dst, answers, judge=a.model)
     todo = [r for qid, r in answers.items() if qid not in judged]
+    halt = threading.Event()
+    why = []
 
     def job(r):
+        if halt.is_set():
+            return None
         q = lc.load_question_dir(a.ws, r["question_id"])
         prompt = get_anscheck_prompt(q["question_type"], q["question"], q["answer"], r["hypothesis"],
                                      abstention="_abs" in str(r["question_id"]))
-        rec = {"question_id": r["question_id"], "hyp_sha": lc.sha16(r["hypothesis"]), "judge_model": a.model,
+        rec = {"question_id": r["question_id"], "hyp_sha": lc.sha16(r["hypothesis"]), "judge_asked": a.model, "judge_model": a.model,
                "prompt_tokens": 0, "completion_tokens": 0, "cost_usd": 0.0, "error": ""}
         body = {"model": a.model, "messages": [{"role": "user", "content": prompt}], "n": 1, "temperature": a.temperature,
                 "max_tokens": a.max_tokens}
         if a.effort:
             body["reasoning_effort"] = a.effort
-        data, err, _stop = lc.post_json(a.url, {"Authorization": "Bearer " + key}, body, timeout=180)
+        data, err, stop = lc.post_json(a.url, {"Authorization": "Bearer " + key}, body, timeout=180)
         if data is None:
             rec["error"] = err
+            if stop and not halt.is_set():
+                halt.set()
+                why.append(err[:200])
             return rec
         u = data.get("usage") or {}
         rec["prompt_tokens"], rec["completion_tokens"] = u.get("prompt_tokens") or 0, u.get("completion_tokens") or 0
@@ -91,17 +101,25 @@ def main(argv=None):
         except (KeyError, IndexError, TypeError):
             rec["error"] = "unexpected response shape"
             return rec
+        if not rec["judge_raw"]:
+            rec["error"] = "the judge returned an empty reply (a judge that reasons first needs a larger --max-tokens)"
+            return rec
         rec["label"] = "yes" in rec["judge_raw"].lower()
         return rec
 
-    n = bad = 0
+    n = bad = skipped = 0
     with cf.ThreadPoolExecutor(max_workers=max(1, a.workers)) as pool:
         for rec in pool.map(job, todo):
+            if rec is None:
+                skipped += 1
+                continue
             lc.append_jsonl(dst, rec)
             n += 1
             bad += bool(rec.get("error"))
-    print(f"judged {n} ({bad} with errors); {len(judged)} were already judged | {dst}")
-    return 1 if bad else 0
+    print(f"judged {n} ({bad} with errors); {len(judged)} were already judged by {a.model} | {dst}")
+    if why:
+        print(f"stopped: the API refused the key, the billing or the access ({why[0]}); {skipped} not sent")
+    return 1 if bad or why else 0
 
 
 if __name__ == "__main__":

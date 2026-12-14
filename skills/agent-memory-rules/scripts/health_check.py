@@ -2,7 +2,7 @@
 # wallaby-agent-rules 1.4.5
 """health_check.py — weekly tidy-up check for projects using the memory system.
 
-Zero dependencies, Python 3.8+. Ten scans:
+Zero dependencies, Python 3.9+. Ten scans:
 
   1. Stray files in the project root beyond a whitelist.
   2. Generated artifacts (.zip/.tmp/.pyc/.log) at the top level of subdirectories.
@@ -48,7 +48,7 @@ import sys
 ROOT_WHITELIST = {
     "README.md", "AGENTS.md", "CLAUDE.md", "GEMINI.md", ".cursorrules",
     "MEMORY.md", "NOW.md", "INDEX.md", "LOG.md", "CHANGELOG.md",
-    "MAP.md", "CAPABILITIES.md", "FAILURES.md",
+    "MAP.md", "CAPABILITIES.md", "FAILURES.md", "PROPOSALS.md", "PROFILE.md",
     "LICENSE", "LICENCE", "LICENSE.md", "LICENSE.txt",
     "CONTRIBUTING.md", "CODE_OF_CONDUCT.md", "SECURITY.md",
     "Makefile", "Dockerfile", "docker-compose.yml",
@@ -70,8 +70,10 @@ SKIP_DIRS = {
 # Generated-artifact extensions that should not sit loose inside the project.
 ARTIFACT_EXTS = {".zip", ".tmp", ".pyc", ".log"}
 
-# .md files exempt from the INDEX.md registration check.
-INDEX_EXEMPT = {"INDEX.md", "CHANGELOG.md", "LICENSE.md"}
+# .md files exempt from the INDEX.md registration check. PROPOSALS.md is the trust-building queue and PROFILE.md the
+# user profile: both are memory files the tools write, not documents. Hidden folders (.claude/, .github/, .cursor/ ...)
+# hold tool settings, skills and templates, so their .md files are not registered either.
+INDEX_EXEMPT = {"INDEX.md", "CHANGELOG.md", "LICENSE.md", "PROPOSALS.md", "PROFILE.md"}
 
 # Scan 4: NOW.md entries idle longer than this are stale.
 STALE_DAYS = 30
@@ -159,8 +161,11 @@ def index_files(root):
     with open(index_path, "r", encoding="utf-8", errors="replace") as f:
         main = f.read()
     paths = [index_path]
+    real_root = os.path.realpath(root)
     for rel in sorted(set(_INDEX_PART_RX.findall(main))):
         part = os.path.join(root, rel)
+        if ".." in rel.split("/") or os.path.commonpath([real_root, os.path.realpath(part)]) != real_root:
+            continue  # INDEX/<part>.md lives under INDEX/; nothing outside the project is read through it
         if os.path.isfile(part):
             paths.append(part)
     return paths
@@ -183,7 +188,7 @@ def scan_unregistered_md(root):
             index_text += f.read() + "\n"
     findings = []
     for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
+        dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS and not d.startswith(".")]
         for name in sorted(filenames):
             if not name.lower().endswith(".md") or name in INDEX_EXEMPT:
                 continue

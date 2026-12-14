@@ -47,15 +47,19 @@ A client counts as used when its folder or file is in the project (`.claude/`, `
 - It never overwrites a file or an entry that is already there. If the existing `wallaby-memory` entry differs, or it cannot parse a config, it prints the entry and leaves the file alone.
 - Before it first changes an existing config, it keeps a copy next to it (`*.wallaby-backup`). `wallaby-memory restore` puts the copies back and removes the files it created.
 - It needs no model, API key or network. Running it twice changes nothing.
+- It never writes through a link that leads out of the project, and `restore` touches only the files this tool writes, whatever the manifest says.
+- It never runs or wires a script in `scripts/` that differs from every copy a wallaby-memory release shipped: `wallaby_memory_mcp.py`, `memory_governance.py`, `health_check.py` and `reconcile.py`. The client config runs the server, the server runs the governance CLI, and `doctor` runs all four, so a changed copy may be your own edit or code that came with someone else's repository. It lists the files and stops. Read them, then run again with `--trust-scripts`. The approval covers that run only and is not stored in the project, where a repository could ship a forged one.
 
 ## Commands
 
 ```
-wallaby-memory init     [--target DIR] [--hosts auto|none|LIST] [--dry-run]
-wallaby-memory connect  [--target DIR] [--hosts ...] [--dry-run]   # only the MCP part
-wallaby-memory doctor   [--target DIR]                             # the checks, including a handshake with the server
+wallaby-memory init     [--target DIR] [--hosts auto|none|LIST] [--dry-run] [--trust-scripts]
+wallaby-memory connect  [--target DIR] [--hosts ...] [--dry-run] [--trust-scripts]   # only the MCP part
+wallaby-memory doctor   [--target DIR] [--trust-scripts]          # the checks, including a handshake with the server
 wallaby-memory restore  [--target DIR]                             # undo what connect wrote
 ```
+
+`doctor` ends with `Doctor: PASS` when the setup works. When the weekly checks found something to tidy, it lists those lines first and says so on the PASS line.
 
 The client config starts the server with a Python that stays installed. Under `uvx` that is the interpreter its temporary environment was made from, so clearing the uv cache does not break the config.
 

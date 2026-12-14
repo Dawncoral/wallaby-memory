@@ -1,7 +1,7 @@
 <!-- wallaby-agent-rules 1.5.1 -->
 # Releasing wallaby-memory (for maintainers)
 
-Status: 1.5.0 published to PyPI and npm on 2026-12-11. 1.5.1 goes out through `release.yml` from the tag `v1.5.1`.
+Status: 1.5.1 published to PyPI and npm on 2026-12-15 through `release.yml`, the npm package with a provenance statement.
 
 ## Build
 
@@ -29,4 +29,4 @@ Offline. Writes the wheel, the sdist and the npm tarball to `extras/memory-cli/d
 2. Push a tag `vX.Y.Z` that matches the version in `npm/package.json`.
 3. `.github/workflows/release.yml` checks the tag against that version, runs the memory-cli tests and builds the three packages.
 4. Approve the run on GitHub. It waits in the `release` environment until you do, then publishes to PyPI and npm without a stored token, because both registries trust this workflow through OpenID Connect.
-5. If a publish step fails for a reason outside the workflow, such as a registry outage, run `release` by hand from the Actions tab. Pick the tag under "Use workflow from" and give the same tag as input: the `release` environment takes runs from `v*` tags only. The run builds from that tag and skips a registry that already has the version.
+5. If a publish step fails for a reason outside the workflow, such as a registry outage, run `release` by hand from the Actions tab. Pick the tag under "Use workflow from" and give the same tag as input: the `release` environment takes runs from `v*` tags only. The run builds from that tag and skips a registry that already has the version. If npm answers 404, open the package settings on npmjs.com: a trusted publisher whose status is Expired has to be deleted and set up again.

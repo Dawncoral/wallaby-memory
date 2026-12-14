@@ -77,15 +77,29 @@ class ReleaseMetadataTests(unittest.TestCase):
                 self.assertIn("version-%s-blue.svg" % release(), (ROOT / rel).read_text(encoding="utf-8"))
 
     def test_release_workflow_publishes_only_from_an_approved_tag(self):
-        """release.yml starts on a vX.Y.Z tag, its publish job waits in the release environment, and it uses no token."""
+        """release.yml starts on a vX.Y.Z tag, or by hand with an existing one, builds from that tag,
+        its publish job waits in the release environment, and it uses no token."""
         text = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
         trigger = text.split('"on":', 1)[1].split("\npermissions:", 1)[0]
-        self.assertEqual(trigger.split(), ["push:", "tags:", '["v*"]'])
+        self.assertEqual(trigger.split()[:3], ["push:", "tags:", '["v*"]'])
+        self.assertEqual([w for w in trigger.split()[3:] if w.endswith(":")],
+                         ["workflow_dispatch:", "inputs:", "tag:", "description:", "required:"])
         build, publish = text.split("\n  publish:\n", 1)
+        self.assertIn("grep -Eq '^v[0-9]+[.][0-9]+[.][0-9]+$'", build)
+        self.assertIn("ref: refs/tags/${{ env.TAG }}", build)
         self.assertIn("\n    environment: release\n", publish)
         self.assertIn("\n      id-token: write\n", publish)
         self.assertNotIn("id-token", build)
         self.assertNotIn("secrets.", text)
+
+    def test_release_workflow_can_finish_a_publish_that_failed_part_way(self):
+        """A rerun skips a registry that already has the version, and the npm tarball path starts with ./:
+        without it, npm reads dist-npm/<file> as a GitHub repository and refuses it (v1.5.1, 2026-12-15)."""
+        publish = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8").split("\n  publish:\n", 1)[1]
+        self.assertIn("skip-existing: true", publish)
+        self.assertIn("registry.npmjs.org/wallaby-memory/${TAG#v}", publish)
+        self.assertIn("npm publish ./dist-npm/", publish)
+        self.assertNotIn("npm publish dist-npm/", publish)
 
     def test_changelog_dates_the_current_release(self):
         """A published release has a date in its CHANGELOG header. Work not released yet sits above it under "## Unreleased"."""

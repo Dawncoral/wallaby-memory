@@ -3,6 +3,10 @@
 
 All notable changes to wallaby-memory, called wallaby-agent-rules before 1.5.0. This project versions by marker comment: every user-facing file carries a first-line `<!-- wallaby-agent-rules vX -->`, and the marker keeps the old name.
 
+## Unreleased
+
+- **Release workflow.** `release.yml` now publishes `./dist-npm/…` to npm. Without the `./`, npm read the path as a GitHub repository and refused it, so the 1.5.1 run stopped after PyPI. The workflow can also be run by hand with an existing tag. It builds from that tag and skips a registry that already has the version.
+
 ## 1.5.1 — 2026-12-15
 
 **A safety release.** A repository you clone can no longer make `wallaby-memory init` or `doctor` run its own scripts. Paths stay inside the project, and redaction catches more keys. The Memory MCP server is now 0.5.4.

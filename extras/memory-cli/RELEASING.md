@@ -29,4 +29,4 @@ Offline. Writes the wheel, the sdist and the npm tarball to `extras/memory-cli/d
 2. Push a tag `vX.Y.Z` that matches the version in `npm/package.json`.
 3. `.github/workflows/release.yml` checks the tag against that version, runs the memory-cli tests and builds the three packages.
 4. Approve the run on GitHub. It waits in the `release` environment until you do, then publishes to PyPI and npm without a stored token, because both registries trust this workflow through OpenID Connect.
-5. If a publish step fails, fix the workflow on `main`, then run `release` by hand from the Actions tab with the same tag. It builds from that tag and skips a registry that already has the version.
+5. If a publish step fails for a reason outside the workflow, such as a registry outage, run `release` by hand from the Actions tab. Pick the tag under "Use workflow from" and give the same tag as input: the `release` environment takes runs from `v*` tags only. The run builds from that tag and skips a registry that already has the version.

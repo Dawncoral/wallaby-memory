@@ -3,8 +3,9 @@ name: release
 # Publishes wallaby-memory to PyPI and npm when a tag vX.Y.Z is pushed.
 # No tokens: PyPI and npm trust this workflow through OpenID Connect.
 # The publish job waits in the "release" environment until the owner approves it.
-# Run it by hand with an existing tag to finish a publish that failed part way:
-# it builds from that tag, and a registry that already has the version is skipped.
+# To finish a publish that failed part way, run it by hand from a vX.Y.Z tag with that tag
+# as input: the release environment takes runs from v* tags only. It builds from the input
+# tag, and a registry that already has the version is skipped.
 
 "on":
   push:

@@ -5,7 +5,7 @@ All notable changes to wallaby-memory, called wallaby-agent-rules before 1.5.0. 
 
 ## Unreleased
 
-- **Release workflow.** `release.yml` now publishes `./dist-npm/…` to npm. Without the `./`, npm read the path as a GitHub repository and refused it, so the 1.5.1 run stopped after PyPI. The workflow can also be run by hand with an existing tag. It builds from that tag and skips a registry that already has the version.
+- **Release workflow.** `release.yml` now publishes `./dist-npm/…` to npm. Without the `./`, npm read the path as a GitHub repository and refused it, so the 1.5.1 run stopped after PyPI. A rerun now skips a registry that already has the version, and the workflow can be run by hand from a tag.
 
 ## 1.5.1 — 2026-12-15
 

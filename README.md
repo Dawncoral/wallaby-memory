@@ -1,10 +1,10 @@
-<!-- wallaby-agent-rules 1.5.0 -->
+<!-- wallaby-agent-rules 1.5.1 -->
 # wallaby-memory
 
 **AI remembers, you find.** Long-term memory for your coding agent in plain Markdown files, and a map of the project for you.
 
 [![CI](https://github.com/Dawncoral/wallaby-memory/actions/workflows/quickstart.yml/badge.svg)](https://github.com/Dawncoral/wallaby-memory/actions/workflows/quickstart.yml)
-[![Version](https://img.shields.io/badge/version-1.5.0-blue.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.5.1-blue.svg)](CHANGELOG.md)
 [![License: MIT + Commons Clause](https://img.shields.io/badge/License-MIT%20%2B%20Commons%20Clause-yellow.svg)](LICENSE)
 
 <img src="docs/tell-it-once.gif" width="792" alt="An animation. From Monday to Thursday you tell your coding agent the same thing, more sharply each day: use CSV for exports, not XLSX. On Friday, with wallaby-memory, the agent answers: Using CSV, as decided on Jan 5, and cites MEMORY.md.">

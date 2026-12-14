@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# wallaby-agent-rules 1.5.0 (memory-cli)
+# wallaby-agent-rules 1.5.1 (memory-cli)
 """wallaby_memory.py — one command to set up wallaby-memory in a project.
 
   wallaby-memory init      [--target DIR] [--hosts auto|none|claude,cursor,...] [--dry-run] [--trust-scripts]
@@ -41,7 +41,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-VERSION = "1.5.0"
+VERSION = "1.5.1"
 HERE = Path(__file__).resolve().parent
 REPO_ROOT = HERE.parents[1]
 QUICKSTART_DIR = REPO_ROOT / "extras" / "memory-governance"
@@ -82,15 +82,16 @@ PROJECT_SCRIPTS = {
 # sha256 (first 16 hex digits, CRLF read as LF) of every earlier version of those four files.
 # test_an_earlier_release_of_the_scripts_is_recognized fails until the files of this version are listed here too.
 KNOWN_SCRIPT_HASHES = frozenset("""
-053ae9d1d7ec9989 222f45997b949bcc 280d89e5f293dcc0 2895507f0b1df166 333c57b07cb00545 3f2c26a12cb651c3
-40d4a1acffa69c36 4170687e7cbe3bf1 4205cc1906d71f72 430fcdf6507114ab 493c5fece0628aa9 52a3b81dffcb055c
-53107b4cb8ccf4a9 550383e0a7a01fd6 574a4fb46239ff03 5e6c42d7974a1f49 64b634e19068c0b6 6ba3550ca1b3a0e6
-6d387d824dddcdb4 6d726fe479ada601 6f1ebc0b01180f17 79b8f4041aa2c167 7b232791aeb2ec2e 83074e2b8c10ca2e
-840309163126de0e 894124a070c1badd 8c9f074c640fdde5 958d2459581bc40a 9ad3687433589900 9b20e560b9ba2f0e
-a38bca5772f3c70a a44bd134e8c7ebdd a7b6bec50c564132 a81c5c25685e7360 ae4092b5b577fff0 b00987b7c1a0824f
-b19d50153da2eea0 c1383d78505b3ee6 c6e5ab87fdc4959c c9746205689e5213 cfbec45adf75522b d168e2c84af9ac49
-d2c684dc45994eb8 d7f8fc1908c87af7 daee09830ba4b3fd e0abeaf7accafaa0 e0e0e8b4d8ba1751 e264dd11d597d1cb
-eb01f0ffa61a42dc ec3b6daea79a8feb ef9273b4fb5f7d6e f3b28145eead4302
+02686d0af572a202 053ae9d1d7ec9989 222f45997b949bcc 280d89e5f293dcc0 2895507f0b1df166 333c57b07cb00545
+3f2c26a12cb651c3 40d4a1acffa69c36 4170687e7cbe3bf1 4205cc1906d71f72 430fcdf6507114ab 4337160f6941d35d
+493c5fece0628aa9 52a3b81dffcb055c 53107b4cb8ccf4a9 550383e0a7a01fd6 574a4fb46239ff03 5e6c42d7974a1f49
+64b634e19068c0b6 6ba3550ca1b3a0e6 6d387d824dddcdb4 6d726fe479ada601 6f1ebc0b01180f17 79b8f4041aa2c167
+7b232791aeb2ec2e 83074e2b8c10ca2e 840309163126de0e 894124a070c1badd 8c9f074c640fdde5 958d2459581bc40a
+9ad3687433589900 9b20e560b9ba2f0e a38bca5772f3c70a a44bd134e8c7ebdd a7b6bec50c564132 a81c5c25685e7360
+ae4092b5b577fff0 b00987b7c1a0824f b19d50153da2eea0 c1383d78505b3ee6 c6e5ab87fdc4959c c78ffea5b2ea80e2
+c9746205689e5213 cfbec45adf75522b d168e2c84af9ac49 d2c684dc45994eb8 d7f8fc1908c87af7 daee09830ba4b3fd
+e0abeaf7accafaa0 e0e0e8b4d8ba1751 e264dd11d597d1cb eb01f0ffa61a42dc ec3b6daea79a8feb ef9273b4fb5f7d6e
+f3b28145eead4302 fcb2ac9a26699aee
 """.split())
 
 # host -> (project-level config path, format, markers that show the project uses this host)

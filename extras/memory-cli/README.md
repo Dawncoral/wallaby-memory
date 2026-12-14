@@ -1,4 +1,4 @@
-<!-- wallaby-agent-rules 1.5.0 -->
+<!-- wallaby-agent-rules 1.5.1 -->
 # wallaby-memory
 
 One command sets up [wallaby-memory](https://github.com/Dawncoral/wallaby-memory) in a project: plain Markdown memory files, a governance CLI, and a local MCP server that your coding agent can call.

@@ -1,6 +1,6 @@
 {
   "name": "wallaby-memory",
-  "version": "1.5.0",
+  "version": "1.5.1",
   "description": "One command to give a project's AI a long-term memory: Markdown memory files, a governance CLI and a local MCP server, wired into the project's client configs. Needs Python 3.9 or newer.",
   "bin": {
     "wallaby-memory": "bin/wallaby-memory.js"

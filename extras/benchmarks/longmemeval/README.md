@@ -1,4 +1,4 @@
-<!-- wallaby-agent-rules 1.5.0 -->
+<!-- wallaby-agent-rules 1.5.1 -->
 # LongMemEval-S with the Memory MCP
 
 Rerun LongMemEval-S, the benchmark of 500 questions about a user's past chats, with the same layout and the same two tools our runs used. You bring API keys for the reader and the judge; the kit does the rest. Four scripts, standard library only.

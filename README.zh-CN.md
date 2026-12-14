@@ -1,10 +1,10 @@
-<!-- wallaby-agent-rules 1.5.0 -->
+<!-- wallaby-agent-rules 1.5.1 -->
 # wallaby-memory（中文版）
 
 **AI 记得住，你找得到。** 给 AI 编码助手的长期记忆，存成纯 Markdown 文件；也给你自己一张项目地图。
 
 [![CI](https://github.com/Dawncoral/wallaby-memory/actions/workflows/quickstart.yml/badge.svg)](https://github.com/Dawncoral/wallaby-memory/actions/workflows/quickstart.yml)
-[![Version](https://img.shields.io/badge/version-1.5.0-blue.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.5.1-blue.svg)](CHANGELOG.md)
 [![License: MIT + Commons Clause](https://img.shields.io/badge/License-MIT%20%2B%20Commons%20Clause-yellow.svg)](LICENSE)
 
 <img src="docs/tell-it-once.gif" width="792" alt="动画：周一到周四，你每天都对编码助手重复同一句话，一次比一次急：导出用 CSV，别用 XLSX。周五装上 wallaby-memory 后，助手自己回答：按 1 月 5 日的决定用 CSV，并注明出处 MEMORY.md。">

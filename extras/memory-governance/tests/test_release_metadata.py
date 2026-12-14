@@ -19,13 +19,13 @@ def constant(rel: str, name: str) -> str:
 
 class ReleaseMetadataTests(unittest.TestCase):
     def test_quickstart_and_health_check_markers(self):
-        """A marker moves only when its file changes: quickstart.py changed in 1.5.0, health_check.py last in 1.4.5."""
+        """A marker moves only when its file changes: quickstart.py changed in 1.5.0, health_check.py and reconcile.py in 1.5.1."""
         for rel, ver in (
             ("extras/memory-governance/quickstart.py", "1.5.0"),
-            ("templates/health_check.py", "1.4.5"),
-            ("skills/agent-memory-rules/scripts/health_check.py", "1.4.5"),
-            ("templates/reconcile.py", "1.5.0"),
-            ("skills/agent-memory-rules/scripts/reconcile.py", "1.5.0"),
+            ("templates/health_check.py", "1.5.1"),
+            ("skills/agent-memory-rules/scripts/health_check.py", "1.5.1"),
+            ("templates/reconcile.py", "1.5.1"),
+            ("skills/agent-memory-rules/scripts/reconcile.py", "1.5.1"),
         ):
             with self.subTest(path=rel):
                 self.assertIn("# wallaby-agent-rules " + ver, (ROOT / rel).read_text(encoding="utf-8").splitlines()[:3])
@@ -109,14 +109,14 @@ class ReleaseMetadataTests(unittest.TestCase):
                 self.assertTrue(text.startswith("<!-- wallaby-agent-rules %s -->" % ver))
                 self.assertIn(fingerprint % ver, text)
                 self.assertIn(layout % ver, text)
-        self.assertIn("scripts/reconcile.py exists with a marker older than 1.5.0",
+        self.assertIn("scripts/reconcile.py exists with a marker older than 1.5.1",
                       (ROOT / "PROMPT.md").read_text(encoding="utf-8"))
-        self.assertIn("scripts/reconcile.py 的版本标记早于 1.5.0", (ROOT / "PROMPT.zh-CN.md").read_text(encoding="utf-8"))
+        self.assertIn("scripts/reconcile.py 的版本标记早于 1.5.1", (ROOT / "PROMPT.zh-CN.md").read_text(encoding="utf-8"))
 
     def test_upgrade_prompt_offers_current_health_check(self):
-        self.assertIn("health_check.py exists with a marker older than 1.4.5",
+        self.assertIn("health_check.py exists with a marker older than 1.5.1",
                       (ROOT / "PROMPT.md").read_text(encoding="utf-8"))
-        self.assertIn("scripts/health_check.py 的版本标记早于 1.4.5",
+        self.assertIn("scripts/health_check.py 的版本标记早于 1.5.1",
                       (ROOT / "PROMPT.zh-CN.md").read_text(encoding="utf-8"))
         self.assertIn("worktrees whose `.git` is a file",
                       (ROOT / "CHANGELOG.md").read_text(encoding="utf-8"))

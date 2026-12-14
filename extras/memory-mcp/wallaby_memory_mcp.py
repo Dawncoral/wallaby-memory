@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""wallaby_memory_mcp.py — the file memory as an MCP server (0.5.3, ships with wallaby-memory 1.5.0).
+"""wallaby_memory_mcp.py — the file memory as an MCP server (0.5.4, ships with wallaby-memory 1.5.1).
 
 The memory stays what it is: MEMORY.md, NOW.md, INDEX.md, LOG.md (and PROPOSALS.md for the trust-
 building queue) as plain Markdown in the project. This server is an optional second door to the same
@@ -73,10 +73,10 @@ import tempfile
 import time
 
 SERVER_NAME = "wallaby-memory-mcp"
-SERVER_VERSION = "0.5.3"
+SERVER_VERSION = "0.5.4"
 ORIGIN = ""  # --origin: the work this session does (for example a task id); added to every proposal
 CLIENT = ""  # the MCP client's name from `initialize`; the event log records it as the actor of each write
-RULES_VERSION = "1.5.0"  # the wallaby-memory release this server ships with; test_release_metadata checks it
+RULES_VERSION = "1.5.1"  # the wallaby-memory release this server ships with; test_release_metadata checks it
 CORE_FORMAT = "1.0.1"    # newest first-line marker on MEMORY.md / NOW.md / INDEX.md / LOG.md in that release
 PROTOCOL = "2024-11-05"
 

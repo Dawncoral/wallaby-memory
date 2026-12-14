@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# wallaby-agent-rules 1.5.0
+# wallaby-agent-rules 1.5.1
 """reconcile.py — weekly consistency audit between the dated log and current state.
 
 Zero dependencies, Python 3.9+. Two scans:

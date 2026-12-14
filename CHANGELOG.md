@@ -1,9 +1,11 @@
-<!-- wallaby-agent-rules 1.5.0 -->
+<!-- wallaby-agent-rules 1.5.1 -->
 # Changelog
 
 All notable changes to wallaby-memory, called wallaby-agent-rules before 1.5.0. This project versions by marker comment: every user-facing file carries a first-line `<!-- wallaby-agent-rules vX -->`, and the marker keeps the old name.
 
-## Unreleased
+## 1.5.1 — 2026-12-15
+
+**A safety release.** A repository you clone can no longer make `wallaby-memory init` or `doctor` run its own scripts. Paths stay inside the project, and redaction catches more keys. The Memory MCP server is now 0.5.4.
 
 - **Windows: a writer waits while another deletes the lock.** When one writer deleted its lock file just as another tried to create it, Windows answered "Permission denied" instead of "file exists", and the second writer stopped with an error instead of waiting. It now waits and tries again, as it does for a lock that is held. On other systems a permission error is still reported at once. Every command that writes under a `.memory` lock, such as `id take`, gets the fix. CI showed it as an occasional Windows failure of `test_parallel_takes_never_collide`. The writer that stopped had written nothing, so no number was given twice.
 - **README demo.** The terminal demo in the README now opens on the finished run, so a visitor sees the whole output before the replay. It colors CREATE, KEEP, the client tags, DOCTOR OK and PASS. It also folds two groups of hint lines that the steps inside `init` print, and a dim row marks each fold with the number of lines it holds. Every other line is as recorded.
@@ -18,6 +20,12 @@ All notable changes to wallaby-memory, called wallaby-agent-rules before 1.5.0. 
 - **Codex entries written another way are left alone.** `connect` now recognizes a `wallaby-memory` entry in `.codex/config.toml` written as a dotted key or an inline table, and leaves the file as it is, as it does for any entry already there.
 - **LongMemEval kit: the answers are out of the reader's reach.** `prepare.py` puts each question's answer and evidence labels in `ws/_answer_keys/`, outside every project the reader can open, and `memory_section` reads only `history.md`. `run.py` refuses a workspace that an earlier `prepare.py` made, and asks you to prepare it again. In the 37 answer logs we keep, with 91,510 tool calls, no call opened `question.json`, and all 1,568 `memory_section` calls of the 2026-12-10 run read `history.md`. The logs of the run behind the published 96.0% are not among the 37. `judge.py` now counts a verdict only for the judge model that gave it, so a new judge judges every answer again. It keeps an empty reply as an error and sends it again next time, and a refused key or billing stops the run. `report.py --judge <model>` counts one judge, and the report says when more than one is on file. The raw files of the 2026-12-10 run are in `extras/benchmarks/longmemeval/results/opus-5.5-kit-2026-12-10/`. The cost table in the kit's README mixed two runs; it now gives the 2026-12-10 run: $36.90 for 500 answers and $6.61 for the retry of 18.
 - **Docs.** The scripts say Python 3.9+, the oldest version CI runs. The Memory MCP README no longer gives a fixed count of smoke checks and no longer calls `memory_check` read-only. Both READMEs say how to treat `scripts/` and client configs in a repository you did not write.
+
+### Migrating from 1.5.0
+
+Nothing in your memory files changes.
+
+A project set up with 1.5.0 keeps working: 1.5.1 recognizes the 1.5.0 scripts, so `init` and `doctor` run as before. `init` does not replace a script that is already there, so the project keeps the 1.5.0 copies until you swap them. To swap them, move `wallaby_memory_mcp.py`, `memory_governance.py`, `health_check.py` and `reconcile.py` out of `scripts/`, then run `uvx wallaby-memory init` (or `npx wallaby-memory init`) again. It puts the 1.5.1 copies in their place, leaves the client configs and `.memory/` as they are, and ends with `Doctor: PASS`. If you changed one of those scripts yourself, `init` and `doctor` now stop and list it. Add `--trust-scripts` to go ahead; that approval covers one run.
 
 ## 1.5.0 — 2026-12-11
 

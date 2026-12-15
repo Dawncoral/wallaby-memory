@@ -1,7 +1,7 @@
 <!-- wallaby-agent-rules 1.5.1 -->
 # Releasing wallaby-memory (for maintainers)
 
-Status: 1.5.1 published to PyPI and npm on 2026-12-15 through `release.yml`, the npm package with a provenance statement.
+Status: 1.5.2 published to PyPI and npm on 2026-12-15 through `release.yml`, the npm package with a provenance statement.
 
 ## Build
 

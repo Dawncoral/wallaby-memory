@@ -383,7 +383,9 @@ class InterpreterTests(Base):
         it passes as long as its interpreter can start the server; once that interpreter is gone, it fails."""
         other = Path(tempfile.mkdtemp(prefix="wm-py-"))
         self.addCleanup(lambda: shutil.rmtree(other, ignore_errors=True))
-        alias = other / "python3"
+        # Same suffix as the running interpreter: on Windows, shutil.which on Python 3.12 only accepts a file
+        # whose extension is in PATHEXT, and a real interpreter there is always python.exe.
+        alias = other / ("python3" + Path(sys.executable).suffix)
         try:
             alias.symlink_to(sys.executable)
         except (OSError, NotImplementedError) as e:

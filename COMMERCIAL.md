@@ -1,4 +1,4 @@
-<!-- wallaby-agent-rules 1.5.3 -->
+<!-- wallaby-agent-rules 1.5.4 -->
 # Commercial support
 
 wallaby-memory is open source under the [Apache License 2.0](LICENSE). You may use, change and ship it, in commercial products and services too. Keep the license and the [NOTICE](NOTICE) file with the copies you pass on. The license does not cover the Wallaby name or logo.

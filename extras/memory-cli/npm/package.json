@@ -1,6 +1,6 @@
 {
   "name": "wallaby-memory",
-  "version": "1.5.3",
+  "version": "1.5.4",
   "description": "One command to give a project's AI a long-term memory: Markdown memory files, a governance CLI and a local MCP server, wired into the project's client configs. Needs Python 3.9 or newer.",
   "mcpName": "io.github.Dawncoral/wallaby-memory",
   "bin": {

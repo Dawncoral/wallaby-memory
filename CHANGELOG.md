@@ -19,6 +19,10 @@ All notable changes to wallaby-memory, called wallaby-agent-rules before 1.5.0. 
 - **The README quotes one benchmark run, the one whose raw files are in this repository**, with Claude Opus 5.5 as the reader. It also starts the paths with `init` and leaves the notes for each release to this changelog.
 - **macOS CI runs Python 3.9 only**, the version its Command Line Tools ship. Linux and Windows still run 3.9 and 3.12. With two macOS jobs per workflow, one sometimes waited for a runner until GitHub cancelled it, and the required check failed.
 
+### Migrating from 1.5.3
+
+Nothing in your memory files changes, and 1.5.4 recognizes the scripts of every earlier release. To take the new server and governance CLI, move `wallaby_memory_mcp.py` and `memory_governance.py` out of `scripts/`, then run `uvx wallaby-memory init` or `npx wallaby-memory init` again. `health_check.py` and `reconcile.py` did not change.
+
 ## 1.5.3 — 2026-12-15
 
 **Apache-2.0, a listing in the MCP Registry, and fixes from a third outside review.** The Memory MCP server is now 0.5.6.

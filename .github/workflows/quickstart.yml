@@ -85,3 +85,16 @@ jobs:
 
       - name: Hot reload (POSIX; explicit skip on Windows)
         run: python extras/hot_reload_test.py
+
+  # One check that branch protection can require: it passes only when every job above passed.
+  quickstart-ok:
+    name: quickstart ok
+    needs: quickstart
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      RESULT: ${{ needs.quickstart.result }}
+    steps:
+      - name: Every quickstart job passed
+        run: test "$RESULT" = success

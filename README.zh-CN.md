@@ -72,10 +72,8 @@ python3 extras/memory-governance/quickstart.py --target /path/to/your-project mc
 
 LongMemEval-S 有 500 道题，每道题配一段和同一个用户的长聊天历史。我们的测试包把每段历史写成一个 Markdown 文件，一场聊天一条带日期的条目，再让作答模型用 Memory MCP 的两个读取工具去查：先 `memory_locate`，再 `memory_section`。所以这个基准测的是读取一侧，也就是按词从长文件里找到事实。它不测写入一侧，而这个仓库的大部分内容都在写入一侧：什么该进 `MEMORY.md`、收工仪式、每周检查。
 
-- **可以自己复测，原始文件都在仓库里**：2026-12-10，作答 Claude Opus 5.5，判分 Kimi K3.1 Pro，用官方判分提示词，第一遍 **482/500（96.4%）**。判错的 18 道再答一遍后 494/500；其中通过的 12 道里，有 2 道是判分模型改了主意，答案并没变。那次开着放宽（见[局限](#局限)）。只跑了一次，按列表价估算约 44 美元。测试包、答案和判分记录：[`extras/benchmarks/longmemeval/`](extras/benchmarks/longmemeval/)。
-- **早先发表的一次**：96.0%，作答 Kimi K3.1 Pro，判分 GPT-4o，对答错的题做过两轮重试，用的是更早版本的读取工具。原始文件不在这个仓库里。同一次工作里有 162 道题的对照：把每道题的整段历史直接放进提示词；改用工具读取后，按 Moonshot 刊例价算，成本低 84%。[方法与边界](https://wallabytoken.com/blog/p/longmemeval-s-kimi-k31-pro)。
-
-两次的作答模型和判分模型都不同，两个数不能直接比。上面的离线示例是冒烟验证，不是基准本身。
+- **作答 Claude Opus 5.5，原始文件都在仓库里，可以自己复测**：2026-12-10，判分 Kimi K3.1 Pro，用官方判分提示词，第一遍 **482/500（96.4%）**。判错的 18 道再答一遍后 494/500；其中通过的 12 道里，有 2 道是判分模型改了主意，答案并没变。那次开着放宽（见[局限](#局限)）。只跑了一次，按列表价估算约 44 美元。测试包、答案和判分记录：[`extras/benchmarks/longmemeval/`](extras/benchmarks/longmemeval/)。
+早先还有一次以 Kimi K3.1 Pro 作答的测试，[写在我们的博客上](https://wallabytoken.com/blog/p/longmemeval-s-kimi-k31-pro)。它的原始文件不在这个仓库里，所以这里不引用它的数字。上面的离线示例是冒烟验证，不是基准本身。
 
 ## 局限
 
@@ -98,9 +96,13 @@ LongMemEval-S 有 500 道题，每道题配一段和同一个用户的长聊天�
 
 ## 开始——选一条路
 
-两条路都是一段提示词，粘给你项目里的 AI 即可。全文在 [PROMPT.zh-CN.md](PROMPT.zh-CN.md)（英文原版：[PROMPT.md](PROMPT.md)）。
+**⚡ 一条命令**——记忆文件、Memory MCP 服务器和各客户端的项目配置一次装好，同本页开头：
 
-**🚀 一键，约 30 秒**——全部默认（个人开发者、代码项目、信任培养模式开），零提问：
+```bash
+uvx wallaby-memory init      # 或：npx wallaby-memory init
+```
+
+**🚀 改用提示词，约 30 秒**——由 AI 自己写出记忆文件，不用先装任何东西，也不装 MCP 服务器。全文在 [PROMPT.zh-CN.md](PROMPT.zh-CN.md)（英文原版：[PROMPT.md](PROMPT.md)）。一键版全部默认（个人开发者、代码项目、信任培养模式开），零提问：
 
 ```
 抓取 https://raw.githubusercontent.com/Dawncoral/wallaby-memory/main/PROMPT.zh-CN.md
@@ -129,7 +131,7 @@ python3 scripts/memory_governance.py doctor
 
 | 文件 | 职责 |
 |---|---|
-| `AGENTS.md`（或按你的工具用 `CLAUDE.md` / `.cursorrules`） | 入口——告诉 AI 每次开工先读记忆 |
+| `AGENTS.md`（或按你的工具用 `CLAUDE.md` / `GEMINI.md`） | 入口——告诉 AI 每次开工先读记忆 |
 | `MEMORY.md` | 长期记忆：永久事实、关键决策、铁规矩 |
 | `NOW.md` | 当前状态：正在做的事、最近碰过的 |
 | `INDEX.md` | 项目地图：一个文件一行——首版由 AI 当场扫描你的项目生成。管辖范围：文档与知识文件；代码文件归 git 与 CHANGELOG 管，索引不重复 git 的活 |
@@ -140,27 +142,7 @@ python3 scripts/memory_governance.py doctor
 
 安装完成的那一刻，你会看着 AI 扫完你的项目并交出第一份 `INDEX.md`——「你找得到」当场兑现。
 
-**1.4.6 新增**：明确、单点、只读的事实、状态或编号记录可走快车道——定位后只读所属一节，最多两次读取。开放工作仍保留 MEMORY.md + NOW.md 稳定前缀；高风险工作只叠加相关权限、红线、SOP、实证与人工批准，不因风险本身全量读取。现有记忆文件无需迁移。详见[更新日志](CHANGELOG.md)。
-
-**1.4.5 新增**：离线首次成功包不需要模型或 API key，就能安装并验证完整示例。几个 agent 共用的规则只在一个源块里写一份，`rules sync` 把它复制进各家的入口文件，`AGENTS.md`、`CLAUDE.md` 等不会再各写各的；哪份副本走样了，`doctor` 会报出来。`memory_read` 末尾带一小段状态，agent 开工调一次就够。Memory 与 Skill Forge 两个 MCP 在 macOS／Linux 上会在代码更新后的下一次请求换用新版；已有进程第一次仍需先重连一次。
-
-**1.4.4 新增**：入口更少，一次查询就能看到最新状态。`doctor` 一条命令跑完所有检查，包括每周脚本。`memory_locate` 会带回一个主题在 NOW.md、MEMORY.md、LOG.md 里最新的几行，agent 说做完了之前先查一下。可选的 PROFILE.md 记录怎么和用户合作，只收用户自己说的话，并且要用户点头。目标可以编号，工作记录可以指向它。详见[更新日志](CHANGELOG.md)。
-
-**1.4.3 新增**：[记忆治理包](extras/memory-governance/)把能力表、地图、传导检查和记忆文件接到一起。`route` 为一次改动出一张约 2 KB 的卡：能复用什么、碰到地图上哪些组件、要同步哪些面、走轻档还是重档，以及只列改动路径所依赖的前提。`audit` 查漏登和失效条目，`map sync` 让 MAP.md 里的机器区保持最新，`split` 把 LOG.md 已结束的月份切成分卷；MEMORY.md 和 INDEX.md 的拆分要你确认才执行，每次分裂都能回滚。`audit` 还会量 agent 加载的说明文件：第一次运行自动记下基线，之后超了就提示，并指出跨文件重复的规则；只报告，不拦截。另有可选的[记忆 MCP 服务器](extras/memory-mcp/)，给读不到入口文件的 agent 用同一套文件，九个工具，38 项冒烟自检。一次改动现在只要两条命令：改之前 `route --record`，改完 `verify`。`write` 往记忆文件里加一行并先做检查，已有的行一个字节都不动。`events` 把每次写入连同是哪个 agent 写的记下来；`id` 给每条决定、失败记录和回执发号，同一台机器上不会有两个 agent 拿到同一个号。从 1.4.0、1.4.1 或 1.4.2 升级只替换命令行这一个文件，其他文件都不变。
-
-**1.4.2 新增**：治理 CLI 无损升级。`upgrade` 默认只预览并拒绝降级，`--apply` 会先备份再只替换 CLI；新 CLI 必须能启动并报告预期版本，否则自动恢复旧脚本。记忆文件、配置、回执和其他项目文件均不受影响。
-
-**1.4.1 新增**：[《周轧差创建指南》](extras/memory-governance/WEEKLY_RECONCILE.md)把检查变成可重复的复核流程：确定范围、机械扫描、小样本语义复核、前提与矛盾检查、责任人分配，以及一页报告模板。
-
-**1.4.0 新增**：[记忆治理包](extras/memory-governance/)把变更传导变成可执行检查。九类事件映射到必触面，前提失败返回非零退出码，矛盾历史只追加，旧引用或未读文件仍在时验收回执不能转绿。三个可选模板 [MAP.md](templates/MAP.md)、[CAPABILITIES.md](templates/CAPABILITIES.md)、[FAILURES.md](templates/FAILURES.md) 和 [10 个脱敏失败示例](examples/FAILURES.example.md)让系统更容易交接。收工流程现在要求 LOG.md 与 NOW.md 在同一动作里更新。现有安装继续有效，每项新增都可单独采用。见 [1.3 到 1.4 升级卡](upgrade/1.3-to-1.4.md)。
-
-**1.3.0 新增**：Skill Forge——同一治理思想，上移一层。记忆体系管 AI *记得什么*；[Skill Forge](extras/skill-forge/) 管它*会做什么*：技能从需求推导起步（带高危确认清单），按实测过的规格生成，再靠技能自己写故障台账持续纠偏。三种形态同一协议——MCP 服务器、即贴即用提示词包、可安装技能。装进你项目的文件没有任何变化；它是 `extras/` 下的独立工具包。
-
-**1.1.0 新增**：三项卫生加固，全部来自我们在自己业务里跑这套系统记下的失败形态——MEMORY 老化（软上限约 150 行带日期条目或约 8k 估算 token，token 估算对中文按字加权；超上限后闲置 30 天以上的事实在收工时降级进 LOG.md，低于上限则完全静默）、密钥卫生扫（被 git 追踪的凭证文件与常见密钥模式会被抓到，占位符不误报；它只是提醒，不是保险网——让密钥远离 git 靠的是习惯，不是一道闸）、提交沉默检测（有 git 提交而 NOW.md/LOG.md 里没有对应记录，当场显形）。另：INDEX.md 管辖范围写明（管文档与知识文件——代码归 git 管），并附 `extras/pre-commit.sample` 可选钩子样件给想要强制的人。它刻意只是样件：检出加节奏才是系统本体，阻断式钩子第一次烦到人就会被 `--no-verify` 绕过。
-
-**v4.1 新增**：代码版本记忆模块（条件挂载——问卷会问你这个项目是否涉及写代码，涉及才装）+ 完整中文版。
-
-**v4 新增**：信任培养模式（前两周记忆写入需批准——默认开、问卷一题、到期自动结束）+ 工具接入矩阵与每工具一张卡（[templates/integrations/](templates/integrations/)）+ 起用 GitHub Releases。
+每一版改了什么、怎么迁移：见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 你的工具怎么接
 
@@ -214,7 +196,7 @@ python3 scripts/memory_governance.py doctor
 - [`skills/agent-memory-rules/`](skills/agent-memory-rules/)——整套系统打包成可安装的 agent 技能（SKILL.md + 两个检查脚本），适配 Hermes 及任何认 SKILL.md 约定的工具。
 - [`extras/skill-forge/`](extras/skill-forge/)——Skill Forge：技能本身的生命周期治理。需求推导、按实测规格生成、故障台账、优化回路——MCP 服务器、提示词包、SKILL.md 技能三种形态。
 - [`upgrade/`](upgrade/)——版本间的一页升级卡。
-- [`COMMERCIAL.md`](COMMERCIAL.md)——商用授权：什么免费、什么要授权、怎么联系。
+- [`COMMERCIAL.md`](COMMERCIAL.md)——商业支持：这个仓库之外我们还提供什么、怎么联系。
 - [`templates/v1/`](templates/v1/)——v1 起始模板：带 token 预算的 `AGENTS.md` 和三层结构的 `MEMORY.md`。仍然能用；`init` 建的是现在的结构。
 - [`examples/`](examples/)——填好的 MEMORY / NOW / INDEX 示例，另有 10 个脱敏合成失败条目。
 

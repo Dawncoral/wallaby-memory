@@ -73,7 +73,7 @@ The client config starts the server with a Python that stays installed. Under `u
 
 ## DeepSeek Harness
 
-The npm package is also a plugin bundle for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (`dsh`). Create the memory files, then install the bundle into a profile:
+From 1.5.4, the npm package is also a plugin bundle for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (`dsh`). Create the memory files, then install the bundle into a profile:
 
 ```sh
 npx wallaby-memory init --hosts none     # the memory files only; drop --hosts none to wire other clients too

@@ -3,6 +3,13 @@
 
 All notable changes to wallaby-memory, called wallaby-agent-rules before 1.5.0. This project versions by marker comment: every user-facing file carries a first-line `<!-- wallaby-agent-rules vX -->`, and the marker keeps the old name.
 
+## Unreleased
+
+- **CodeQL** reads the Python, the JavaScript and the workflows on each pull request, each push to `main` and once a week.
+- **`main` takes changes only through pull requests whose checks pass.**
+- **The release workflow installs nothing to publish to npm.** Node 24 ships npm 11.21.3, newer than the 11.5.1 that trusted publishing needs, and the step stops with a message if an older npm turns up.
+- **GitHub Releases carry the packages.** From 1.5.3 on, each Release has the wheel, the sdist and the npm tarball as published, their signed attestations from PyPI and npm, and a `SHA256SUMS` file.
+
 ## 1.5.3 — 2026-12-15
 
 **Apache-2.0, a listing in the MCP Registry, and fixes from a third outside review.** The Memory MCP server is now 0.5.6.

@@ -12,7 +12,8 @@ Usage:
   a judge that reasons first needs room to answer: --max-tokens 1024 --effort low
   Kimi K3.1 Pro as the judge, as in our Opus run: --url https://api.moonshot.cn/v1/chat/completions
     --model kimi-k3.1-pro --effort low --max-tokens 1024 --temperature 1 (it accepts no other temperature)
-Only answers not yet judged by this judge model (or changed since) are sent. An empty reply from the judge is kept
+Only answers not yet judged by this judge model, with this prompt and these settings (temperature, max_tokens,
+effort), are sent again; an answer that changed since is sent too. An empty reply from the judge is kept
 as an error, not as a "no", and is sent again next time; a refused key or billing stops the run."""
 import argparse
 import concurrent.futures as cf
@@ -68,7 +69,15 @@ def main(argv=None):
     dst = os.path.join(a.out, "judge_retry.jsonl" if a.retry else "judge.jsonl")
     answers = lc.latest(src)
     lc.check_workspace(a.ws, list(answers))
-    judged = lc.labels(dst, answers, judge=a.model)
+    params = lc.judge_params(a.temperature, a.max_tokens, a.effort)
+
+    def prompt_for(r):
+        q = lc.load_question_dir(a.ws, r["question_id"])
+        return get_anscheck_prompt(q["question_type"], q["question"], q["answer"], r["hypothesis"],
+                                   abstention="_abs" in str(r["question_id"]))
+
+    prompts = {qid: lc.sha16(prompt_for(r)) for qid, r in answers.items()}
+    judged = lc.labels(dst, answers, judge=a.model, prompts=prompts, params=params)
     todo = [r for qid, r in answers.items() if qid not in judged]
     halt = threading.Event()
     why = []
@@ -76,10 +85,9 @@ def main(argv=None):
     def job(r):
         if halt.is_set():
             return None
-        q = lc.load_question_dir(a.ws, r["question_id"])
-        prompt = get_anscheck_prompt(q["question_type"], q["question"], q["answer"], r["hypothesis"],
-                                     abstention="_abs" in str(r["question_id"]))
+        prompt = prompt_for(r)
         rec = {"question_id": r["question_id"], "hyp_sha": lc.sha16(r["hypothesis"]), "judge_asked": a.model, "judge_model": a.model,
+               "prompt_sha": lc.sha16(prompt), "judge_params": params,
                "prompt_tokens": 0, "completion_tokens": 0, "cost_usd": 0.0, "error": ""}
         body = {"model": a.model, "messages": [{"role": "user", "content": prompt}], "n": 1, "temperature": a.temperature,
                 "max_tokens": a.max_tokens}
@@ -116,7 +124,7 @@ def main(argv=None):
             lc.append_jsonl(dst, rec)
             n += 1
             bad += bool(rec.get("error"))
-    print(f"judged {n} ({bad} with errors); {len(judged)} were already judged by {a.model} | {dst}")
+    print(f"judged {n} ({bad} with errors); {len(judged)} were already judged by {a.model} with these settings | {dst}")
     if why:
         print(f"stopped: the API refused the key, the billing or the access ({why[0]}); {skipped} not sent")
     return 1 if bad or why else 0

@@ -35,6 +35,7 @@ MCP_PATH = os.path.normpath(os.path.join(HERE, os.pardir, os.pardir, "memory-mcp
 
 # Prices are US dollars per million tokens, list prices used only for the budget estimate; your bill is what the
 # provider charges. Anthropic: in / cache write (5-minute) / cache read / out. OpenAI-compatible: in / cached in / out.
+# Claude Opus 5.5 at Anthropic's list prices on 2026-12-15: a cache read is 0.05 of input, a five-minute write 1.25.
 PRESETS = {
     "opus": {"api": "anthropic", "url": "https://api.anthropic.com/v1/messages", "key_env": "ANTHROPIC_API_KEY",
              "model": "claude-opus-5-5", "effort": "high", "retry_effort": "max", "max_tokens": 16000, "retry_max_tokens": 32000,

@@ -1,4 +1,4 @@
-<!-- wallaby-agent-rules 1.5.1 -->
+<!-- wallaby-agent-rules 1.5.2 -->
 # LongMemEval-S with the Memory MCP
 
 Rerun LongMemEval-S, the benchmark of 500 questions about a user's past chats, with the same layout and the same two tools our runs used. You bring API keys for the reader and the judge; the kit does the rest. Four scripts, standard library only.
@@ -37,7 +37,7 @@ OPENAI_API_KEY=...    python3 judge.py --ws ws/ --out results/opus --retry
 | `opus` | `claude-opus-5-5`, effort `high`, 16,000 output tokens; retry at `max`, 32,000 | Anthropic Messages | `ANTHROPIC_API_KEY` |
 | `kimi-wallaby` | `kimi-k3.1-pro`, effort `high`, 4,096 output tokens; retry at `max`, 16,384 | Wallaby, OpenAI-compatible | `WALLABY_API_KEY` |
 
-Any other OpenAI-compatible reader: `--api openai --url <chat completions URL> --model <id> --key-env <variable>`. Add `--price in,cached,out` to make the budget estimate mean something. The presets estimate at the model maker's list prices: Anthropic's for `opus`, Moonshot's for `kimi-wallaby`.
+Any other OpenAI-compatible reader: `--api openai --url <chat completions URL> --model <id> --key-env <variable>`. Add `--price in,cached,out` to make the budget estimate mean something. The presets estimate at the model maker's list prices: Anthropic's for `opus`, Moonshot's for `kimi-wallaby`. For Claude Opus 5.5 those are $4 per million input tokens, $5 for a five-minute cache write, $0.20 for a cache read and $20 for output, as of 2026-12-15.
 
 Keys are read from environment variables only. The kit never writes or prints them, and error text is scrubbed of anything shaped like a key.
 

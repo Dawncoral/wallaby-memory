@@ -219,7 +219,9 @@ class QuickstartTestCase(unittest.TestCase):
         for path, text in configs.items():
             path.write_text(text, encoding="utf-8")
         before = snapshot(home)
-        env = dict(os.environ, HOME=str(home), USERPROFILE=str(home), XDG_CONFIG_HOME=str(home / ".config"))
+        # macOS's own Python keeps bytecode under $HOME/Library/Caches; that is Python's doing, not ours.
+        env = dict(os.environ, HOME=str(home), USERPROFILE=str(home), XDG_CONFIG_HOME=str(home / ".config"),
+                   PYTHONDONTWRITEBYTECODE="1")
         result = run(["--target", target, "mcp-config", "--print"], cwd=self.tmp, env=env)
         self.assertEqual(result.returncode, 0, result.stderr)
         data = json.loads(result.stdout)

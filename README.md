@@ -1,10 +1,10 @@
-<!-- wallaby-agent-rules 1.5.1 -->
+<!-- wallaby-agent-rules 1.5.2 -->
 # wallaby-memory
 
 **AI remembers, you find.** Long-term memory for your coding agent in plain Markdown files, and a map of the project for you.
 
 [![CI](https://github.com/Dawncoral/wallaby-memory/actions/workflows/quickstart.yml/badge.svg)](https://github.com/Dawncoral/wallaby-memory/actions/workflows/quickstart.yml)
-[![Version](https://img.shields.io/badge/version-1.5.1-blue.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.5.2-blue.svg)](CHANGELOG.md)
 [![License: MIT + Commons Clause](https://img.shields.io/badge/License-MIT%20%2B%20Commons%20Clause-yellow.svg)](LICENSE)
 
 <img src="docs/tell-it-once.gif" width="792" alt="An animation. From Monday to Thursday you tell your coding agent the same thing, more sharply each day: use CSV for exports, not XLSX. On Friday, with wallaby-memory, the agent answers: Using CSV, as decided on Jan 5, and cites MEMORY.md.">
@@ -45,7 +45,7 @@ cd /path/to/your-project
 python3 scripts/memory_governance.py --target . doctor
 ```
 
-On Windows, use `python` or `py` in place of `python3` if `python3` is not on PATH.
+On Windows, use `python` or `py` in place of `python3` if `python3` is not on PATH. To check the repository itself, `python3 run_tests.py` runs every test suite and demo that CI runs, with no model, key or network.
 
 The demo ends with **`Doctor: PASS`** after it recovers a decision, locates its source, and catches a stale status. It needs no model, API key, network, or git history.
 
@@ -65,9 +65,23 @@ python3 extras/memory-governance/quickstart.py --target /path/to/your-project mc
 
 See [the quickstart](docs/quickstart.md), [client setup](docs/clients.md), and [troubleshooting](docs/troubleshooting.md).
 
-**Field evidence:** our memory-reading setup reached **96.0% on LongMemEval-S with Kimi K3.1 Pro**, and had **84% lower reader cost than full context in our 162-question control, at Moonshot list rates**. [Read the method and limits](https://wallabytoken.com/blog/p/longmemeval-s-kimi-k31-pro). The offline demo above is a smoke test, not the benchmark.
+## What the benchmark measures
 
-**Rerun it yourself:** [`extras/benchmarks/longmemeval/`](extras/benchmarks/longmemeval/) runs LongMemEval-S with the same two read tools, your own API keys and the official judge prompts. Our run with it on 2026-12-10, with Claude Opus 5.5 as the reader and Kimi K3.1 Pro as the judge, scored **482/500 on the first pass** and **494/500** after the reader answered its 18 misses once more. That is one run. Its reader and judge differ from the 96.0% run above, so the two numbers are not a like-for-like pair. At list prices, the kit estimates the run cost about $44.
+LongMemEval-S asks 500 questions, each about a long history of chats with one user. Our kit writes each history into one Markdown file, one dated entry per chat, and lets the reader model search it with the Memory MCP's two read tools: `memory_locate`, then `memory_section`. So the benchmark measures the read side, finding a fact in a long file by its words. It does not measure the write side, which most of this repository is about: what goes into `MEMORY.md`, the closeout, the weekly checks.
+
+- **Rerun it yourself, raw files included:** on 2026-12-10, with Claude Opus 5.5 as the reader and Kimi K3.1 Pro as the judge with the official judge prompts, the run scored **482/500 (96.4%) on the first pass**. After the reader answered its 18 misses once more, 494/500; in two of those 12 passes the judge changed its mind, not the reader. Widening was on; see [Limits](#limits). One run, about $44 at list prices. Kit, answers and judge records: [`extras/benchmarks/longmemeval/`](extras/benchmarks/longmemeval/).
+- **Published earlier:** 96.0% with Kimi K3.1 Pro as the reader and GPT-4o as the judge, after two rounds of retries on missed questions, with an earlier version of the read tools. Its raw files are not in this repository. In the same work, a 162-question control put each question's whole history in the prompt instead; reading through the tools cost 84% less at Moonshot list rates. [Method and limits](https://wallabytoken.com/blog/p/longmemeval-s-kimi-k31-pro).
+
+The two runs differ in reader and judge, so they are not a like-for-like pair. The offline demo above is a smoke test, not the benchmark.
+
+## Limits
+
+- **Lookups match words, not meaning.** `memory_locate` returns lines that hold every word of the query, ignoring case. There are no embeddings and no ranking model, so a synonym or a paraphrase misses. Chinese and Japanese text is not split into words: a query word must appear as written. A query that matches nothing says so. With `WALLABY_MEMORY_RELAX=1` it answers for fewer words and names the words it dropped. The benchmark runs had this on; the default has it off.
+- **The rules are instructions; the checks come after.** The entry file tells the agent when to read and write memory, and nothing forces it to. `doctor`, the health check and the weekly reconcile are deterministic and catch the drift afterwards.
+- **One project on one machine.** Several agents can share a project. IDs and the event log do not coordinate across machines.
+- **The optional layers are big.** The core is an entry file and a few Markdown files. The governance CLI is one file of about 5,800 lines and the MCP server one of about 2,000, both standard library only, and both can be skipped.
+- **Source-available, not OSI open source.** MIT with the Commons Clause: free to use and change, in your projects and inside your organization; selling it needs a license. See [License](#license).
+- **Made by an inference provider.** Wallaby sells LLM inference. The memory tools need no Wallaby account and make no network calls; they work with any model. Only the benchmark kit calls a model, the one you point it at.
 
 ## The 30-second version
 
@@ -157,7 +171,7 @@ New in v3: the **closeout ritual**. Say "wrap up" and the AI triages everything 
 
 ## Works in your tool
 
-No plugin, no MCP server, no install — the entry file is the integration. Each tool reads its own; the setup interview picks the right one for you. For an agent that cannot read an entry file, the optional [memory MCP server](extras/memory-mcp/) serves the same files.
+The entry file is the integration: each tool reads its own, so the memory files work with no plugin and no server, and the setup interview picks the right file for you. The [Memory MCP server](extras/memory-mcp/) that `uvx wallaby-memory init` wires in is optional. It serves the same files to agents that never load an entry file and adds the lookup tools; `quickstart.py init` sets up the files without it.
 
 | Tool | Entry file | Notes |
 |---|---|---|
@@ -183,18 +197,9 @@ Everything is plain Markdown you can read, `git diff`, and edit. No vector store
 
 ## What this costs to run
 
-For open-ended work, `MEMORY.md` and `NOW.md` form a stable prefix that benefits from prompt caching. The single-record fast path avoids loading that prefix when only one explicit fact is needed; it does not change the worked cost model below.
+For open-ended work, `MEMORY.md` and `NOW.md` form a stable prefix that benefits from prompt caching. The single-record fast path avoids loading that prefix when only one explicit fact is needed; it does not change the worked example below.
 
-The worked example, on Kimi K3. A healthy `MEMORY.md` sits under the ~8k-est-token soft wall the health check enforces, so call the whole prefix 10k tokens. 100 calls a day puts 30M prefix tokens through the meter each month:
-
-| Monthly prefix cost | Input, no cache | Input, cache hit |
-|---|---|---|
-| Official list | $90.00 at $3.00 / 1M tokens | $9.00 at $0.30 / 1M tokens |
-| Wallaby | $76.50 at $2.55 / 1M tokens | $7.65 at $0.255 / 1M tokens |
-
-Caching does most of the work: on both lists a cache hit bills at one tenth of the input rate. Our rates are 15% off the official list. An unchanged prefix re-reads cheap; an actual memory edit bills at full input, once. Same model, same weights, same 1M context. Rates as of 2026-11-05; the current ones are in [pricing.json](https://wallabytoken.com/pricing.json).
-
-If you want those rates, the migration is one line: point `base_url` at `https://api.wallabytoken.com/v1` and use your key — OpenAI-compatible. ([wallabytoken.com](https://wallabytoken.com) is us — see [Who built this](#who-built-this).)
+The worked example, on Kimi K3 at Moonshot's list prices of 2026-11-05. A healthy `MEMORY.md` sits under the ~8k-est-token soft wall the health check enforces, so call the whole prefix 10k tokens. 100 calls a day puts 30M prefix tokens through the meter each month: $90.00 at $3.00 per million input tokens without a cache, $9.00 at $0.30 per million when the cache hits. An unchanged prefix re-reads cheap; an actual memory edit bills at full input, once.
 
 ## Updating
 
@@ -218,12 +223,12 @@ Shipped so far: the closeout ritual, the deeper health check (ten scans: drift, 
 - [`upgrade/`](upgrade/) — one-page upgrade cards between versions.
 - [`COMMERCIAL.md`](COMMERCIAL.md) — commercial licensing: what's free, what needs a license, how to reach us.
 - [`README.zh-CN.md`](README.zh-CN.md) / [`PROMPT.zh-CN.md`](PROMPT.zh-CN.md) — the Chinese edition.
-- [`AGENTS.md`](AGENTS.md) / [`MEMORY.md`](MEMORY.md) — the v1 starter templates (token-budget discipline, three-tier memory, stakeholder register), still valid and still dogfooded by this repo itself.
+- [`templates/v1/`](templates/v1/) — the v1 starter templates: an `AGENTS.md` with a token budget and a three-tier `MEMORY.md`. They still work; `init` sets up the current layout instead.
 - [`examples/`](examples/) — filled-in MEMORY / NOW / INDEX examples, plus ten sanitized composite failure entries.
 
 ## Who built this
 
-Wallaby Token (WALLABY DATA PTY LTD, ABN 90 701 729 964) provides inference-as-a-service for curated large language models. This memory system runs our own project daily — not advice we sell, but infrastructure we depend on. Full write-up: [wallabytoken.com](https://www.wallabytoken.com).
+Wallaby Token (WALLABY DATA PTY LTD, ABN 90 701 729 964) provides inference-as-a-service for curated large language models. This memory system runs our own project daily — not advice we sell, but infrastructure we depend on. Nothing here needs a Wallaby account. More about us: [wallabytoken.com](https://www.wallabytoken.com).
 
 ## License
 

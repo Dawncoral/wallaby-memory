@@ -1,11 +1,30 @@
-<!-- wallaby-agent-rules 1.5.1 -->
+<!-- wallaby-agent-rules 1.5.2 -->
 # Changelog
 
 All notable changes to wallaby-memory, called wallaby-agent-rules before 1.5.0. This project versions by marker comment: every user-facing file carries a first-line `<!-- wallaby-agent-rules vX -->`, and the marker keeps the old name.
 
-## Unreleased
+## 1.5.2 — 2026-12-15
 
+**Fixes from a second outside review, and a front page that says what was measured.** The Memory MCP server is now 0.5.5.
+
+- **The README says what the benchmark measures.** It measures the read side: finding a fact in a long chat history with `memory_locate` and `memory_section`. It does not measure what goes into `MEMORY.md`. The rerunnable run of 2026-12-10, whose raw files are in this repository, now comes first, with its reader, judge and settings. The published 96.0% follows. The README names its judge, GPT-4o, and its two retry rounds, and says its raw files are not here. A new Limits section names what the tools do not do: lookups match words, not meaning, and do not split Chinese or Japanese into words; the rules are instructions and the checks come after; one project on one machine; the license is not OSI open source. The README no longer compares our prices with the official list or asks you to change your `base_url`. The cost example uses the official price only.
+- **`doctor` accepts an entry written under another Python.** After `init` under one Python and `doctor` under another, `doctor` reported every client entry as different, and running `init` again could not fix it. An entry that starts the same server for the same project now passes, as long as its Python can still start the server; `doctor` starts it to check. `init` and `connect` count such an entry as already there.
+- **A Codex config that writes `mcp_servers` inline is left alone.** `connect` appended a `[mcp_servers.wallaby-memory]` table after `mcp_servers = { ... }`, and the file stopped parsing. It now prints the entry in inline form for you to add. On Python 3.11 and later it also checks that the file still parses before it writes, and `doctor` fails a Codex config that does not parse.
+- **`restore` cannot be steered by a backup or a manifest that came with a repository.** It puts a backup back only while the config is still that backup plus the `wallaby-memory` entry, and removes a file it created only while the file holds nothing else. Either way it can only take our entry out. A config you changed after `connect` is now left alone, with a note; before, `restore` put the old copy back and your change was lost.
+- **Backups keep the config's permissions**, and a config keeps its own when `connect` writes it. Before, a `.mcp.json` readable only by you got a backup that anyone on the machine could read.
+- **The Memory MCP server runs only release copies of the scripts beside it.** A repository could ship the real server in `scripts/` with its own `memory_governance.py` next to it, and approving the server in a client then ran that file. The server now runs a sibling script only when it is a copy some release shipped, or when `WALLABY_MEMORY_TRUST_SCRIPTS=1` is set. `memory_check` says which script it skipped and why. A copy of the server in a project no longer looks for a bundled governance CLI inside that project either.
+- **More file names count as secrets.** `memory_section` and `memory_locate` refuse `.env` and `.env.*`, names with API key or access key, `.netrc`, `.npmrc`, `.pypirc`, `.pgpass`, SSH key names such as `id_rsa`, key files such as `.pem`, `.key` and `.p12`, and names such as `github_token`. A plain `tokens.md` is still read. Reads are not redacted, so keep keys out of memory files.
+- **Control characters never reach a memory file.** NUL, escape sequences and the other control characters become spaces in every line the MCP server or the governance CLI writes.
+- **`profile import` writes through a fresh temporary file**, as every other write does. It used the fixed name `PROFILE.md.tmp`, and a link planted under that name was written through.
+- **LongMemEval kit: a verdict counts only for its prompt and settings.** `judge.py` stores a hash of the judge prompt, and the temperature, max_tokens and effort, with each verdict, and judges again when they change. Records from earlier runs carry neither and still count. The kit README gives the Claude Opus 5.5 list prices behind its estimate.
+- **`run_tests.py` runs every suite and demo that CI runs**, in one command, with no model, key or network. The home-folder test no longer fails on macOS's own Python, which writes bytecode under `$HOME/Library/Caches`.
+- **The v1 starter templates moved** from the repository root to `templates/v1/`, so the root no longer holds a three-tier `MEMORY.md` that reads like the current layout.
+- **A hot-reload carry that is not base64 no longer stops the server.** Only the server itself sets that variable, so this is a guard, not a security fix.
 - **Release workflow.** `release.yml` now publishes `./dist-npm/…` to npm. Without the `./`, npm read the path as a GitHub repository and refused it, so the 1.5.1 run stopped after PyPI. A rerun now skips a registry that already has the version, and the workflow can be run by hand from a tag.
+
+### Migrating from 1.5.1
+
+Nothing in your memory files changes, and 1.5.2 recognizes the 1.5.1 scripts. To take the new server and governance CLI, move `wallaby_memory_mcp.py` and `memory_governance.py` out of `scripts/`, then run `uvx wallaby-memory init` or `npx wallaby-memory init` again. `health_check.py` and `reconcile.py` did not change. If you edited a script in `scripts/` yourself, the 1.5.2 server skips it and says so in `memory_check`; to keep running it, set `WALLABY_MEMORY_TRUST_SCRIPTS=1` in the server's entry.
 
 ## 1.5.1 — 2026-12-15
 

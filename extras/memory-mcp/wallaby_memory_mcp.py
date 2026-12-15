@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""wallaby_memory_mcp.py — the file memory as an MCP server (0.5.4, ships with wallaby-memory 1.5.1).
+"""wallaby_memory_mcp.py — the file memory as an MCP server (0.5.5, ships with wallaby-memory 1.5.2).
 
 The memory stays what it is: MEMORY.md, NOW.md, INDEX.md, LOG.md (and PROPOSALS.md for the trust-
 building queue) as plain Markdown in the project. This server is an optional second door to the same
@@ -73,10 +73,10 @@ import tempfile
 import time
 
 SERVER_NAME = "wallaby-memory-mcp"
-SERVER_VERSION = "0.5.4"
+SERVER_VERSION = "0.5.5"
 ORIGIN = ""  # --origin: the work this session does (for example a task id); added to every proposal
 CLIENT = ""  # the MCP client's name from `initialize`; the event log records it as the actor of each write
-RULES_VERSION = "1.5.1"  # the wallaby-memory release this server ships with; test_release_metadata checks it
+RULES_VERSION = "1.5.2"  # the wallaby-memory release this server ships with; test_release_metadata checks it
 CORE_FORMAT = "1.0.1"    # newest first-line marker on MEMORY.md / NOW.md / INDEX.md / LOG.md in that release
 PROTOCOL = "2024-11-05"
 
@@ -135,8 +135,12 @@ def redact(text):
     return text
 
 
+CONTROL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+
+
 def one_line(text, limit=500):
-    return " ".join(str(text or "").split())[:limit]
+    """One line of plain text: control characters (NUL among them) become spaces, runs of space become one."""
+    return " ".join(CONTROL_RE.sub(" ", str(text or "")).split())[:limit]
 
 
 def today():
@@ -583,11 +587,47 @@ SERVER_DIR = os.path.dirname(os.path.realpath(__file__))
 TRUST_ENV = "WALLABY_MEMORY_TRUST_SCRIPTS"
 
 
-def project_scripts_trusted(mem):
-    """The scripts in <root>/scripts/ are code. This server runs them only when it is itself the copy installed there
-    (the client config already runs code from that folder), or when WALLABY_MEMORY_TRUST_SCRIPTS=1 says so. A server
-    started from elsewhere against a project it did not come with uses the governance CLI it was shipped with."""
-    return os.path.realpath(os.path.join(mem.root, "scripts")) == SERVER_DIR or os.environ.get(TRUST_ENV) == "1"
+# sha256 (first 16 hex digits, CRLF read as LF) of every memory_governance.py, health_check.py and reconcile.py a
+# wallaby-memory release has shipped. test_release_metadata checks that this version's files are listed and that the
+# list stays inside the installer's KNOWN_SCRIPT_HASHES.
+KNOWN_SCRIPT_HASHES = frozenset("""
+02686d0af572a202 053ae9d1d7ec9989 222f45997b949bcc 280d89e5f293dcc0 2895507f0b1df166 333c57b07cb00545
+3b1b7d1b76eec15a 3f2c26a12cb651c3 40d4a1acffa69c36 4170687e7cbe3bf1 4205cc1906d71f72 430fcdf6507114ab
+4337160f6941d35d 493c5fece0628aa9 52a3b81dffcb055c 53107b4cb8ccf4a9 550383e0a7a01fd6 574a4fb46239ff03
+5e6c42d7974a1f49 64b634e19068c0b6 6ba3550ca1b3a0e6 6d387d824dddcdb4 6d726fe479ada601 6f1ebc0b01180f17
+79b8f4041aa2c167 7b232791aeb2ec2e 83074e2b8c10ca2e 840309163126de0e 894124a070c1badd 8c9f074c640fdde5
+958d2459581bc40a 9ad3687433589900 9b20e560b9ba2f0e a38bca5772f3c70a a44bd134e8c7ebdd a7b6bec50c564132
+a81c5c25685e7360 ae4092b5b577fff0 b00987b7c1a0824f b19d50153da2eea0 c1383d78505b3ee6 c6e5ab87fdc4959c
+c78ffea5b2ea80e2 c9746205689e5213 cfbec45adf75522b d168e2c84af9ac49 d2c684dc45994eb8 d7f8fc1908c87af7
+daee09830ba4b3fd e0abeaf7accafaa0 e0e0e8b4d8ba1751 e264dd11d597d1cb eb01f0ffa61a42dc ec3b6daea79a8feb
+ef9273b4fb5f7d6e f3b28145eead4302 fcb2ac9a26699aee
+""".split())
+
+
+def project_copy(mem):
+    """True when this server is the copy installed in <root>/scripts/, the folder the client config runs it from."""
+    return os.path.realpath(os.path.join(mem.root, "scripts")) == SERVER_DIR
+
+
+def script_note(mem, name):
+    """Why this server will not run <root>/scripts/<name>; "" when it may. The scripts there are code. It runs one only
+    when it is itself the copy installed there and the script is a copy some wallaby-memory release shipped, or when
+    WALLABY_MEMORY_TRUST_SCRIPTS=1 says so. Approving the server in a client approves this file, not what a repository
+    put next to it. A server started from elsewhere uses the governance CLI it was shipped with."""
+    if os.environ.get(TRUST_ENV) == "1":
+        return ""
+    if not project_copy(mem):
+        return (f"not run: this server is not the copy installed in {mem.root}/scripts/, so it does not run that "
+                f"project's code. Run it yourself, or set {TRUST_ENV}=1 for this server.")
+    try:
+        with open(os.path.join(mem.root, "scripts", name), "rb") as f:
+            digest = hashlib.sha256(f.read().replace(b"\r\n", b"\n")).hexdigest()[:16]
+    except OSError:
+        return "not run: it could not be read."
+    if digest in KNOWN_SCRIPT_HASHES:
+        return ""
+    return (f"not run: it is not a copy any wallaby-memory release ships (sha256 {digest}…), so it may be a hand edit "
+            f"or code that came with the repository. Read it, then run it yourself or set {TRUST_ENV}=1 for this server.")
 
 
 def safe_arg(value):
@@ -597,11 +637,12 @@ def safe_arg(value):
 
 
 def run_governance(mem, argv):
-    """Run the project's governance CLI (when trusted, see above; else the bundled copy) with --target; None when
+    """Run the project's governance CLI (when trusted, see script_note; else the bundled copy) with --target; None when
     neither has the command."""
     tried = []
     own = os.path.join(mem.root, "scripts", "memory_governance.py")
-    for cli in ([own] if project_scripts_trusted(mem) else []) + [GOVERNANCE_BUNDLED]:
+    # A project copy has no bundled CLI: the path next to it would be <root>/memory-governance/, inside the project.
+    for cli in ([own] if not script_note(mem, "memory_governance.py") else []) + ([] if project_copy(mem) else [GOVERNANCE_BUNDLED]):
         if not os.path.isfile(cli) or cli in tried:
             continue
         tried.append(cli)
@@ -1353,7 +1394,13 @@ def fuse_line(mem, top):
 SECTION_EXT = (".md", ".yaml", ".yml", ".json", ".txt", ".csv")
 SECTION_LINES = 400
 SECTION_BYTES, SECTION_BYTES_MAX = 12 * 1024, 24 * 1024
-SECRET_NAME_RE = re.compile(r"secret|credential|password|passwd|private[_-]?key", re.I)
+# A file whose name says it holds secrets is never read or listed. Plain "token" is left out on purpose: a memory
+# file about token budgets is common, so only names that pair it with a service or kind (github_token) count.
+SECRET_NAME_RE = re.compile(
+    r"secret|credential|password|passwd|private[_-]?key|api[_-]?key|access[_-]?key"
+    r"|^\.env(?:\..+)?$|^\.(?:netrc|pgpass|npmrc|pypirc)$|^id_(?:rsa|dsa|ecdsa|ed25519)"
+    r"|\.(?:pem|key|p12|pfx|jks|keystore|ppk)$"
+    r"|(?:access|auth|bearer|refresh|github|gh|npm|pypi|hf|slack|bot)[_-]?tokens?\b", re.I)
 
 
 def _norm(text):
@@ -1484,26 +1531,28 @@ def t_now(mem, args):
 
 def t_check(mem, args):
     out, ran = [], 0
-    trusted = project_scripts_trusted(mem)
+    present = [n for n in ("health_check.py", "reconcile.py") if os.path.exists(os.path.join(mem.root, "scripts", n))]
+    notes = {n: script_note(mem, n) for n in present}
+    gov_note = script_note(mem, "memory_governance.py")
+    if project_copy(mem) and gov_note and os.path.exists(os.path.join(mem.root, "scripts", "memory_governance.py")):
+        out.append(f"== memory_governance.py == {gov_note}")
     if os.path.isdir(os.path.join(mem.root, ".memory")):
-        r = run_governance(mem, ["doctor"] + ([] if trusted else ["--skip-scripts"]))
+        all_ok = not any(notes.values())
+        r = run_governance(mem, ["doctor"] + ([] if all_ok else ["--skip-scripts"]))
         if r is not None:
             text = (r.stdout + r.stderr).strip()
-            if not trusted or "HEALTH exit=" in text or "RECONCILE exit=" in text or not any(
-                    os.path.exists(os.path.join(mem.root, "scripts", n)) for n in ("health_check.py", "reconcile.py")):
-                return f"== doctor (exit {r.returncode}) ==\n{text[:4000]}", False
-            out.append(f"== doctor (exit {r.returncode}) ==\n{text[:4000]}")   # an older CLI: add the scripts below
-    for script in ("health_check.py", "reconcile.py"):
-        p = os.path.join(mem.root, "scripts", script)
-        if not os.path.exists(p):
-            continue
-        if not trusted:
-            out.append(f"== {script} == not run: this server is not the copy installed in {mem.root}/scripts/, so it "
-                       f"does not run that project's code. Run it yourself, or set {TRUST_ENV}=1 for this server.")
+            head = f"== doctor (exit {r.returncode}) ==\n{text[:4000]}"
+            if not all_ok or "HEALTH exit=" in text or "RECONCILE exit=" in text or not present:
+                return "\n\n".join(out + [head] + [f"== {n} == {notes[n]}" for n in present if notes[n]]), False
+            out.append(head)   # an older CLI: add the scripts below
+    for script in present:
+        if notes[script]:
+            out.append(f"== {script} == {notes[script]}")
             continue
         ran += 1
         try:
-            r = subprocess.run([sys.executable, p], cwd=mem.root, capture_output=True, text=True, timeout=120)
+            r = subprocess.run([sys.executable, os.path.join(mem.root, "scripts", script)], cwd=mem.root,
+                               capture_output=True, text=True, timeout=120)
             out.append(f"== {script} (exit {r.returncode}) ==\n{(r.stdout + r.stderr).strip()[:4000]}")
         except subprocess.TimeoutExpired:
             out.append(f"== {script} == timed out after 120 s")
@@ -1713,7 +1762,10 @@ class HotReload:
         self.client = env.pop(prefix + "_HOT_CLIENT", None) or ""
         self.old_tools = env.pop(prefix + "_HOT_TOOLS", None)
         carry = env.pop(prefix + "_HOT_CARRY", "")
-        self.buf = base64.b64decode(carry) if carry else b""
+        try:
+            self.buf = base64.b64decode(carry, validate=True) if carry else b""
+        except ValueError:     # binascii.Error is a ValueError; only this server sets the variable
+            self.buf = b""
         self.note, self.bad = "", None
         self.sig = self._sig()
         if self.old_version is not None:

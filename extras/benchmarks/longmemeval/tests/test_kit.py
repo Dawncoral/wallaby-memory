@@ -294,6 +294,27 @@ class KitTest(unittest.TestCase):
         _, md = self.run_cli(report, "--ws", self.ws, "--out", self.out)
         self.assertIn("More than one judge on file (judge-a, judge-b)", md)
 
+    def test_other_judge_settings_or_an_older_record_decide_what_is_sent_again(self):
+        lc.post_json = FakeAPI("anthropic")
+        self.run_cli(run, "--preset", "opus", "--ws", self.ws, "--out", self.out, "--workers", "1")
+        lc.post_json = FakeAPI("judge")
+        self.run_cli(judge, "--ws", self.ws, "--out", self.out, "--model", "judge-a")
+        again = FakeAPI("judge")
+        lc.post_json = again
+        self.run_cli(judge, "--ws", self.ws, "--out", self.out, "--model", "judge-a", "--temperature", "1")
+        self.assertEqual(len(again.bodies), 3)                 # another temperature: judged again
+        dst = os.path.join(self.out, "judge.jsonl")
+        rows = lc.read_jsonl(dst)
+        self.assertTrue(all(r.get("prompt_sha") and r.get("judge_params") for r in rows))
+        with open(dst, "w", encoding="utf-8") as f:            # records from before 1.5.2 carry neither field
+            for r in rows:
+                r.pop("prompt_sha"), r.pop("judge_params")
+                f.write(json.dumps(r) + "\n")
+        none = FakeAPI("judge")
+        lc.post_json = none
+        self.run_cli(judge, "--ws", self.ws, "--out", self.out, "--model", "judge-a")
+        self.assertEqual(none.bodies, [])
+
     def test_a_refused_judge_key_stops_and_an_empty_reply_is_not_a_no(self):
         lc.post_json = FakeAPI("anthropic")
         self.run_cli(run, "--preset", "opus", "--ws", self.ws, "--out", self.out, "--workers", "1")

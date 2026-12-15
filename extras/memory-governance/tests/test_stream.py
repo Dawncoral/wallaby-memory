@@ -74,7 +74,7 @@ class Base(unittest.TestCase):
         """The shipped templates, as a fresh install leaves them."""
         for name in ("NOW.md", "INDEX.md", "LOG.md", "MAP.md", "CAPABILITIES.md", "FAILURES.md"):
             self.write(name, (TEMPLATES / name).read_text(encoding="utf-8"))
-        self.write("MEMORY.md", (REPO / "MEMORY.md").read_text(encoding="utf-8"))
+        self.write("MEMORY.md", (REPO / "templates" / "v1" / "MEMORY.md").read_text(encoding="utf-8"))
         self.write("README.md", "# Demo\n\nWeekly check: `scripts/health_check.py`.\n")
         self.write("scripts/health_check.py", "print('ok')\n")
         if init:

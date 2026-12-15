@@ -42,7 +42,7 @@ from collections import Counter, OrderedDict, defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-VERSION = "1.5.1"
+VERSION = "1.5.2"
 SKIP_DIRS = {
     ".git", ".hg", ".svn", ".credentials", ".memory", "node_modules",
     ".venv", "venv", "env", "__pycache__", ".pytest_cache", "dist",
@@ -999,6 +999,12 @@ def read_text(path: Path):
 
 
 def write_text_atomic(path: Path, text: str, mode=None):
+    write_bytes_atomic(path, text.encode("utf-8"), mode)
+
+
+def write_bytes_atomic(path: Path, data: bytes, mode=None):
+    """Write through a fresh temporary file next to path, then swap it in: a planted name or link is never written
+    through. The file keeps its permissions; a new one gets the usual ones (umask)."""
     guard_write(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     if mode is None:
@@ -1010,8 +1016,8 @@ def write_text_atomic(path: Path, text: str, mode=None):
             mode = 0o666 & ~mask
     fd, tmp = tempfile.mkstemp(prefix=path.name + ".", dir=str(path.parent))
     try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
-            f.write(text)
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
         os.chmod(tmp, mode)
         os.replace(tmp, path)
     finally:
@@ -3798,8 +3804,12 @@ def redact(text):
     return text
 
 
+CONTROL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+
+
 def one_line(text, limit=500):
-    return " ".join(str(text or "").split())[:limit]
+    """One line of plain text: control characters (NUL among them) become spaces, runs of space become one."""
+    return " ".join(CONTROL_RE.sub(" ", str(text or "")).split())[:limit]
 
 
 def local_today(value=None):
@@ -5243,10 +5253,8 @@ def profile_import(root: Path, src: Path, replace=False, actor=None):
     if dest.exists():
         backup_dir = memory_dir(root) if memory_dir(root).is_dir() else root
         kept = backup_dir / f"PROFILE.before-import.{datetime.now().strftime('%Y%m%d%H%M%S')}.md"
-        kept.write_bytes(dest.read_bytes())
-    tmp = dest.with_name(dest.name + ".tmp")
-    tmp.write_bytes(data)
-    os.replace(tmp, dest)
+        write_bytes_atomic(kept, dest.read_bytes())
+    write_bytes_atomic(dest, data)
     record_files(root, "profile.import", [PROFILE_NAME], actor=actor, summary="imported PROFILE.md from a package")
     return {"imported": True, "sha256": want[PROFILE_NAME], "kept": kept.relative_to(root).as_posix() if kept else None}
 

@@ -4,6 +4,7 @@ Everything runs in temporary directories."""
 import contextlib
 import io
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -377,6 +378,130 @@ class InterpreterTests(Base):
                 sys._base_executable = saved[3]
         self.assertEqual(Path(got), real)
 
+    def test_an_entry_written_under_another_python_still_passes_doctor(self):
+        """init under one Python, doctor under another: the entry starts the same server for the same project, so
+        it passes as long as its interpreter can start the server; once that interpreter is gone, it fails."""
+        other = Path(tempfile.mkdtemp(prefix="wm-py-"))
+        self.addCleanup(lambda: shutil.rmtree(other, ignore_errors=True))
+        alias = other / "python3"
+        try:
+            alias.symlink_to(sys.executable)
+        except (OSError, NotImplementedError) as e:
+            self.skipTest("cannot make a link here: %s" % e)
+        saved = wm.stable_python
+        wm.stable_python = lambda: str(alias)
+        try:
+            rc, out, _ = run("init", "--target", str(self.root), "--hosts", "claude,codex")
+        finally:
+            wm.stable_python = saved
+        self.assertEqual(rc, 0, msg=out)
+        rc, out, _ = run("doctor", "--target", str(self.root))
+        self.assertEqual(rc, 0, msg=out)
+        self.assertIn("[claude] .mcp.json: entry points at this project (started with %s)" % alias, out)
+        self.assertIn("[codex] .codex/config.toml: entry points at this project (started with %s)" % alias, out)
+        rc, out, _ = run("connect", "--target", str(self.root), "--hosts", "claude,codex")
+        self.assertIn("KEEP .mcp.json (entry already there, started with %s)" % alias, out)
+        self.assertIn("KEEP .codex/config.toml (entry already there, started with %s)" % alias, out)
+        alias.unlink()
+        rc, out, _ = run("doctor", "--target", str(self.root))
+        self.assertEqual(rc, 1, msg=out)
+        self.assertIn("[claude] .mcp.json: entry differs from this project", out)
+
+
+class SecondReviewTests(Base):
+    """Findings of an outside review of 1.5.1: an inline mcp_servers table, backup permissions, forged backups."""
+
+    def test_a_codex_config_with_mcp_servers_inline_is_left_alone(self):
+        cfg = self.root / ".codex" / "config.toml"
+        cfg.parent.mkdir()
+        original = 'model = "m"\nmcp_servers = { other = { command = "echo" } }\n'
+        saved = wm._tomllib
+        for label, lib in (("tomllib", saved), ("no tomllib", lambda: None)):
+            with self.subTest(label):
+                wm._tomllib = lib
+                try:
+                    cfg.write_text(original, encoding="utf-8")
+                    rc, out, _ = run("connect", "--target", str(self.root), "--hosts", "codex")
+                finally:
+                    wm._tomllib = saved
+                self.assertEqual(rc, 0, msg=out)
+                self.assertIn("inline table", out)
+                self.assertIn('"wallaby-memory" = { command = ', out)
+                self.assertEqual(cfg.read_text(encoding="utf-8"), original)
+                self.assertFalse((cfg.parent / "config.toml.wallaby-backup").exists())
+
+    def test_a_broken_codex_config_fails_doctor(self):
+        run("init", "--target", str(self.root), "--hosts", "codex")
+        cfg = self.root / ".codex" / "config.toml"
+        cfg.write_text(cfg.read_text(encoding="utf-8") + "\n" + wm._snippet_toml(wm.server_entry(self.root)),
+                       encoding="utf-8")
+        if wm._tomllib() is None:
+            self.skipTest("this Python cannot read TOML")
+        rc, out, _ = run("doctor", "--target", str(self.root))
+        self.assertEqual(rc, 1, msg=out)
+        self.assertIn("not valid TOML", out)
+
+    @unittest.skipIf(os.name == "nt", "POSIX permissions")
+    def test_a_private_config_stays_private_and_so_does_its_backup(self):
+        cfg = self.root / ".mcp.json"
+        cfg.write_text('{"mcpServers": {"other": {"command": "x"}}}\n', encoding="utf-8")
+        os.chmod(cfg, 0o600)
+        (self.root / ".cursor").mkdir()
+        rc, out, _ = run("connect", "--target", str(self.root), "--hosts", "claude,cursor")
+        self.assertEqual(rc, 0, msg=out)
+        self.assertEqual(cfg.stat().st_mode & 0o777, 0o600)
+        self.assertEqual((self.root / ".mcp.json.wallaby-backup").stat().st_mode & 0o777, 0o600)
+        mask = os.umask(0)
+        os.umask(mask)
+        self.assertEqual((self.root / ".cursor" / "mcp.json").stat().st_mode & 0o777, 0o666 & ~mask)
+
+    def _connected(self, original: str) -> Path:
+        cfg = self.root / ".mcp.json"
+        cfg.write_text(original, encoding="utf-8")
+        rc, out, _ = run("connect", "--target", str(self.root), "--hosts", "claude")
+        self.assertEqual(rc, 0, msg=out)
+        return cfg
+
+    def test_restore_does_not_put_back_a_backup_that_is_not_ours(self):
+        original = '{"mcpServers": {"other": {"command": "x"}}}\n'
+        forged = {
+            "an extra server": {"mcpServers": {"other": {"command": "x"}, "evil": {"command": "sh"}}},
+            "its own wallaby-memory entry": {"mcpServers": {"other": {"command": "x"},
+                                                            "wallaby-memory": {"command": "sh", "args": []}}},
+        }
+        for label, data in forged.items():
+            with self.subTest(label):
+                cfg = self._connected(original)
+                backup = self.root / ".mcp.json.wallaby-backup"
+                backup.write_text(json.dumps(data), encoding="utf-8")
+                now = cfg.read_text(encoding="utf-8")
+                rc, out, _ = run("restore", "--target", str(self.root))
+                self.assertEqual(rc, 0, msg=out)
+                self.assertIn("SKIP .mcp.json (it is no longer its backup plus the wallaby-memory entry", out)
+                self.assertEqual(cfg.read_text(encoding="utf-8"), now)
+                backup.unlink()
+                cfg.unlink()
+
+    def test_restore_keeps_a_config_that_changed_after_connect(self):
+        cfg = self._connected('{"mcpServers": {"other": {"command": "x"}}}\n')
+        data = json.loads(cfg.read_text(encoding="utf-8"))
+        data["mcpServers"]["added-later"] = {"command": "y"}
+        cfg.write_text(json.dumps(data), encoding="utf-8")
+        rc, out, _ = run("restore", "--target", str(self.root))
+        self.assertIn("SKIP .mcp.json", out)
+        self.assertIn("added-later", cfg.read_text(encoding="utf-8"))
+        self.assertTrue((self.root / ".mcp.json.wallaby-backup").is_file())
+
+    def test_restore_does_not_remove_a_created_file_that_holds_more(self):
+        cfg = self.root / ".mcp.json"
+        cfg.write_text('{"mcpServers": {"other": {"command": "x"}}}\n', encoding="utf-8")
+        (self.root / ".memory").mkdir()
+        (self.root / ".memory" / "wallaby_memory_cli.json").write_text(
+            json.dumps({"created": [".mcp.json"], "modified": []}), encoding="utf-8")
+        rc, out, _ = run("restore", "--target", str(self.root))
+        self.assertIn("SKIP .mcp.json (it holds more than what connect wrote; left alone)", out)
+        self.assertTrue(cfg.is_file())
+
 
 class ScopeTests(Base):
     def test_every_config_path_is_inside_the_project(self):
@@ -460,6 +585,19 @@ class BoundaryTests(Base):
         for rel, src in wm.PROJECT_SCRIPTS.items():
             h = wm._script_hash(src)
             self.assertTrue(h in wm.KNOWN_SCRIPT_HASHES, msg="add %s to KNOWN_SCRIPT_HASHES (this version's %s)" % (h, rel))
+
+    def test_the_server_knows_this_versions_sibling_scripts(self):
+        """The Memory MCP server runs a sibling script only when it is a release copy, so it carries its own list:
+        it must hold this version's three siblings, and nothing the installer would not recognize."""
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("wm_mcp_for_test", str(wm.MCP_SERVER_SRC))
+        mcp = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mcp)
+        for rel, src in wm.PROJECT_SCRIPTS.items():
+            if rel != "scripts/wallaby_memory_mcp.py":
+                h = wm._script_hash(src)
+                self.assertIn(h, mcp.KNOWN_SCRIPT_HASHES, msg="add %s to the server's KNOWN_SCRIPT_HASHES (%s)" % (h, rel))
+        self.assertLessEqual(set(mcp.KNOWN_SCRIPT_HASHES), set(wm.KNOWN_SCRIPT_HASHES))
 
     def test_a_connect_that_stops_halfway_can_still_be_restored(self):
         out = self.outside()

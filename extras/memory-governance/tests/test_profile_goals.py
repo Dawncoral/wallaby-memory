@@ -4,7 +4,10 @@
 Every test builds a synthetic project in a temporary directory; nothing touches a real project.
 Run: python3 -m unittest tests.test_profile_goals   (from extras/memory-governance/)
 """
+import os
+import shutil
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -98,6 +101,22 @@ class ProfileTests(Base):
         self.assertIn("manifest", self.cli("profile", "import", "--path", str(pkg), "--replace", ok=2).stderr)
         self.assertEqual((self.root / "PROFILE.md").read_bytes(), original)
 
+    @unittest.skipIf(os.name == "nt", "symlinks need extra rights on Windows")
+    def test_import_never_writes_through_a_planted_temporary_name(self):
+        self.setup_profile()
+        pkg = self.root / "pkg"
+        self.js("profile", "export", "--path", str(pkg))
+        outside = Path(tempfile.mkdtemp(prefix="gov-out-"))
+        self.addCleanup(lambda: shutil.rmtree(outside, ignore_errors=True))
+        victim = outside / "victim.txt"
+        victim.write_text("untouched\n", encoding="utf-8")
+        (self.root / "PROFILE.md.tmp").symlink_to(victim)
+        self.write("PROFILE.md", self.read("PROFILE.md") + "\n- [2026-11-11] local change — source: me\n")
+        self.assertTrue(self.js("profile", "import", "--path", str(pkg), "--replace")["imported"])
+        self.assertEqual(victim.read_text(encoding="utf-8"), "untouched\n")
+        self.assertFalse((self.root / "PROFILE.md").is_symlink())
+        self.assertEqual((self.root / "PROFILE.md").read_bytes(), (pkg / "PROFILE.md").read_bytes())
+
 
 class GoalTests(Base):
     def setup_goals(self):
@@ -116,6 +135,13 @@ class GoalTests(Base):
         self.assertIn("G9 is not under Goals", r.stderr)
         self.assertIn("unrecognized arguments: --goal",
                       self.cli("write", "fact", "x", "--source", "y", "--goal", "G1", ok=2).stderr)   # only log, now, close take it
+
+    def test_control_characters_never_reach_a_memory_file(self):
+        self.project()
+        self.cli("write", "log", "escape\x1b[31m bell\x07 end", "--date", "2026-11-10")
+        log = self.read("LOG.md")
+        self.assertIn("escape [31m bell end", log)
+        self.assertFalse(any(c in log for c in "\x1b\x07"))
 
     def test_lookup_lists_goals_and_audit_flags_a_missing_one(self):
         self.setup_goals()

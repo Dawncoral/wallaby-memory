@@ -1,4 +1,4 @@
-<!-- wallaby-agent-rules 1.5.1 -->
+<!-- wallaby-agent-rules 1.5.2 -->
 # wallaby-memory
 
 One command sets up [wallaby-memory](https://github.com/Dawncoral/wallaby-memory) in a project: plain Markdown memory files, a governance CLI, and a local MCP server that your coding agent can call.
@@ -44,8 +44,8 @@ A client counts as used when its folder or file is in the project (`.claude/`, `
 ## What it will not do
 
 - It never writes a user-wide client config.
-- It never overwrites a file or an entry that is already there. If the existing `wallaby-memory` entry differs, or it cannot parse a config, it prints the entry and leaves the file alone.
-- Before it first changes an existing config, it keeps a copy next to it (`*.wallaby-backup`). `wallaby-memory restore` puts the copies back and removes the files it created.
+- It never overwrites a file or an entry that is already there. If the existing `wallaby-memory` entry differs, or it cannot parse a config, it prints the entry and leaves the file alone. An entry that starts the same server for the same project with another Python counts as there. A Codex config that writes `mcp_servers` as an inline table gets the entry printed in inline form, because TOML lets no table join an inline one.
+- Before it first changes an existing config, it keeps a copy named `*.wallaby-backup` next to it, with the same permissions. `wallaby-memory restore` puts the copies back and removes the files it created. It puts a copy back only while the config is still that copy plus the `wallaby-memory` entry, and removes a file only while it holds nothing else. The copies and the manifest sit in the project, where a repository could ship forged ones; this way they can only take our entry out. A config you changed after `connect` is left alone, with a note to remove the entry by hand.
 - It needs no model, API key or network. Running it twice changes nothing.
 - It never writes through a link that leads out of the project, and `restore` touches only the files this tool writes, whatever the manifest says.
 - It never runs or wires a script in `scripts/` that differs from every copy a wallaby-memory release shipped: `wallaby_memory_mcp.py`, `memory_governance.py`, `health_check.py` and `reconcile.py`. The client config runs the server, the server runs the governance CLI, and `doctor` runs all four, so a changed copy may be your own edit or code that came with someone else's repository. It lists the files and stops. Read them, then run again with `--trust-scripts`. The approval covers that run only and is not stored in the project, where a repository could ship a forged one.
@@ -59,7 +59,9 @@ wallaby-memory doctor   [--target DIR] [--trust-scripts]          # the checks, 
 wallaby-memory restore  [--target DIR]                             # undo what connect wrote
 ```
 
-`doctor` ends with `Doctor: PASS` when the setup works. When the weekly checks found something to tidy, it lists those lines first and says so on the PASS line.
+`doctor` ends with `Doctor: PASS` when the setup works. When the weekly checks found something to tidy, it lists those lines first and says so on the PASS line, and still exits 0: it checks that the setup works. To gate CI on the weekly checks, run `scripts/health_check.py` and `scripts/reconcile.py` themselves; they exit nonzero when they find something.
+
+An entry written by another Python, say `init` under 3.12 and `doctor` under 3.9, passes when that Python can still start the server; `doctor` starts it to check.
 
 The client config starts the server with a Python that stays installed. Under `uvx` that is the interpreter its temporary environment was made from, so clearing the uv cache does not break the config.
 

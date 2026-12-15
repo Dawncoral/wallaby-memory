@@ -1,10 +1,10 @@
-<!-- wallaby-agent-rules 1.5.1 -->
+<!-- wallaby-agent-rules 1.5.2 -->
 # wallaby-memory（中文版）
 
 **AI 记得住，你找得到。** 给 AI 编码助手的长期记忆，存成纯 Markdown 文件；也给你自己一张项目地图。
 
 [![CI](https://github.com/Dawncoral/wallaby-memory/actions/workflows/quickstart.yml/badge.svg)](https://github.com/Dawncoral/wallaby-memory/actions/workflows/quickstart.yml)
-[![Version](https://img.shields.io/badge/version-1.5.1-blue.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.5.2-blue.svg)](CHANGELOG.md)
 [![License: MIT + Commons Clause](https://img.shields.io/badge/License-MIT%20%2B%20Commons%20Clause-yellow.svg)](LICENSE)
 
 <img src="docs/tell-it-once.gif" width="792" alt="动画：周一到周四，你每天都对编码助手重复同一句话，一次比一次急：导出用 CSV，别用 XLSX。周五装上 wallaby-memory 后，助手自己回答：按 1 月 5 日的决定用 CSV，并注明出处 MEMORY.md。">
@@ -45,7 +45,7 @@ cd /path/to/your-project
 python3 scripts/memory_governance.py --target . doctor
 ```
 
-Windows 如果找不到 `python3`，改用 `python` 或 `py`。
+Windows 如果找不到 `python3`，改用 `python` 或 `py`。想检查仓库本身，`python3 run_tests.py` 会跑一遍 CI 跑的全部测试和示例，不需要模型、key 或网络。
 
 示例找回一条历史决策、定位原文并发现陈旧状态后，以 **`Doctor: PASS`** 结尾。全程不需要模型、API key、网络或 git 历史。
 
@@ -65,9 +65,23 @@ python3 extras/memory-governance/quickstart.py --target /path/to/your-project mc
 
 详见[快速开始](docs/quickstart.md)、[客户端接入](docs/clients.md)和[排障](docs/troubleshooting.md)。
 
-**实测证据**：我们的记忆读取方案在 LongMemEval-S 上使用 Kimi K3.1 Pro 取得 **96.0%**；在同题 162 道对照中，按 Moonshot 刊例估算的读者成本降低 **84%**。[查看方法与边界](https://wallabytoken.com/blog/p/longmemeval-s-kimi-k31-pro)。上面的离线示例是冒烟验证，不是基准本身。
+## 基准测的是什么
 
-**自己复测**：[`extras/benchmarks/longmemeval/`](extras/benchmarks/longmemeval/) 用同样两个读取工具、你自己的 API key 和官方判分提示词跑 LongMemEval-S。我们 2026-12-10 用它跑了一场：读者 Claude Opus 5.5，裁判 Kimi K3.1 Pro，第一遍 **482/500**，判错的 18 道再答一遍后 **494/500**。这只是一场；读者和裁判都与上面 96.0% 那场不同，两个数不能直接比。按列表价估算约 44 美元。
+LongMemEval-S 有 500 道题，每道题配一段和同一个用户的长聊天历史。我们的测试包把每段历史写成一个 Markdown 文件，一场聊天一条带日期的条目，再让作答模型用 Memory MCP 的两个读取工具去查：先 `memory_locate`，再 `memory_section`。所以这个基准测的是读取一侧，也就是按词从长文件里找到事实。它不测写入一侧，而这个仓库的大部分内容都在写入一侧：什么该进 `MEMORY.md`、收工仪式、每周检查。
+
+- **可以自己复测，原始文件都在仓库里**：2026-12-10，作答 Claude Opus 5.5，判分 Kimi K3.1 Pro，用官方判分提示词，第一遍 **482/500（96.4%）**。判错的 18 道再答一遍后 494/500；其中通过的 12 道里，有 2 道是判分模型改了主意，答案并没变。那次开着放宽（见[局限](#局限)）。只跑了一次，按列表价估算约 44 美元。测试包、答案和判分记录：[`extras/benchmarks/longmemeval/`](extras/benchmarks/longmemeval/)。
+- **早先发表的一次**：96.0%，作答 Kimi K3.1 Pro，判分 GPT-4o，对答错的题做过两轮重试，用的是更早版本的读取工具。原始文件不在这个仓库里。同一次工作里有 162 道题的对照：把每道题的整段历史直接放进提示词；改用工具读取后，按 Moonshot 刊例价算，成本低 84%。[方法与边界](https://wallabytoken.com/blog/p/longmemeval-s-kimi-k31-pro)。
+
+两次的作答模型和判分模型都不同，两个数不能直接比。上面的离线示例是冒烟验证，不是基准本身。
+
+## 局限
+
+- **查找按词，不按意思。** `memory_locate` 返回含有查询里每个词的行，不分大小写。没有向量检索，也没有排序模型，所以同义词、换个说法都会落空。中文、日文不分词：查询里的词必须和原文一字不差。一个词都对不上时，它如实说没找到。设了 `WALLABY_MEMORY_RELAX=1` 时，它会少用几个词再答，并写明丢掉了哪些词。两次基准都开着这个开关；默认是关的。
+- **规则靠指令，检查在事后。** 入口文件告诉 agent 什么时候读写记忆，没有任何东西强制它照做。`doctor`、健康检查和每周对账都是确定性的，在事后抓漂移。
+- **一台机器上的一个项目。** 多个 agent 可以共用一个项目；编号和事件日志不跨机器协调。
+- **可选的几层不小。** 核心只是一个入口文件加几个 Markdown 文件。治理命令行是一个约 5,800 行的文件，MCP 服务器约 2,000 行，都只用标准库，也都可以不装。
+- **源码公开，但不是 OSI 认可的开源许可证。** MIT 加 Commons Clause：在自己的项目和组织内部可以免费使用、修改；拿去卖需要商用授权。见[许可证](#许可证)。
+- **出自一家推理服务商。** Wallaby 提供大模型推理服务。这些记忆工具不需要 Wallaby 账号，也不联网；用什么模型都行。只有基准测试包会调用模型，调用的是你指定的那个。
 
 ## 30 秒看懂
 
@@ -148,7 +162,7 @@ python3 scripts/memory_governance.py doctor
 
 ## 你的工具怎么接
 
-无插件、无 MCP server、无需安装——入口文件就是集成。每个工具读自己的入口文件；启动面谈会帮你选对。读不到入口文件的 agent，可以用可选的[记忆 MCP 服务器](extras/memory-mcp/)读同一套文件。
+入口文件就是集成：每个工具读自己的入口文件，所以记忆文件不需要插件、也不需要服务器就能用，启动面谈会帮你选对文件。`uvx wallaby-memory init` 接上的 [Memory MCP 服务器](extras/memory-mcp/)是可选的：它把同一套文件提供给从不读入口文件的 agent，并提供查找工具；`quickstart.py init` 只建文件，不接它。
 
 | 工具 | 入口文件 | 备注 |
 |---|---|---|
@@ -174,18 +188,9 @@ python3 scripts/memory_governance.py doctor
 
 ## 跑这套系统要花多少钱
 
-开放工作时，`MEMORY.md` 和 `NOW.md` 组成稳定前缀，可吃提示词缓存；只需要一条明确事实时，单点快车道不加载这段固定前缀。下面的成本算例仍按开放工作的固定前缀计算。
+开放工作时，`MEMORY.md` 和 `NOW.md` 组成稳定前缀，可吃提示词缓存；只需要一条明确事实时，单点快车道不加载这段固定前缀。下面的算例仍按开放工作的固定前缀计算。
 
-按 Kimi K3 算笔账。健康的 `MEMORY.md` 在健康检查强制执行的约 8k 估算 token 软上限以内，整个前缀按 10k token 计；每天 100 次调用，一个月过表的前缀量是 30M token：
-
-| 每月前缀成本 | 输入，未命中缓存 | 输入，命中缓存 |
-|---|---|---|
-| 官方刊例 | $90.00（$3.00 / 1M token） | $9.00（$0.30 / 1M token） |
-| Wallaby | $76.50（$2.55 / 1M token） | $7.65（$0.255 / 1M token） |
-
-省下来的大头来自缓存：两份价目表里，缓存命中价都是输入价的十分之一。我们的费率是官方刊例的 8.5 折。前缀没动就便宜重读；真改了记忆，按全价输入计一次。同模型、同权重、同 1M 上下文。费率截至 2026-11-05；现行费率见 [pricing.json](https://wallabytoken.com/pricing.json)。
-
-想要这个价格，迁移只有一行：把 `base_url` 指向 `https://api.wallabytoken.com/v1`，换上你的 key——OpenAI 兼容。（[wallabytoken.com](https://wallabytoken.com) 是我们自己的产品，见文末「谁在做」。）
+按 Kimi K3 在 2026-11-05 的 Moonshot 刊例价算笔账。健康的 `MEMORY.md` 在健康检查强制执行的约 8k 估算 token 软上限以内，整个前缀按 10k token 计；每天 100 次调用，一个月过表的前缀量是 30M token：不走缓存是 $90.00（每百万输入 token $3.00），缓存命中是 $9.00（每百万 $0.30）。前缀没动就便宜重读；真改了记忆，按全价输入计一次。
 
 ## 已在用？升级
 
@@ -208,12 +213,12 @@ python3 scripts/memory_governance.py doctor
 - [`extras/skill-forge/`](extras/skill-forge/)——Skill Forge：技能本身的生命周期治理。需求推导、按实测规格生成、故障台账、优化回路——MCP 服务器、提示词包、SKILL.md 技能三种形态。
 - [`upgrade/`](upgrade/)——版本间的一页升级卡。
 - [`COMMERCIAL.md`](COMMERCIAL.md)——商用授权：什么免费、什么要授权、怎么联系。
-- [`AGENTS.md`](AGENTS.md) / [`MEMORY.md`](MEMORY.md)——v1 起始模板（token 预算纪律、三层记忆、相关方名册），仍有效，且本仓库自己也在用。
+- [`templates/v1/`](templates/v1/)——v1 起始模板：带 token 预算的 `AGENTS.md` 和三层结构的 `MEMORY.md`。仍然能用；`init` 建的是现在的结构。
 - [`examples/`](examples/)——填好的 MEMORY / NOW / INDEX 示例，另有 10 个脱敏合成失败条目。
 
 ## 谁在做
 
-Wallaby Token（WALLABY DATA PTY LTD，ABN 90 701 729 964）提供精选大模型推理云服务。这套记忆系统每天跑在我们自己的项目上——不是我们卖的说辞，是我们依赖的基础设施。完整介绍：[wallabytoken.com](https://www.wallabytoken.com)。
+Wallaby Token（WALLABY DATA PTY LTD，ABN 90 701 729 964）提供精选大模型推理云服务。这套记忆系统每天跑在我们自己的项目上——不是我们卖的说辞，是我们依赖的基础设施。用它不需要 Wallaby 账号。关于我们：[wallabytoken.com](https://www.wallabytoken.com)。
 
 ## 许可证
 

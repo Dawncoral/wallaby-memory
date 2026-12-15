@@ -54,17 +54,28 @@ def latest(path):
     return {r["question_id"]: r for r in read_jsonl(path) if not r.get("error")}
 
 
-def labels(path, answers, judge=None):
+def labels(path, answers, judge=None, prompts=None, params=None):
     """question_id -> True/False, only where the judged text is the answer on file now.
-    With judge, only that judge's verdicts count (the model asked for; older records name the model that answered)."""
+    With judge, only that judge's verdicts count (the model asked for; older records name the model that answered).
+    With prompts (question_id -> sha16 of the judge prompt) and params (see judge_params), a verdict given to another
+    prompt or with other settings does not count either. Records from before 1.5.2 carry neither and still count."""
     out = {}
     for j in read_jsonl(path):
         q = j.get("question_id")
         if judge and j.get("judge_asked", j.get("judge_model")) != judge:
             continue
+        if prompts is not None and j.get("prompt_sha") not in (None, prompts.get(q)):
+            continue
+        if params is not None and j.get("judge_params") not in (None, params):
+            continue
         if not j.get("error") and "label" in j and q in answers and j.get("hyp_sha") == sha16(answers[q].get("hypothesis")):
             out[q] = bool(j["label"])
     return out
+
+
+def judge_params(temperature, max_tokens, effort):
+    """The judge settings a verdict depends on, as one string stored with it."""
+    return "temperature=%s max_tokens=%s effort=%s" % (float(temperature), int(max_tokens), effort or "-")
 
 
 def question_file(ws, qid):

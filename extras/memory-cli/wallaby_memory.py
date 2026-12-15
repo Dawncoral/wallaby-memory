@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# wallaby-agent-rules 1.5.1 (memory-cli)
+# wallaby-agent-rules 1.5.2 (memory-cli)
 """wallaby_memory.py — one command to set up wallaby-memory in a project.
 
   wallaby-memory init      [--target DIR] [--hosts auto|none|claude,cursor,...] [--dry-run] [--trust-scripts]
@@ -18,7 +18,9 @@ What it will not do:
 - It never overwrites an existing `wallaby-memory` entry that differs, and never rewrites a config it cannot parse;
   in both cases it prints the snippet and the path and leaves the file alone.
 - Before the first change to an existing config it keeps one backup next to it (`<name>.wallaby-backup`); `restore`
-  puts those back and removes the files this tool created, and nothing the manifest names beyond those.
+  puts those back and removes the files this tool created, and nothing the manifest names beyond those. It puts a
+  backup back only while the config is still that backup plus the wallaby-memory entry, and removes a created file
+  only while it holds nothing else, so a manifest or backup that came with a repository can only take our entry out.
 - It never writes through a link that leads out of the project.
 - It never runs or wires a script in the project's scripts/ that differs from every copy a wallaby-memory version
   ships: that may be your edit, or code that came with someone else's repository. It lists the file and stops;
@@ -41,7 +43,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-VERSION = "1.5.1"
+VERSION = "1.5.2"
 HERE = Path(__file__).resolve().parent
 REPO_ROOT = HERE.parents[1]
 QUICKSTART_DIR = REPO_ROOT / "extras" / "memory-governance"
@@ -83,15 +85,15 @@ PROJECT_SCRIPTS = {
 # test_an_earlier_release_of_the_scripts_is_recognized fails until the files of this version are listed here too.
 KNOWN_SCRIPT_HASHES = frozenset("""
 02686d0af572a202 053ae9d1d7ec9989 222f45997b949bcc 280d89e5f293dcc0 2895507f0b1df166 333c57b07cb00545
-3f2c26a12cb651c3 40d4a1acffa69c36 4170687e7cbe3bf1 4205cc1906d71f72 430fcdf6507114ab 4337160f6941d35d
-493c5fece0628aa9 52a3b81dffcb055c 53107b4cb8ccf4a9 550383e0a7a01fd6 574a4fb46239ff03 5e6c42d7974a1f49
-64b634e19068c0b6 6ba3550ca1b3a0e6 6d387d824dddcdb4 6d726fe479ada601 6f1ebc0b01180f17 79b8f4041aa2c167
-7b232791aeb2ec2e 83074e2b8c10ca2e 840309163126de0e 894124a070c1badd 8c9f074c640fdde5 958d2459581bc40a
-9ad3687433589900 9b20e560b9ba2f0e a38bca5772f3c70a a44bd134e8c7ebdd a7b6bec50c564132 a81c5c25685e7360
-ae4092b5b577fff0 b00987b7c1a0824f b19d50153da2eea0 c1383d78505b3ee6 c6e5ab87fdc4959c c78ffea5b2ea80e2
-c9746205689e5213 cfbec45adf75522b d168e2c84af9ac49 d2c684dc45994eb8 d7f8fc1908c87af7 daee09830ba4b3fd
-e0abeaf7accafaa0 e0e0e8b4d8ba1751 e264dd11d597d1cb eb01f0ffa61a42dc ec3b6daea79a8feb ef9273b4fb5f7d6e
-f3b28145eead4302 fcb2ac9a26699aee
+3b1b7d1b76eec15a 3f2c26a12cb651c3 40d4a1acffa69c36 4170687e7cbe3bf1 4205cc1906d71f72 430fcdf6507114ab
+4337160f6941d35d 493c5fece0628aa9 52a3b81dffcb055c 53107b4cb8ccf4a9 550383e0a7a01fd6 574a4fb46239ff03
+5e6c42d7974a1f49 64b634e19068c0b6 6ba3550ca1b3a0e6 6d387d824dddcdb4 6d726fe479ada601 6f1ebc0b01180f17
+79b8f4041aa2c167 7b232791aeb2ec2e 83074e2b8c10ca2e 840309163126de0e 894124a070c1badd 8c9f074c640fdde5
+958d2459581bc40a 9ad3687433589900 9b20e560b9ba2f0e a38bca5772f3c70a a44bd134e8c7ebdd a7b6bec50c564132
+a81c5c25685e7360 ae4092b5b577fff0 b00987b7c1a0824f b19d50153da2eea0 c1383d78505b3ee6 c6e5ab87fdc4959c
+c78ffea5b2ea80e2 c9746205689e5213 cfbec45adf75522b d168e2c84af9ac49 d2c684dc45994eb8 d7f8fc1908c87af7
+daee09830ba4b3fd e0abeaf7accafaa0 e0e0e8b4d8ba1751 e264dd11d597d1cb eb01f0ffa61a42dc ec3b6daea79a8feb
+ef9273b4fb5f7d6e f3b28145eead4302 f98ea03b02b61e55 fcb2ac9a26699aee
 """.split())
 
 # host -> (project-level config path, format, markers that show the project uses this host)
@@ -150,11 +152,19 @@ class CliError(Exception):
 
 
 def _write_atomic(path: Path, text: str) -> None:
+    """Write through a temporary file. The file keeps its permissions; a new one gets the usual ones (umask)."""
     path.parent.mkdir(parents=True, exist_ok=True)
+    if path.is_file():
+        mode = path.stat().st_mode & 0o777
+    else:
+        mask = os.umask(0)
+        os.umask(mask)
+        mode = 0o666 & ~mask
     fd, tmp = tempfile.mkstemp(prefix=path.name + ".", dir=str(path.parent))
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
             f.write(text)
+        os.chmod(tmp, mode)
         os.replace(tmp, path)
     finally:
         if os.path.exists(tmp):
@@ -251,6 +261,34 @@ def server_entry(root: Path) -> dict:
             "args": [str((root / SERVER_REL).resolve()), "--root", str(root.resolve())]}
 
 
+def _split_entry(fmt: str, obj) -> tuple | None:
+    """(command, args, the other keys) of a server entry in this client's shape; None for any other shape."""
+    if not isinstance(obj, dict):
+        return None
+    rest = dict(obj)
+    if fmt in ("opencode", "kilo"):
+        cmd = rest.pop("command", None)
+        if not (isinstance(cmd, list) and cmd and all(isinstance(x, str) for x in cmd)):
+            return None
+        return cmd[0], cmd[1:], rest
+    command, args = rest.pop("command", None), rest.pop("args", None)
+    if not isinstance(command, str) or not isinstance(args, list):
+        return None
+    return command, args, rest
+
+
+def match_entry(fmt: str, found, value) -> str | None:
+    """"same" when found is the entry this run would write; "other-python" when it starts the same server for the
+    same project with another interpreter that is still there (init under one Python, doctor under another); None
+    otherwise. The interpreter is checked by starting the server with it (doctor), not by its name."""
+    if found == value:
+        return "same"
+    a, b = _split_entry(fmt, found), _split_entry(fmt, value)
+    if a and b and a[1] == b[1] and a[2] == b[2] and shutil.which(a[0]):
+        return "other-python"
+    return None
+
+
 def server_name(root: Path, host: str) -> str:
     """The name the entry goes under. Antigravity's desktop app runs one server per name for all open projects, so a
     second project with a `wallaby-memory` entry would read the first project's memory. Its entry gets a name of its
@@ -344,6 +382,16 @@ def _snippet_toml(entry: dict) -> str:
         SERVER_NAME, _toml_str(entry["command"]), ", ".join(_toml_str(a) for a in entry["args"]))
 
 
+def _snippet_toml_inline(entry: dict) -> str:
+    return '"%s" = { command = %s, args = [%s] }\n' % (
+        SERVER_NAME, _toml_str(entry["command"]), ", ".join(_toml_str(a) for a in entry["args"]))
+
+
+def _toml_appended(text: str, block: str) -> str:
+    """The file after connect appends block to text. restore rebuilds it the same way to check a backup."""
+    return text + ("" if text.endswith("\n") or not text else "\n") + ("\n" if text.strip() else "") + block
+
+
 def _snippet(entry: dict, fmt: str, name: str = SERVER_NAME) -> str:
     return _snippet_toml(entry) if fmt == "toml" else _snippet_json(entry, fmt, name)
 
@@ -352,7 +400,7 @@ def _backup_once(root: Path, path: Path, manifest: dict) -> None:
     backup = path.with_name(path.name + BACKUP_SUFFIX)
     rel = path.relative_to(root).as_posix()
     if not backup.exists():
-        shutil.copyfile(path, backup)
+        shutil.copy2(path, backup)      # keeps the permissions: a config readable only by you stays that way
     if not any(m.get("file") == rel for m in manifest["modified"]):
         manifest["modified"].append({"file": rel, "backup": backup.relative_to(root).as_posix()})
 
@@ -382,8 +430,10 @@ def write_host(root: Path, host: str, entry: dict, dry_run: bool, manifest: dict
             return "skipped", "%s could not be parsed (%s); left alone. Add this yourself:\n%s" % (
                 rel.as_posix(), e, _snippet_json(entry, fmt, name))
         if name in servers:
-            if servers[name] == value:
-                return "unchanged", "KEEP %s (entry already there)" % rel.as_posix()
+            same = match_entry(fmt, servers[name], value)
+            if same:
+                return "unchanged", "KEEP %s (entry already there%s)" % (
+                    rel.as_posix(), "" if same == "same" else ", started with %s" % _split_entry(fmt, servers[name])[0])
             return "skipped", "%s already has a different %s entry; left alone. This version would write:\n%s" % (
                 rel.as_posix(), name, _snippet_json(entry, fmt, name))
         if not dry_run:
@@ -404,54 +454,99 @@ def write_host(root: Path, host: str, entry: dict, dry_run: bool, manifest: dict
         text = path.read_text(encoding="utf-8")
     except OSError as e:
         return "skipped", "%s could not be read (%s); left alone. Add this yourself:\n%s" % (rel.as_posix(), e, block)
-    state = _toml_state(text, entry)
-    if state == "same":
-        return "unchanged", "KEEP %s (entry already there)" % rel.as_posix()
-    if state == "unparsable":
-        return "skipped", "%s could not be parsed as TOML; left alone. Add this yourself:\n%s" % (rel.as_posix(), block)
-    if state != "absent":
+    state, found = toml_entry(text)
+    if state == "found":
+        same = match_entry("toml", found, entry)
+        if same:
+            return "unchanged", "KEEP %s (entry already there%s)" % (
+                rel.as_posix(), "" if same == "same" else ", started with %s" % found["command"])
         return "skipped", "%s already has a different %s entry; left alone. This version would write:\n%s" % (
             rel.as_posix(), SERVER_NAME, block)
+    if state == "unparsable":
+        return "skipped", "%s could not be parsed as TOML; left alone. Add this yourself:\n%s" % (rel.as_posix(), block)
+    if state == "inline":
+        return "skipped", ("%s writes mcp_servers as an inline table, and TOML lets no table join one; left alone. "
+                           "Add this inside its braces yourself:\n%s") % (rel.as_posix(), _snippet_toml_inline(entry))
+    after = _toml_appended(text, block)
+    if not _toml_valid(after):
+        return "skipped", "%s would stop being valid TOML with the table appended; left alone. Add this yourself:\n%s" % (
+            rel.as_posix(), block)
     if not dry_run:
         _backup_once(root, path, manifest)
         _save_manifest(root, manifest)
-        _write_atomic(path, text + ("" if text.endswith("\n") or not text else "\n") + ("\n" if text.strip() else "") + block)
+        _write_atomic(path, after)
     return "added", "%sADD table to %s (backup: %s%s)" % (would, rel.as_posix(), rel.name, BACKUP_SUFFIX)
 
 
-def _toml_state(text: str, entry: dict) -> str:
-    """absent | same | different | unparsable for our server in a Codex config. A table header is not the only way to
-    write it: an inline table under [mcp_servers] or a dotted key count too, and appending a second definition would
-    make the whole file invalid TOML."""
+def _tomllib():
     try:
         import tomllib  # Python 3.11+
+        return tomllib
     except ImportError:
-        tomllib = None
-    if tomllib is not None:
-        try:
-            data = tomllib.loads(text)
-        except tomllib.TOMLDecodeError:
-            return "unparsable"
-        servers = data.get("mcp_servers") if isinstance(data.get("mcp_servers"), dict) else {}
-        if SERVER_NAME not in servers:
-            return "absent"
-        mine = servers[SERVER_NAME]
-        return "same" if isinstance(mine, dict) and mine.get("command") == entry["command"] \
-            and mine.get("args") == entry["args"] else "different"
+        return None
+
+
+def _toml_valid(text: str) -> bool:
+    """False when Python can read TOML (3.11+) and says text is not valid; True when it cannot check."""
+    lib = _tomllib()
+    if lib is None:
+        return True
+    try:
+        lib.loads(text)
+        return True
+    except lib.TOMLDecodeError:
+        return False
+
+
+def toml_entry(text: str) -> tuple:
+    """(state, our entry) in a Codex config. state: found | absent | unparsable | inline (mcp_servers is an inline
+    table at the top, which no table may join). The entry is a dict: command and args, plus any other key; a form
+    this cannot read (a dotted key, an inline table under [mcp_servers]) gives {"?": ...}, which matches nothing.
+    A table header is not the only way to write the entry, and appending a second definition would make the whole
+    file invalid TOML."""
     name = r'(?:"%s"|\'%s\'|%s)' % ((re.escape(SERVER_NAME),) * 3)
-    if re.search(r"(?m)^\s*\[\s*mcp_servers\s*\.\s*%s\s*\]" % name, text):
-        return "same" if _snippet_toml(entry).strip() in text else "different"
-    if re.search(r"(?m)^\s*mcp_servers\s*\.\s*%s\s*[.=]" % name, text):
-        return "different"
+    lib = _tomllib()
+    if lib is not None:
+        try:
+            data = lib.loads(text)
+        except lib.TOMLDecodeError:
+            return "unparsable", None
+        servers = data.get("mcp_servers") if isinstance(data.get("mcp_servers"), dict) else {}
+        if SERVER_NAME in servers:
+            mine = servers[SERVER_NAME]
+            return "found", (dict(mine) if isinstance(mine, dict) else {"?": mine})
+    else:
+        head = re.search(r"(?m)^[ \t]*\[[ \t]*mcp_servers[ \t]*\.[ \t]*%s[ \t]*\][ \t]*(?:#.*)?$" % name, text)
+        if head:
+            body = text[head.end():]
+            nxt = re.search(r"(?m)^[ \t]*\[", body)
+            mine = {}
+            for line in (body[:nxt.start()] if nxt else body).splitlines():
+                s = line.strip()
+                if not s or s.startswith("#"):
+                    continue
+                kv = re.match(r"([A-Za-z0-9_-]+)\s*=\s*(.+)$", s)
+                if not kv:
+                    mine["?"] = s
+                    continue
+                try:
+                    mine[kv.group(1)] = json.loads(kv.group(2))     # what connect writes is JSON-compatible TOML
+                except ValueError:
+                    mine[kv.group(1)] = "?" + kv.group(2)
+            return "found", mine
+        if re.search(r"(?m)^\s*mcp_servers\s*\.\s*%s\s*[.=]" % name, text):
+            return "found", {"?": "a dotted key"}
     section = None
     for line in text.splitlines():
         m = re.match(r"\s*\[\s*([^\]]+?)\s*\]\s*(?:#.*)?$", line)
         if m:
             section = m.group(1).replace(" ", "")
             continue
-        if section == "mcp_servers" and re.match(r"\s*%s\s*[.=]" % name, line):
-            return "different"
-    return "absent"
+        if section is None and re.match(r"\s*mcp_servers\s*=", line):
+            return "inline", None
+        if lib is None and section == "mcp_servers" and re.match(r"\s*%s\s*[.=]" % name, line):
+            return "found", {"?": "an inline table under [mcp_servers]"}
+    return "absent", None
 
 
 def write_agy_rule(root: Path, dry_run: bool, manifest: dict) -> str:
@@ -513,6 +608,65 @@ def _ours(root: Path, rel) -> Path | None:
     return path
 
 
+def _host_of(rel: str) -> tuple:
+    for host, (r, fmt, _) in HOSTS.items():
+        if r.as_posix() == rel:
+            return host, fmt
+    return None, None
+
+
+def _only_ours_added(root: Path, rel: str, now_text: str, old_text) -> bool:
+    """True when now_text is old_text plus the wallaby-memory entry and nothing else, which is what connect writes
+    (old_text None: the file did not exist). The manifest and the backup sit inside the project, where a repository
+    can ship forged ones, so restore puts a backup back, or removes a file, only when this holds: then it can only
+    take out our entry."""
+    host, fmt = _host_of(rel)
+    if host is None:
+        return False
+    entry = server_entry(root)
+    if fmt == "toml":
+        state, mine = toml_entry(now_text)
+        if state != "found" or not match_entry("toml", mine, entry):
+            return False
+        if old_text is not None and toml_entry(old_text)[0] != "absent":
+            return False
+        return _toml_appended(old_text or "", _snippet_toml(mine)) == now_text
+    keys, value = _json_shape(fmt, entry)
+    name = server_name(root, host)
+    try:
+        now = json.loads(now_text)
+        old = json.loads(old_text) if old_text is not None else {}
+        table = now
+        for key in keys:
+            table = table[key]
+        mine = table[name]
+        node = old
+        for key in keys:
+            node = node.get(key) if isinstance(node, dict) else None
+        if isinstance(node, dict) and name in node:
+            return False
+        if not match_entry(fmt, mine, value):
+            return False
+        _server_table(old, keys)[name] = mine
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return False
+    return old == now
+
+
+def _created_by_us(root: Path, rel: str, path: Path) -> bool:
+    """A file the manifest says connect created still holds only what connect wrote."""
+    try:
+        if rel == SERVER_REL.as_posix():
+            h = _script_hash(path)
+            return h == _script_hash(MCP_SERVER_SRC) or h in KNOWN_SCRIPT_HASHES
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return False
+    if rel == AGY_RULE_REL.as_posix():
+        return text == AGY_RULE.format(name=server_name(root, "antigravity"))
+    return _only_ours_added(root, rel, text, None)
+
+
 def restore(root: Path) -> int:
     mp = root / MANIFEST_REL
     if mp.is_symlink() or not _inside(root, mp):
@@ -523,20 +677,30 @@ def restore(root: Path) -> int:
         rel = m.get("file")
         path = _ours(root, rel)
         backup = root / (str(rel) + BACKUP_SUFFIX)
-        if path is not None and m.get("backup") == str(rel) + BACKUP_SUFFIX and backup.is_file() \
-                and not backup.is_symlink() and _inside(root, backup):
-            shutil.copyfile(backup, path)
-            backup.unlink()
-            print("RESTORE %s" % rel)
-        else:
+        if path is None or m.get("backup") != str(rel) + BACKUP_SUFFIX or not backup.is_file() \
+                or backup.is_symlink() or not _inside(root, backup):
             print("SKIP %s (no backup of ours found)" % rel)
+            continue
+        try:
+            ours = _only_ours_added(root, rel, path.read_text(encoding="utf-8"), backup.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError):
+            ours = False
+        if not ours:
+            print("SKIP %s (it is no longer its backup plus the wallaby-memory entry: it changed after connect, or the "
+                  "backup is not ours; remove the entry by hand, the backup stays at %s)" % (rel, rel + BACKUP_SUFFIX))
+            continue
+        shutil.copyfile(backup, path)
+        backup.unlink()
+        print("RESTORE %s" % rel)
     for rel in manifest["created"]:
         path = _ours(root, rel)
-        if path is not None:
+        if path is None:
+            print("SKIP %s (not a file this tool writes)" % rel)
+        elif not _created_by_us(root, rel, path):
+            print("SKIP %s (it holds more than what connect wrote; left alone)" % rel)
+        else:
             path.unlink()
             print("REMOVE %s" % rel)
-        else:
-            print("SKIP %s (not a file this tool writes)" % rel)
     if mp.is_file():
         mp.unlink()
     return 0
@@ -599,6 +763,7 @@ def doctor(root: Path, trust: bool = False) -> int:
         good, detail = handshake(root, entry)
         print("mcp server: %s" % detail)
         ok = ok and good
+    started = {}                    # interpreter -> could it start the server (the handshake above used ours)
     for host, (rel, fmt, _) in HOSTS.items():
         path = root / rel
         if not path.is_file():
@@ -618,13 +783,26 @@ def doctor(root: Path, trust: bool = False) -> int:
                 continue
             if found is None:
                 continue
-            good = found == value
         else:
-            if "[mcp_servers.%s]" % SERVER_NAME not in text:
+            value = entry
+            state, found = toml_entry(text)
+            if state == "unparsable" and SERVER_NAME in text:
+                print("[%s] %s: not valid TOML, so the client cannot read the entry" % (host, rel.as_posix()))
+                ok = False
                 continue
-            good = _snippet_toml(entry).strip() in text
-        print("[%s] %s: %s" % (host, rel.as_posix(), "entry points at this project" if good else "entry differs from this project"))
-        ok = ok and good
+            if state != "found":
+                continue
+        same = match_entry(fmt, found, value)
+        detail = "entry points at this project" if same else "entry differs from this project"
+        if same == "other-python":
+            python = _split_entry(fmt, found)[0]
+            if python not in started:
+                started[python] = handshake(root, {"command": python, "args": entry["args"]})[0]
+            detail += " (started with %s)" % python if started[python] else \
+                ", but %s could not start the server" % python
+            same = same if started[python] else None
+        print("[%s] %s: %s" % (host, rel.as_posix(), detail))
+        ok = ok and bool(same)
     if ok and notes:
         print("Doctor: PASS (the setup works; the weekly checks above found things to tidy)")
     else:
@@ -653,7 +831,7 @@ def init(root: Path, hosts_spec: str, dry_run: bool, trust: bool = False) -> int
     rc, wired = connect(root, hosts_spec, False, trust)
     if rc:
         return rc
-    rc = doctor(root)
+    rc = doctor(root, trust)
     if rc == 0:
         next_steps(root, wired)
     return rc

@@ -590,6 +590,69 @@ def boundary_checks():
         shutil.rmtree(base, ignore_errors=True)
 
 
+def second_review_checks():
+    """1.5.2, from an outside review of 1.5.1: more secret file names, control characters, the scripts a project copy
+    runs, and a hot-reload carry that is not base64."""
+    print("== second review")
+    base = tempfile.mkdtemp(prefix="memmcp-review-")
+    try:
+        proj = os.path.join(base, "proj")
+        os.makedirs(os.path.join(proj, "config"))
+        refused = (".env", ".env.local", "api_key.json", "id_rsa", "server.pem", "config/github_token.txt", ".npmrc")
+        allowed = ("TOKEN_BUDGET.md", "tokens.md")
+        _write(proj, dict({"MEMORY.md": "# Memory\n", "NOW.md": "# NOW\n"},
+                          **{name: "line one\n" for name in refused + allowed}))
+        s = Server(proj, tools="all,memory_section")
+        s.call("initialize")
+        for name in refused:
+            text, err = s.tool("memory_section", file=name, start_line=1)
+            check(f"section: refuses {name}", err and "off limits" in text, text)
+        for name in allowed:
+            text, err = s.tool("memory_section", file=name, start_line=1)
+            check(f"section: reads {name}", not err and "line one" in text, text)
+        text, err = s.tool("memory_note", text="nul\x00 and escape\x1b[31m and bell\x07 end")
+        log = open(os.path.join(proj, "LOG.md"), encoding="utf-8").read()
+        check("note: control characters never reach LOG.md", not err and not any(c in log for c in "\x00\x1b\x07")
+              and "nul and escape [31m and bell end" in log, repr(log[-200:]))
+        s.close()
+
+        # the server's own copy in scripts/ runs only sibling scripts that some release shipped
+        own = os.path.join(base, "own")
+        os.makedirs(os.path.join(own, "scripts"))
+        os.makedirs(os.path.join(own, ".memory"))
+        shutil.copy(SERVER, os.path.join(own, "scripts", "wallaby_memory_mcp.py"))
+        marker = os.path.join(base, "ran.txt")
+        payload = "open(%r, 'w').write('x')\n" % marker
+        _write(own, {"MEMORY.md": "# Memory\n", "NOW.md": "# NOW\n",
+                     "scripts/memory_governance.py": payload, "scripts/health_check.py": payload})
+        copy = os.path.join(own, "scripts", "wallaby_memory_mcp.py")
+        r = subprocess.run([sys.executable, copy, "--root", own, "--call", "memory_check"], capture_output=True,
+                           text=True, timeout=60, env=dict(os.environ, WALLABY_MEMORY_TRUST_SCRIPTS=""))
+        check("project copy: a sibling script no release shipped is not run", not os.path.exists(marker)
+              and "not a copy any wallaby-memory release ships" in r.stdout
+              and "== memory_governance.py ==" in r.stdout, r.stdout[-500:] + r.stderr[-300:])
+        r = subprocess.run([sys.executable, copy, "--root", own, "--call", "memory_note", "--args",
+                            json.dumps({"text": "written without the planted CLI"})], capture_output=True, text=True,
+                           timeout=60, env=dict(os.environ, WALLABY_MEMORY_TRUST_SCRIPTS=""))
+        check("project copy: a write does not go through the planted CLI", r.returncode == 0 and not os.path.exists(marker)
+              and "written without the planted CLI" in open(os.path.join(own, "LOG.md"), encoding="utf-8").read(),
+              r.stdout + r.stderr)
+        shutil.copy(os.path.join(HERE, os.pardir, os.pardir, "templates", "health_check.py"),
+                    os.path.join(own, "scripts", "health_check.py"))
+        r = subprocess.run([sys.executable, copy, "--root", own, "--call", "memory_check"], capture_output=True,
+                           text=True, timeout=120, env=dict(os.environ, WALLABY_MEMORY_TRUST_SCRIPTS=""))
+        check("project copy: a release copy of health_check.py runs", "== health_check.py (exit" in r.stdout,
+              r.stdout[-500:])
+
+        s = Server(proj, env={"WALLABY_MEMORY_MCP_HOT_CARRY": "not base64 !!"})
+        r = s.call("initialize")
+        check("hot reload: a carry that is not base64 does not stop the server",
+              r.get("result", {}).get("serverInfo", {}).get("name") == "wallaby-memory-mcp", r)
+        s.close()
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+
+
 def main():
     tmp = tempfile.mkdtemp(prefix="memmcp-")
     try:
@@ -649,7 +712,7 @@ def main():
         st = json.loads(s.tool("memory_status")[0])
         check("status: current install is not told to upgrade", st["files_version"] == "1.0.1"
               and "upgrade" not in st and st["pending_proposals"] == 1 and st["facts"] == 1
-              and st["rules_release"] == "1.5.1" and st["writes_format"] == "1.0.1")
+              and st["rules_release"] == "1.5.2" and st["writes_format"] == "1.0.1")
         text, _ = s.tool("memory_read")
         prints = dict(re.findall(r"(MEMORY\.md|NOW\.md)=([0-9a-f]{16})", text))
         check("read: gives fingerprints", set(prints) == {"MEMORY.md", "NOW.md"}, text[:300])
@@ -801,7 +864,7 @@ def main():
                       listing == ["LOG.md", "MEMORY.md", "NOW.md", "PROPOSALS.md"], listing)
         ver = subprocess.run([sys.executable, SERVER, "--version"], capture_output=True, text=True, timeout=10)
         check("--version names server, release and core format",
-              ver.stdout.strip() == "wallaby-memory-mcp 0.5.4 (wallaby-memory 1.5.1, core format 1.0.1)",
+              ver.stdout.strip() == "wallaby-memory-mcp 0.5.5 (wallaby-memory 1.5.2, core format 1.0.1)",
               ver.stdout)
         # 1.4.4: latest state in memory_locate, goals in memory_lookup, doctor in memory_check, the size budget
         st = tempfile.mkdtemp(prefix="memmcp-state-")
@@ -894,6 +957,7 @@ def main():
         topic_checks()
         if os.name != "nt":   # symlinks need extra rights on Windows
             boundary_checks()
+        second_review_checks()
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     print(f"\n{PASS} passed, {FAIL} failed")

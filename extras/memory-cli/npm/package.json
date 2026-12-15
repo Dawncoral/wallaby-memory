@@ -9,12 +9,18 @@
   "files": [
     "bin/",
     "core/",
+    "dsh.cordis.yml",
     "README.md",
     "LICENSE",
     "NOTICE"
   ],
   "engines": {
     "node": ">=16"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./dsh.cordis.yml"
+    }
   },
   "license": "Apache-2.0",
   "repository": {
@@ -31,6 +37,8 @@
     "cursor",
     "codex",
     "gemini-cli",
-    "agents-md"
+    "agents-md",
+    "deepseek-harness",
+    "dsh-plugin"
   ]
 }

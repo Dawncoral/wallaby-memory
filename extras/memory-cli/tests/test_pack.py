@@ -15,7 +15,7 @@ CLI_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(CLI_DIR))
 import pack  # noqa: E402
 
-UV, UVX, NPM, TAR = (shutil.which(t) for t in ("uv", "uvx", "npm", "tar"))      # full paths: npm.cmd on Windows
+UV, UVX, NPM, TAR, NODE = (shutil.which(t) for t in ("uv", "uvx", "npm", "tar", "node"))  # npm.cmd on Windows
 HAVE = all((UV, UVX, NPM, TAR))
 
 
@@ -82,6 +82,55 @@ class PackTests(unittest.TestCase):
         self.assertEqual(r2.returncode, 0, msg=r2.stdout + r2.stderr)
         after = {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
         self.assertEqual(after, before)
+
+    @unittest.skipUnless(NODE, "node is needed")
+    def test_the_npm_tarball_is_a_deepseek_harness_bundle_whose_row_starts_the_server(self):
+        manifest = json.loads(subprocess.run([TAR, "xzOf", str(self.tgz), "package/package.json"],
+                                             capture_output=True, text=True).stdout)
+        self.assertEqual(manifest["dsh"], {"bundle": {"patch": "./dsh.cordis.yml"}})
+        self.assertIn("dsh-plugin", manifest["keywords"])
+        patch = subprocess.run([TAR, "xzOf", str(self.tgz), "package/dsh.cordis.yml"],
+                               capture_output=True, text=True).stdout
+        self.assertIn("name: '@deepseek-ai/dsh-mcp-client'", patch)
+        self.assertIn("serverName: wallaby-memory", patch)
+        # `dsh plugin add` installs the package into a profile folder; do the same with npm.
+        profile = Path(tempfile.mkdtemp(prefix="profile-", dir=str(self.tmp)))
+        env = dict(os.environ, npm_config_update_notifier="false")
+        r = subprocess.run([NPM, "install", "--offline", "--no-audit", "--no-fund", "--prefix", str(profile),
+                            str(self.tgz)], capture_output=True, text=True, timeout=300, env=env)
+        self.assertEqual(r.returncode, 0, msg=r.stdout + r.stderr)
+        # Evaluate the row's !!js values the way the Cordis loader does: `with (ctx) eval(expr)`, where
+        # ctx.baseUrl is the profile folder's URL.
+        exprs = [line.split("!!js ", 1)[1].strip() for line in patch.splitlines() if "!!js " in line]
+        self.assertEqual(len(exprs), 3, msg=patch)                    # command, the launcher path, cwd
+        # An ES module, like the loader, so `require` is not in scope there either.
+        js = ("import {pathToFileURL} from 'node:url';"
+              "const evaluate = new Function('ctx', 'expr', 'with (ctx) { return eval(expr) }');"
+              "const ctx = {baseUrl: pathToFileURL(process.argv[1] + '/').href};"
+              "console.log(JSON.stringify(JSON.parse(process.argv[2]).map((e) => evaluate(ctx, e))));")
+        project = self.project()
+        r = subprocess.run([NODE, "--input-type=module", "-e", js, str(profile), json.dumps(exprs)], capture_output=True, text=True,
+                           timeout=60, cwd=str(project))
+        self.assertEqual(r.returncode, 0, msg=r.stdout + r.stderr)
+        command, launcher, cwd = json.loads(r.stdout)
+        self.assertEqual(Path(launcher).resolve(),
+                         (profile / "node_modules/wallaby-memory/bin/wallaby-memory.js").resolve())
+        self.assertEqual(Path(cwd).resolve(), project.resolve())
+        # The command the row builds answers an MCP handshake.
+        server = subprocess.Popen([command, launcher, "serve"], cwd=cwd, stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            server.stdin.write(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+                "protocolVersion": "2025-06-18", "capabilities": {},
+                "clientInfo": {"name": "test", "version": "0"}}}) + "\n")
+            server.stdin.flush()
+            reply = json.loads(server.stdout.readline())
+        finally:
+            server.stdin.close()
+            server.wait(timeout=30)
+            server.stdout.close()
+            server.stderr.close()
+        self.assertEqual(reply["result"]["serverInfo"]["name"], "wallaby-memory-mcp")
 
 
 if __name__ == "__main__":

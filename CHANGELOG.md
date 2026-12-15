@@ -5,6 +5,8 @@ All notable changes to wallaby-memory, called wallaby-agent-rules before 1.5.0. 
 
 ## Unreleased
 
+- **The npm package is also a DeepSeek Harness plugin bundle.** `dsh plugin --profile web add wallaby-memory` adds a row that starts the Memory MCP server for the folder dsh runs in. A test covers it. It installs the tarball the way `dsh plugin add` does, evaluates the row and checks that the server it starts answers an MCP handshake.
+- **The test workflows run on pushes to `main` and on pull requests**, not on pushes to other branches, so one pull request no longer queues every job twice.
 - **CodeQL** reads the Python, the JavaScript and the workflows on each pull request, each push to `main` and once a week.
 - **`main` takes changes only through pull requests whose checks pass.**
 - **The release workflow installs nothing to publish to npm.** Node 24 ships npm 11.21.3, newer than the 11.5.1 that trusted publishing needs, and the step stops with a message if an older npm turns up.

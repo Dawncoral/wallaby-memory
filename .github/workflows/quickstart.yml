@@ -3,10 +3,11 @@ name: quickstart
 # The offline check for a new clone: init, demo, doctor, the quickstart tests,
 # and both MCP smoke tests. No pip or npm install, no model, no API key, no
 # network call beyond the checkout. This workflow was added with the 1.4.5
-# package and runs on every push, pull request, and manual dispatch.
+# package and runs on pushes to main, pull requests, and manual dispatch.
 
 "on":
   push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
 

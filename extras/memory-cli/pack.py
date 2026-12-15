@@ -79,6 +79,7 @@ def stage_npm(stage: Path, ver: str) -> Path:
     root = stage / "npm"
     (root / "bin").mkdir(parents=True)
     shutil.copyfile(HERE / "npm" / "bin" / "wallaby-memory.js", root / "bin" / "wallaby-memory.js")
+    shutil.copyfile(HERE / "npm" / "dsh.cordis.yml", root / "dsh.cordis.yml")   # the DeepSeek Harness bundle layer
     copy_tree(root / "core")
     data = json.loads((HERE / "npm" / "package.json").read_text(encoding="utf-8"))
     if data.get("version") != ver:

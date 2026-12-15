@@ -1,10 +1,10 @@
-<!-- wallaby-agent-rules 1.5.3 -->
+<!-- wallaby-agent-rules 1.5.4 -->
 # wallaby-memory
 
 **AI remembers, you find.** Long-term memory for your coding agent in plain Markdown files, and a map of the project for you.
 
 [![CI](https://github.com/Dawncoral/wallaby-memory/actions/workflows/quickstart.yml/badge.svg)](https://github.com/Dawncoral/wallaby-memory/actions/workflows/quickstart.yml)
-[![Version](https://img.shields.io/badge/version-1.5.3-blue.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.5.4-blue.svg)](CHANGELOG.md)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 [![OpenSSF Scorecard](https://api.securityscorecards.dev/projects/github.com/Dawncoral/wallaby-memory/badge)](https://scorecard.dev/viewer/?uri=github.com/Dawncoral/wallaby-memory)
 

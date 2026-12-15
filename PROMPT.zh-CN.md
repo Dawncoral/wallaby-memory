@@ -1,4 +1,4 @@
-<!-- wallaby-agent-rules 1.5.3 -->
+<!-- wallaby-agent-rules 1.5.4 -->
 # PROMPT.zh-CN.md —— 粘贴即用的提示词（中文版）
 
 四段自包含提示词。选一段，整个代码块复制，粘给在你项目里干活的 AI（Kimi Code、Claude Code、Cursor、Codex，或任何能读写文件的 agent）。无需安装、零依赖——AI 自己把整套系统建出来。English version: [PROMPT.md](PROMPT.md)。
@@ -155,6 +155,7 @@ L0 不是另一套系统：它就是每题都按默认作答的 L1。两者跑�
 
 - 首行注释直接写明版本：1.0.0 起为语义化 `<!-- wallaby-agent-rules 1.0.0 -->`；早期安装为 `<!-- wallaby-agent-rules vX -->`（v1–v4.1）。
 - 无标记 → 按指纹推断：
+  - **1.5.4**：MCP 版本为 0.5.7；scripts/health_check.py 和 scripts/reconcile.py 仍是 1.5.3 标记。无需迁移；MEMORY.md、NOW.md、INDEX.md、LOG.md 与 1.5.3 相同。
   - **1.5.3**：MCP 版本为 0.5.6；scripts/health_check.py 和 scripts/reconcile.py 是 1.5.3 标记，开头多了 Apache-2.0 许可证声明，1.5.1 的副本照样能用。无需迁移；MEMORY.md、NOW.md、INDEX.md、LOG.md 与 1.5.2 相同。
   - **1.5.2**：MCP 版本为 0.5.5；scripts/health_check.py 和 scripts/reconcile.py 仍是 1.5.1 标记。无需迁移；MEMORY.md、NOW.md、INDEX.md、LOG.md 与 1.5.1 相同。
   - **1.5.1**：scripts/health_check.py 和 scripts/reconcile.py 标记升到 1.5.1；MCP 版本为 0.5.4；`wallaby-memory` 的 `init`、`connect`、`doctor` 多了 `--trust-scripts`。无需迁移；MEMORY.md、NOW.md、INDEX.md、LOG.md 与 1.5.0 相同。
@@ -180,7 +181,7 @@ L0 不是另一套系统：它就是每题都按默认作答的 L1。两者跑�
 
 ## 第 2 步：提出增量升级清单
 
-拿现状对照 1.5.3 布局（核心文件保留 1.1.0 结构，另加 1.4.0 收工措辞；共享规则、quickstart、`wallaby-memory` 安装工具、可选模板、治理包和可热更新的 MCP 服务器是仓库侧新增件）。输出编号清单：
+拿现状对照 1.5.4 布局（核心文件保留 1.1.0 结构，另加 1.4.0 收工措辞；共享规则、quickstart、`wallaby-memory` 安装工具、可选模板、治理包和可热更新的 MCP 服务器是仓库侧新增件）。输出编号清单：
 
 - **新增**——还不存在的文件。INDEX.md 先扫描项目并给我看你将要写入的首个完整版本。
 - **可选新增**——分别提供 MAP.md、CAPABILITIES.md、FAILURES.md、PROFILE.md，不把它们变成可用安装的必要条件。

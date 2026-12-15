@@ -1,4 +1,4 @@
-<!-- wallaby-agent-rules 1.5.3 -->
+<!-- wallaby-agent-rules 1.5.4 -->
 # PROMPT.md — paste-in prompts for your AI
 
 Four self-contained prompts. Pick one, copy the whole fenced block, and paste it to the AI that works in your project (Kimi Code, Claude Code, Cursor, Codex, or any agent that can read and write files). No install, no dependencies — the AI builds everything itself.
@@ -157,6 +157,7 @@ Find every memory/instruction file in this project (AGENTS.md, CLAUDE.md, GEMINI
 
 - A first-line comment states the version directly: `<!-- wallaby-agent-rules 1.0.0 -->` style (semantic) from 1.0.0 on; `<!-- wallaby-agent-rules vX -->` (v1–v4.1) on earlier installs.
 - No marker → infer from fingerprints:
+  - **1.5.4**: the MCP server reports version 0.5.7. scripts/health_check.py and scripts/reconcile.py still carry the 1.5.3 marker. Nothing needs migrating. MEMORY.md, NOW.md, INDEX.md, and LOG.md are unchanged from 1.5.3.
   - **1.5.3**: the MCP server reports version 0.5.6. scripts/health_check.py and scripts/reconcile.py carry the 1.5.3 marker and an Apache-2.0 license header; the 1.5.1 copies work the same. Nothing needs migrating. MEMORY.md, NOW.md, INDEX.md, and LOG.md are unchanged from 1.5.2.
   - **1.5.2**: the MCP server reports version 0.5.5. scripts/health_check.py and scripts/reconcile.py still carry the 1.5.1 marker. Nothing needs migrating. MEMORY.md, NOW.md, INDEX.md, and LOG.md are unchanged from 1.5.1.
   - **1.5.1**: scripts/health_check.py and scripts/reconcile.py carry the 1.5.1 marker. The MCP server reports version 0.5.4. `wallaby-memory init`, `connect` and `doctor` take `--trust-scripts`. Nothing needs migrating. MEMORY.md, NOW.md, INDEX.md, and LOG.md are unchanged from 1.5.0.
@@ -182,7 +183,7 @@ Find every memory/instruction file in this project (AGENTS.md, CLAUDE.md, GEMINI
 
 ## Step 2: Propose an incremental upgrade list
 
-Compare what exists against the 1.5.3 layout (core files keep the 1.1.0 structure, with the 1.4.0 closeout wording; shared rules, quickstart, the `wallaby-memory` setup tool, optional templates, the governance pack, and hot-reloadable MCP servers are repo-side additions). Output a numbered checklist:
+Compare what exists against the 1.5.4 layout (core files keep the 1.1.0 structure, with the 1.4.0 closeout wording; shared rules, quickstart, the `wallaby-memory` setup tool, optional templates, the governance pack, and hot-reloadable MCP servers are repo-side additions). Output a numbered checklist:
 
 - **Add** — files that do not exist yet. For INDEX.md, scan the project and show me the first full version you would write.
 - **Optional add** — offer MAP.md, CAPABILITIES.md, FAILURES.md, and PROFILE.md separately; do not make them required for a working install.

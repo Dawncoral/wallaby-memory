@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# wallaby-agent-rules 1.5.3 (memory-cli)
+# wallaby-agent-rules 1.5.4 (memory-cli)
 """pack.py — build the wheel and sdist (for `uvx wallaby-memory`) and the npm tarball (for `npx wallaby-memory`).
 
   python3 extras/memory-cli/pack.py [--out DIR]

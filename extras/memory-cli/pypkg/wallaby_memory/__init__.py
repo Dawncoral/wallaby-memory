@@ -1,4 +1,4 @@
-# wallaby-agent-rules 1.5.3 (memory-cli)
+# wallaby-agent-rules 1.5.4 (memory-cli)
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 WALLABY DATA PTY LTD (https://github.com/Dawncoral/wallaby-memory)
 """Entry point of the `wallaby-memory` wheel.

@@ -1,9 +1,11 @@
-<!-- wallaby-agent-rules 1.5.3 -->
+<!-- wallaby-agent-rules 1.5.4 -->
 # Changelog
 
 All notable changes to wallaby-memory, called wallaby-agent-rules before 1.5.0. This project versions by marker comment: every user-facing file carries a first-line `<!-- wallaby-agent-rules vX -->`, and the marker keeps the old name.
 
-## Unreleased
+## 1.5.4 — 2026-12-15
+
+**The npm package is a DeepSeek Harness plugin bundle, `converge` tidies CAPABILITIES.md, and `memory_locate` names the files it skipped for size.** The Memory MCP server is now 0.5.7, and the memory files that `init` writes are the same as in 1.5.3. Nothing needs migrating.
 
 - **`profile harvest` no longer lists a quote you already accepted into PROFILE.md.** It looked for handled quotes in PROPOSALS.md, MEMORY.md and the rejected lines, but the review steps send a yes to PROFILE.md, so the same words came back at the next review. Now it reads PROFILE.md too. A quote also counts as handled only when it appears as whole words. Before, a reply such as "ok" matched inside "Look" and was counted as handled, not as a pick. Two tests cover the two cases.
 - **`converge` tidies CAPABILITIES.md**, in the governance CLI. It applies a change by itself only when the change shows it is safe. That means spaces at line ends, or an entry point that git recorded as renamed, one file to one file, onto a path no other row uses. The rest goes to a person, and `converge` names each case: an entry point gone with no rename, rows that share an entry point or a name, active rows nothing mentions. `converge check` reads the risk of any plan from its diff, a plan an agent wrote included. `apply` keeps the replaced text; `undo` puts it back. 20 tests cover it.
@@ -16,6 +18,10 @@ All notable changes to wallaby-memory, called wallaby-agent-rules before 1.5.0. 
 - **GitHub Releases carry the packages.** From 1.5.3 on, each Release has the wheel, the sdist and the npm tarball as published, their signed attestations from PyPI and npm, and a `SHA256SUMS` file.
 - **The README quotes one benchmark run, the one whose raw files are in this repository**, with Claude Opus 5.5 as the reader. It also starts the paths with `init` and leaves the notes for each release to this changelog.
 - **macOS CI runs Python 3.9 only**, the version its Command Line Tools ship. Linux and Windows still run 3.9 and 3.12. With two macOS jobs per workflow, one sometimes waited for a runner until GitHub cancelled it, and the required check failed.
+
+### Migrating from 1.5.3
+
+Nothing in your memory files changes, and 1.5.4 recognizes the scripts of every earlier release. To take the new server and governance CLI, move `wallaby_memory_mcp.py` and `memory_governance.py` out of `scripts/`, then run `uvx wallaby-memory init` or `npx wallaby-memory init` again. `health_check.py` and `reconcile.py` did not change.
 
 ## 1.5.3 — 2026-12-15
 

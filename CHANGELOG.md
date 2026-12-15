@@ -5,7 +5,7 @@ All notable changes to wallaby-memory, called wallaby-agent-rules before 1.5.0. 
 
 ## 1.5.3 — 2026-12-15
 
-**Apache-2.0, a listing in the MCP Registry, and the last findings of the second outside review.** The Memory MCP server is now 0.5.6.
+**Apache-2.0, a listing in the MCP Registry, and fixes from a third outside review.** The Memory MCP server is now 0.5.6.
 
 - **The license is now Apache-2.0.** It was MIT with the Commons Clause, which is not an open-source license. You may use, change and ship wallaby-memory in commercial products too; keep `LICENSE` and `NOTICE` with the copies you pass on. Releases up to 1.5.2 keep the license they shipped with. Both packages declare the license, and every script a project gets in `scripts/` has an SPDX license line at the top.
 - **`wallaby-memory serve` runs the Memory MCP server from the package**, over stdio, for clients that install servers from the MCP Registry. The release workflow now publishes `server.json` there as `io.github.Dawncoral/wallaby-memory`. `serve` reads the project given by `--root`, by `WALLABY_MEMORY_ROOT`, or the folder the client starts it in. It writes nothing and never runs the project's `scripts/`.

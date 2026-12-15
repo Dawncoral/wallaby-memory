@@ -6,6 +6,7 @@
 [![CI](https://github.com/Dawncoral/wallaby-memory/actions/workflows/quickstart.yml/badge.svg)](https://github.com/Dawncoral/wallaby-memory/actions/workflows/quickstart.yml)
 [![Version](https://img.shields.io/badge/version-1.5.3-blue.svg)](CHANGELOG.md)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
+[![OpenSSF Scorecard](https://api.securityscorecards.dev/projects/github.com/Dawncoral/wallaby-memory/badge)](https://scorecard.dev/viewer/?uri=github.com/Dawncoral/wallaby-memory)
 
 <img src="docs/tell-it-once.gif" width="792" alt="动画：周一到周四，你每天都对编码助手重复同一句话，一次比一次急：导出用 CSV，别用 XLSX。周五装上 wallaby-memory 后，助手自己回答：按 1 月 5 日的决定用 CSV，并注明出处 MEMORY.md。">
 

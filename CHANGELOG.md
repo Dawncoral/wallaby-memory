@@ -5,6 +5,7 @@ All notable changes to wallaby-memory, called wallaby-agent-rules before 1.5.0. 
 
 ## Unreleased
 
+- **`converge` tidies CAPABILITIES.md**, in the governance CLI. It applies a change by itself only when the change shows it is safe. That means spaces at line ends, or an entry point that git recorded as renamed, one file to one file, onto a path no other row uses. The rest goes to a person, and `converge` names each case: an entry point gone with no rename, rows that share an entry point or a name, active rows nothing mentions. `converge check` reads the risk of any plan from its diff, a plan an agent wrote included. `apply` keeps the replaced text; `undo` puts it back. 20 tests cover it.
 - **`memory_locate` names the files it passed over for size.** Files over 8 MB go unread. The answer now ends with `[not searched] <file> (<size> MB)` for each such file among the ones it searches: the entry files, the memory files with their topic files, and the LOG volumes. Before, a miss in such a file looked the same as a word that is nowhere. From an outside review of 1.5.3.
 - **The npm package is also a DeepSeek Harness plugin bundle.** `dsh plugin --profile web add wallaby-memory` adds a row that starts the Memory MCP server for the folder dsh runs in. A test covers it. It installs the tarball the way `dsh plugin add` does, evaluates the row and checks that the server it starts answers an MCP handshake.
 - **The test workflows run on pushes to `main` and on pull requests**, not on pushes to other branches, so one pull request no longer queues every job twice.

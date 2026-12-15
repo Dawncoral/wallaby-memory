@@ -242,6 +242,24 @@ python3 scripts/memory_governance.py audit
 
 Files that were unregistered when the audit first ran are a baseline. `init` records it in `.memory/audit_baseline.json`; in a project that adds CAPABILITIES.md later, the first `audit` does. `audit` and `doctor` count only files added after the baseline and print one line about the rest, and `map sync` still prints a row for each. An entry leaves the baseline when you register or delete the file. `audit --rebaseline` accepts the files that are unregistered today.
 
+### Tidy CAPABILITIES.md (1.5.4)
+
+```bash
+python3 scripts/memory_governance.py converge            # what it would fix, and what needs you
+python3 scripts/memory_governance.py converge --apply    # apply the safe fixes
+```
+
+`audit` reports problems in the registries. `converge` fixes the ones in CAPABILITIES.md where the change itself shows it is safe, and lists the rest. It fixes two kinds by itself:
+
+- spaces at the end of a line;
+- an entry point that git recorded as renamed, one file to one file, onto a path no other row starts at. Every mention of the old path in the file follows; a longer path that only begins the same stays.
+
+The rest is yours. `converge` names each case it finds: an entry point that is gone with no rename in git, two rows that start at the same file or share a name, and an active row that no file outside the registries mentions. Merging rows and retiring one always stay with you.
+
+The risk comes from the change, not from what a plan says about itself. `converge --out plan.json` saves the safe fixes as a plan. An agent can also write one by hand: `{"file": "CAPABILITIES.md", "old_sha256": "...", "new_text": "..."}`. `converge check plan.json` prints `RISK low`, `RISK none`, or `RISK person` with what the change does to the rows, and exits 3 for `person`. `converge apply plan.json` applies a low-risk plan, and refuses any other plan or one made before the file last changed.
+
+Each applied change keeps the text it replaced in `.memory/converge/<id>.md` and writes a `converge` event. `converge undo <id>` puts that text back. If the file changed after the change, undo refuses and names the kept copy instead. `apply` needs `.memory/`, so run `init` first.
+
 ### Keep MAP.md current
 
 ```bash
@@ -521,6 +539,7 @@ python3 scripts/memory_governance.py lookup --registry goal
 | `.memory/domains.json` | The domains: each one's doc, the paths it owns, and a one-line brief |
 | `.memory/rules_baseline.json` | The always-loaded instructions at first run, plus the user's guardrails answer |
 | `.memory/audit_baseline.json` | Files that were unregistered before the first audit |
+| `.memory/converge/` | The text each `converge` change replaced, for `converge undo` |
 | `.memory/events.jsonl` | One line for each write, receipt, contradiction, split, map sync, rules sync, and ID |
 | `.memory/ids.json` | The next number of each ID series |
 | `.memory/harvest_cursor.json` | The date the last `harvest --advance` reached |

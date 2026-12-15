@@ -71,6 +71,18 @@ Codex configs on Python 3.9 and 3.10, which have no TOML reader of their own, ar
 
 The client config starts the server with a Python that stays installed. Under `uvx` that is the interpreter its temporary environment was made from, so clearing the uv cache does not break the config.
 
+## DeepSeek Harness
+
+The npm package is also a plugin bundle for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (`dsh`). Create the memory files, then install the bundle into a profile:
+
+```sh
+npx wallaby-memory init --hosts none     # the memory files only; drop --hosts none to wire other clients too
+dsh plugin --profile web add wallaby-memory
+dsh web
+```
+
+The bundle adds one `@deepseek-ai/dsh-mcp-client` row. dsh then starts the server for the folder it runs in, and the model sees the tools as `mcp__wallaby-memory__memory_read` and so on. `dsh plugin --profile web remove wallaby-memory` takes the row out. We checked this on macOS in December 2026 with dsh 0.2.2-rc.1 and 0.3.0-rc.2: each time the bundle installed, and dsh started the server in the working folder with no errors. A direct MCP handshake also passed. We have not yet run a model session through it.
+
 ## License
 
 Apache-2.0. See `LICENSE` and `NOTICE`.

@@ -463,7 +463,7 @@ python3 scripts/memory_governance.py profile harvest --advance    # list, then m
 It reads LOG.md, FAILURES.md, and their month volumes. It finds a quote that follows `user` or `the user`. Straight quotes, curly quotes, and Chinese corner brackets all work, and so do records written in Chinese. A second quote chained right after the first counts too, as in `user: "A", then "B"`. The command writes nothing. Only `--advance` saves a file, `.memory/harvest_cursor.json`. Three kinds of quote are left out:
 
 - **Approvals and picks**: three words or fewer, or twelve characters in Chinese; a plain yes or go; or a reply marked `(answering "…")`. `--include-approvals` lists them with the question that was answered.
-- **Already handled**: in PROPOSALS.md, MEMORY.md, MEMORY/, or a `Rejected proposal` line in the log. A rejected quote does not come back.
+- **Already handled**: in PROPOSALS.md, MEMORY.md, MEMORY/, PROFILE.md, or a `Rejected proposal` line in the log, as whole words. A quote you accepted or rejected does not come back.
 - **Unlikely**: no sign of a rule, a correction, or a standard. `--all` lists them too.
 
 Use `--speaker` when your records name the user another way, and `--source` for other files. `--json` returns `version`, `since`, `total`, `approvals`, `known`, and `candidates`. Each candidate has `quote`, `date`, `file`, `line`, `approval`, `answering`, and `signals`. Tools that drive agents can build on these fields.

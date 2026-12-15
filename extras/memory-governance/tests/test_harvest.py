@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_stream import Base  # noqa: E402
+from test_stream import TEMPLATES, Base  # noqa: E402
 
 LOG_LINES = """
 ## 2026-11
@@ -96,6 +96,26 @@ class HarvestTests(Base):
         self.write("NOTES.md", '- [2026-11-09] Owner said: "every reply should lead with the answer, keep it short"\n')
         self.assertEqual(set(self.quotes("--speaker", "owner", "--source", "NOTES.md", "--since", "2026-01-01")),
                          {"every reply should lead with the answer, keep it short"})
+
+    def test_a_yes_kept_in_profile_md_is_not_listed_again(self):
+        self.setup_records()
+        self.write("PROFILE.md", (TEMPLATES / "PROFILE.md").read_text(encoding="utf-8"))
+        self.cli("write", "propose", "--text", "Quote prices in one currency, USD",
+                 "--source", 'user: "Always quote prices in USD, never mix currencies on one page" (LOG.md 2026-11-02)',
+                 "--origin", "harvest", "--date", "2026-11-10")
+        self.cli("write", "promote", "--match", "one currency", "--file", "PROFILE.md", "--section", "How I judge work")
+        self.assertIn("Quote prices in one currency, USD", self.read("PROFILE.md"))
+        self.assertNotIn("Always quote prices in USD, never mix currencies on one page", self.quotes())
+
+    def test_a_short_reply_is_not_found_inside_a_longer_word(self):
+        self.setup_records()
+        self.write("LOG.md", self.read("LOG.md").replace(
+            "- [2026-11-03] Started phase two", "- [2026-11-03] Tagged the release — source: user: \"ok\"\n- [2026-11-03] Started phase two"))
+        self.write("MEMORY.md", self.read("MEMORY.md").rstrip("\n") + "\n\n- [2026-11-01] Look in INDEX.md before searching the repo\n")
+        res = self.js("profile", "harvest", "--include-approvals")
+        self.assertEqual(res["known"], 0)                     # "ok" sits inside "Look", but not as a word
+        self.assertEqual(res["approvals"], 4)
+        self.assertTrue({r["quote"]: r for r in res["candidates"]}["ok"]["approval"])
 
 
 if __name__ == "__main__":

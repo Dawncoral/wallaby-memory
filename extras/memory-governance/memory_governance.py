@@ -5620,6 +5620,18 @@ def _h_norm(text):
     return re.sub(r"\s+", "", str(text or "")).lower()
 
 
+def _h_flat(text):
+    return re.sub(r"\s+", " ", str(text or "")).strip().lower()
+
+
+def _h_known(quote, blob):
+    """True when a handled record already holds the quote: all of it, or its first 40 characters
+    when it is longer, as whole words. A short reply such as "ok" does not match inside "Look"."""
+    q = _h_flat(quote)
+    end = r"(?!\w)" if len(q) <= 40 else ""
+    return bool(q) and re.search(r"(?<!\w)" + re.escape(q[:40]) + end, blob) is not None
+
+
 def _h_quotes(text, speakers):
     """(quote, end) for each quote attributed to a speaker, plus quotes chained right after it
     ('user: "A", then "B"'). A chained quote whose connector mentions an answer or a suggestion
@@ -5680,7 +5692,7 @@ def harvest(root: Path, since=None, speakers=None, sources=None, include_approva
                 found[key] = {"quote": q, "date": day, "file": rel, "line": n,
                               "approval": _h_is_approval(q, after), "answering": ans.group(1) if ans else ""}
     known_texts = []
-    for rel in ("PROPOSALS.md", MEMORY_NAME):
+    for rel in ("PROPOSALS.md", MEMORY_NAME, PROFILE_NAME):     # PROFILE.md is where a yes usually goes
         known_texts += _dated_texts(root, rel)
     topic_dir = root / "MEMORY"
     if topic_dir.is_dir():
@@ -5689,10 +5701,10 @@ def harvest(root: Path, since=None, speakers=None, sources=None, include_approva
     for path in [root / LOG_NAME] + volume_files(root / LOG_NAME):
         if path.is_file():
             known_texts += [t for t in _dated_texts(root, path.relative_to(root).as_posix()) if t.startswith("Rejected proposal:")]
-    known_blob = "\n".join(_h_norm(t) for t in known_texts)
+    known_blob = "\n".join(_h_flat(t) for t in known_texts)
     rows, approvals, known = [], 0, 0
-    for key, r in found.items():
-        if key[:40] in known_blob:
+    for r in found.values():
+        if _h_known(r["quote"], known_blob):
             known += 1
             continue
         if r["approval"]:

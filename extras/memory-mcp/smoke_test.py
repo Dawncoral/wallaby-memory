@@ -180,6 +180,10 @@ def entries_checks():
         shutil.rmtree(proj, ignore_errors=True)
 
 
+def _mb(root, rel):
+    return "%.1f MB" % (os.path.getsize(os.path.join(root, rel)) / 1048576)
+
+
 def _write(root, files):
     for rel, body in files.items():
         os.makedirs(os.path.dirname(os.path.join(root, rel)) or root, exist_ok=True)
@@ -659,7 +663,9 @@ def third_review_checks():
     print("== third review")
     base = tempfile.mkdtemp(prefix="memmcp-review3-")
     try:
-        big = "# Big\n" + ("x" * 99 + "\n") * 85000           # 8.5 MB, over the 8 MB cap
+        # 8.5 million characters, over the 8 MB cap. Windows writes each newline as two bytes, so the size on
+        # disk differs by system; the checks read it back.
+        big = "# Big\n" + ("x" * 99 + "\n") * 85000
         _write(base, {"MEMORY.md": "# Memory\n", "NOW.md": "# NOW\n- [2026-12-15] cap check note\n",
                       "notes/big.md": big + "cap check\n", "accessToken.md": "line one\n",
                       ".memory/entry_files.json": '{"files": ["notes/big.md"]}',
@@ -673,7 +679,9 @@ def third_review_checks():
               not err and "NOW.md:2" in text and "notes/big.md:" not in text and "LOG.md:" not in text, text[:400])
         # 1.5.4, from an outside review of 1.5.3: the skipped files are named, so a miss is not read as "not there".
         check("locate: names each big file it did not search",
-              "[not searched] notes/big.md (8.1 MB), LOG.md (8.1 MB): files over 8 MB are not read" in text, text[-300:])
+              "[not searched] notes/big.md (%s), LOG.md (%s): files over 8 MB are not read" % (_mb(base, "notes/big.md"),
+                                                                                  _mb(base, "LOG.md")) in text,
+              text[-300:])
         text, err = s.tool("memory_locate", query="nothing like this")
         check("locate: a miss names the big files too", not err and "[not searched] notes/big.md" in text, text[-300:])
         text, err = s.tool("memory_section", file="accessToken.md", start_line=1)

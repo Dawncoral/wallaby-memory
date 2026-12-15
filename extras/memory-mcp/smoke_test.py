@@ -661,14 +661,21 @@ def third_review_checks():
     try:
         big = "# Big\n" + ("x" * 99 + "\n") * 85000           # 8.5 MB, over the 8 MB cap
         _write(base, {"MEMORY.md": "# Memory\n", "NOW.md": "# NOW\n- [2026-12-15] cap check note\n",
-                      "notes/big.md": big + "cap check\n", "accessToken.md": "line one\n"})
+                      "notes/big.md": big + "cap check\n", "accessToken.md": "line one\n",
+                      ".memory/entry_files.json": '{"files": ["notes/big.md"]}',
+                      "LOG.md": "# LOG\n" + big + "- [2026-12-14] cap check in the log\n"})
         s = Server(base, tools="all,memory_section")
         s.call("initialize")
         text, err = s.tool("memory_section", file="notes/big.md", start_line=1)
         check("section: a file over 8 MB is refused", err and "files over 8 MB are not read" in text, text[:200])
         text, err = s.tool("memory_locate", query="cap check")
         check("locate: answers from the other files and skips the big one",
-              not err and "NOW.md" in text and "notes/big.md" not in text, text[:400])
+              not err and "NOW.md:2" in text and "notes/big.md:" not in text and "LOG.md:" not in text, text[:400])
+        # 1.5.4, from an outside review of 1.5.3: the skipped files are named, so a miss is not read as "not there".
+        check("locate: names each big file it did not search",
+              "[not searched] notes/big.md (8.1 MB), LOG.md (8.1 MB): files over 8 MB are not read" in text, text[-300:])
+        text, err = s.tool("memory_locate", query="nothing like this")
+        check("locate: a miss names the big files too", not err and "[not searched] notes/big.md" in text, text[-300:])
         text, err = s.tool("memory_section", file="accessToken.md", start_line=1)
         check("section: refuses accessToken.md like access_token.md", err and "off limits" in text, text)
         s.close()

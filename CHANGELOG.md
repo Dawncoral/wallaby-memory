@@ -5,6 +5,7 @@ All notable changes to wallaby-memory, called wallaby-agent-rules before 1.5.0. 
 
 ## Unreleased
 
+- **`memory_locate` names the files it passed over for size.** Files over 8 MB go unread. The answer now ends with `[not searched] <file> (<size> MB)` for each such file among the ones it searches: the entry files, the memory files with their topic files, and the LOG volumes. Before, a miss in such a file looked the same as a word that is nowhere. From an outside review of 1.5.3.
 - **The npm package is also a DeepSeek Harness plugin bundle.** `dsh plugin --profile web add wallaby-memory` adds a row that starts the Memory MCP server for the folder dsh runs in. A test covers it. It installs the tarball the way `dsh plugin add` does, evaluates the row and checks that the server it starts answers an MCP handshake.
 - **The test workflows run on pushes to `main` and on pull requests**, not on pushes to other branches, so one pull request no longer queues every job twice.
 - **CodeQL** reads the Python, the JavaScript and the workflows on each pull request, each push to `main` and once a week.

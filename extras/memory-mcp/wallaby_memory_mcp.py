@@ -1368,10 +1368,12 @@ def t_locate(mem, args):
     miss = (f"Nothing in INDEX.md matches \"{q}\". If the file exists, register it in INDEX.md the moment "
             "you find it; do not guess a path.")
     files = entry_files(mem)
+    big = too_big_note(mem, files)
     if not files:       # no entry file: the answer is what it was before entries existed
+        tail = ("\n\n" + state if state else "") + ("\n\n" + big if big else "")
         if not rows:
-            return miss + ("\n\n" + state if state else ""), False
-        return "INDEX.md rows (a lookup, not a search):\n" + "\n".join(rows[:30]) + ("\n\n" + state if state else ""), False
+            return miss + tail, False
+        return "INDEX.md rows (a lookup, not a search):\n" + "\n".join(rows[:30]) + tail, False
     seen = {}
     try:
         entries, found = locate_entries(files, str(args.get("query")).lower().split(), args, logs=log_lines(mem), seen=seen)
@@ -1385,7 +1387,37 @@ def t_locate(mem, args):
         parts.append("INDEX.md rows (a lookup, not a search):\n" + "\n".join(rows[:30]))
     elif not found:
         parts += ([miss] if os.path.isfile(mem.path("INDEX")) else []) + [entries]
-    return "\n\n".join(parts + ([state] if state else [])), False
+    return "\n\n".join(parts + ([state] if state else []) + ([big] if big else [])), False
+
+
+def too_big_note(mem, files):
+    """1.5.4, from an outside review of 1.5.3. memory_locate skips a file above MAX_SCAN_FILE. This names each such
+    file it would have searched (the entry files, the memory files with their topic files, the LOG volumes), so a
+    miss there is not read as "not there"."""
+    searched = list(files)
+    for key in ("NOW", "MEMORY", "PROPOSALS"):
+        try:
+            searched.append((mem.path(key), FILES[key]))
+        except ValueError:
+            continue
+        searched += topic_files(mem, key)
+    try:
+        searched += [(p, os.path.relpath(p, mem.root).replace(os.sep, "/")) for p in _log_files(mem)]
+    except ValueError:
+        pass
+    big, seen = [], set()
+    for path, rel in searched:
+        try:
+            size = os.path.getsize(path)
+        except OSError:
+            continue
+        if size > MAX_SCAN_FILE and rel not in seen:
+            seen.add(rel)
+            big.append(f"{rel} ({size / 1048576:.1f} MB)")
+    if not big:
+        return ""
+    return (f"[not searched] {', '.join(big)}: files over {MAX_SCAN_FILE // 1048576} MB are not read, so a match in "
+            "them does not show here.")
 
 
 FUSE_FILE_MAX = 25 * 1024     # a file this small that comes first twice in a row is cheaper to read whole

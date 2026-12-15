@@ -7,4 +7,4 @@ wallaby-memory is open source under the [Apache License 2.0](LICENSE). You may u
 
 **What we offer on top**: the parts that are not in this repository: the advanced governance and audit suites, memory discipline for teams and for agents on several machines, and managed-oversight options. They come with commercial terms and a direct line to the people who run this system on their own business daily.
 
-**Talk to us**: support@wallabytoken.com. Tell us your team size and what you're building; we reply within two business days.
+**Talk to us**: support@wallabytoken.com. Tell us your team size and what you're building; we reply within 24 hours.

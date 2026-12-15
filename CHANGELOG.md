@@ -11,6 +11,8 @@ All notable changes to wallaby-memory, called wallaby-agent-rules before 1.5.0. 
 - **`main` takes changes only through pull requests whose checks pass.**
 - **The release workflow installs nothing to publish to npm.** Node 24 ships npm 11.21.3, newer than the 11.5.1 that trusted publishing needs, and the step stops with a message if an older npm turns up.
 - **GitHub Releases carry the packages.** From 1.5.3 on, each Release has the wheel, the sdist and the npm tarball as published, their signed attestations from PyPI and npm, and a `SHA256SUMS` file.
+- **The README quotes one benchmark run, the one whose raw files are in this repository**, with Claude Opus 5.5 as the reader. It also starts the paths with `init` and leaves the notes for each release to this changelog.
+- **macOS CI runs Python 3.9 only**, the version its Command Line Tools ship. Linux and Windows still run 3.9 and 3.12. With two macOS jobs per workflow, one sometimes waited for a runner until GitHub cancelled it, and the required check failed.
 
 ## 1.5.3 — 2026-12-15
 

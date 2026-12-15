@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""wallaby_memory_mcp.py — the file memory as an MCP server (0.5.5, ships with wallaby-memory 1.5.2).
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 WALLABY DATA PTY LTD (https://github.com/Dawncoral/wallaby-memory)
+"""wallaby_memory_mcp.py — the file memory as an MCP server (0.5.6, ships with wallaby-memory 1.5.3).
 
 The memory stays what it is: MEMORY.md, NOW.md, INDEX.md, LOG.md (and PROPOSALS.md for the trust-
 building queue) as plain Markdown in the project. This server is an optional second door to the same
@@ -73,10 +75,10 @@ import tempfile
 import time
 
 SERVER_NAME = "wallaby-memory-mcp"
-SERVER_VERSION = "0.5.5"
+SERVER_VERSION = "0.5.6"
 ORIGIN = ""  # --origin: the work this session does (for example a task id); added to every proposal
 CLIENT = ""  # the MCP client's name from `initialize`; the event log records it as the actor of each write
-RULES_VERSION = "1.5.2"  # the wallaby-memory release this server ships with; test_release_metadata checks it
+RULES_VERSION = "1.5.3"  # the wallaby-memory release this server ships with; test_release_metadata checks it
 CORE_FORMAT = "1.0.1"    # newest first-line marker on MEMORY.md / NOW.md / INDEX.md / LOG.md in that release
 PROTOCOL = "2024-11-05"
 
@@ -176,8 +178,7 @@ class Memory:
         if not os.path.lexists(path):
             return ""
         try:
-            with open(path, encoding="utf-8", errors="replace") as f:
-                return f.read()
+            return _read_text(path)
         except FileNotFoundError:
             return ""
 
@@ -286,8 +287,11 @@ MAX_REFS = 50
 
 
 def fingerprint(path):
+    digest = hashlib.sha256()
     with open(path, "rb") as f:
-        return hashlib.sha256(f.read()).hexdigest()[:16]
+        for block in iter(lambda: f.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()[:16]
 
 
 def project_file(mem, name):
@@ -378,7 +382,8 @@ def _flag(value):
 def t_read(mem, args):
     memory, now = mem.read("MEMORY"), mem.read("NOW")
     if not memory and not now:
-        return f"No memory files under {mem.root}. Install wallaby-memory there first (see its README).", True
+        return (f"No memory files under {mem.root}. Run `uvx wallaby-memory init` or `npx wallaby-memory init` in "
+                f"that folder first.", True)
     head = [f"[wallaby memory · files {mem.installed_version() or 'unmarked'} · server {SERVER_VERSION}]",
             CONFLICT_RULE]
     blocks = [b for b in (hints_block(mem, args), domain_block(mem, args)) if b]
@@ -411,8 +416,7 @@ RULE_LINES_MAX = 20
 def core_names(mem):
     """Lowercase heading words that make a MEMORY.md section core: .memory/read.json core_sections, else CORE_NAMES."""
     try:
-        with open(os.path.join(mem.root, READ_CONFIG), encoding="utf-8") as f:
-            listed = json.load(f).get("core_sections")
+        listed = json.loads(_read_text(os.path.join(mem.root, READ_CONFIG))).get("core_sections")
         if isinstance(listed, list) and listed and all(isinstance(x, str) and x.strip() for x in listed):
             return tuple(x.strip().lower() for x in listed)
     except (OSError, ValueError, AttributeError):
@@ -578,8 +582,10 @@ def index_text(mem):
         if ".." in rel.split("/") or not inside_root(mem.root, part):
             continue   # INDEX/<part>.md lives under INDEX/; nothing else is read through this pointer
         if os.path.isfile(part):
-            with open(part, encoding="utf-8", errors="replace") as f:
-                texts.append(f.read())
+            try:
+                texts.append(_read_text(part))
+            except (OSError, ValueError) as e:
+                texts.append(f"({rel}: {e})")
     return "\n".join(texts)
 
 
@@ -591,16 +597,16 @@ TRUST_ENV = "WALLABY_MEMORY_TRUST_SCRIPTS"
 # wallaby-memory release has shipped. test_release_metadata checks that this version's files are listed and that the
 # list stays inside the installer's KNOWN_SCRIPT_HASHES.
 KNOWN_SCRIPT_HASHES = frozenset("""
-02686d0af572a202 053ae9d1d7ec9989 222f45997b949bcc 280d89e5f293dcc0 2895507f0b1df166 333c57b07cb00545
-3b1b7d1b76eec15a 3f2c26a12cb651c3 40d4a1acffa69c36 4170687e7cbe3bf1 4205cc1906d71f72 430fcdf6507114ab
-4337160f6941d35d 493c5fece0628aa9 52a3b81dffcb055c 53107b4cb8ccf4a9 550383e0a7a01fd6 574a4fb46239ff03
-5e6c42d7974a1f49 64b634e19068c0b6 6ba3550ca1b3a0e6 6d387d824dddcdb4 6d726fe479ada601 6f1ebc0b01180f17
-79b8f4041aa2c167 7b232791aeb2ec2e 83074e2b8c10ca2e 840309163126de0e 894124a070c1badd 8c9f074c640fdde5
-958d2459581bc40a 9ad3687433589900 9b20e560b9ba2f0e a38bca5772f3c70a a44bd134e8c7ebdd a7b6bec50c564132
-a81c5c25685e7360 ae4092b5b577fff0 b00987b7c1a0824f b19d50153da2eea0 c1383d78505b3ee6 c6e5ab87fdc4959c
-c78ffea5b2ea80e2 c9746205689e5213 cfbec45adf75522b d168e2c84af9ac49 d2c684dc45994eb8 d7f8fc1908c87af7
-daee09830ba4b3fd e0abeaf7accafaa0 e0e0e8b4d8ba1751 e264dd11d597d1cb eb01f0ffa61a42dc ec3b6daea79a8feb
-ef9273b4fb5f7d6e f3b28145eead4302 fcb2ac9a26699aee
+00ab26343dbd0e01 02686d0af572a202 053ae9d1d7ec9989 222f45997b949bcc 280d89e5f293dcc0 2895507f0b1df166
+333c57b07cb00545 3b1b7d1b76eec15a 3f2c26a12cb651c3 40d4a1acffa69c36 4170687e7cbe3bf1 4205cc1906d71f72
+430fcdf6507114ab 4337160f6941d35d 493c5fece0628aa9 52a3b81dffcb055c 53107b4cb8ccf4a9 550383e0a7a01fd6
+574a4fb46239ff03 5e6c42d7974a1f49 6371ec1b4262f9af 64b634e19068c0b6 6ba3550ca1b3a0e6 6d387d824dddcdb4
+6d726fe479ada601 6f1ebc0b01180f17 79b8f4041aa2c167 7b232791aeb2ec2e 83074e2b8c10ca2e 840309163126de0e
+855c515ac680110d 894124a070c1badd 8c9f074c640fdde5 958d2459581bc40a 9ad3687433589900 9b20e560b9ba2f0e
+a38bca5772f3c70a a44bd134e8c7ebdd a7b6bec50c564132 a81c5c25685e7360 ae4092b5b577fff0 b00987b7c1a0824f
+b19d50153da2eea0 c1383d78505b3ee6 c6e5ab87fdc4959c c78ffea5b2ea80e2 c9746205689e5213 cfbec45adf75522b
+d168e2c84af9ac49 d2c684dc45994eb8 d7f8fc1908c87af7 daee09830ba4b3fd e0abeaf7accafaa0 e0e0e8b4d8ba1751
+e264dd11d597d1cb eb01f0ffa61a42dc ec3b6daea79a8feb ef9273b4fb5f7d6e f3b28145eead4302 fcb2ac9a26699aee
 """.split())
 
 
@@ -620,7 +626,10 @@ def script_note(mem, name):
         return (f"not run: this server is not the copy installed in {mem.root}/scripts/, so it does not run that "
                 f"project's code. Run it yourself, or set {TRUST_ENV}=1 for this server.")
     try:
-        with open(os.path.join(mem.root, "scripts", name), "rb") as f:
+        path = os.path.join(mem.root, "scripts", name)
+        if os.path.getsize(path) > MAX_SCAN_FILE:
+            return "not run: it is bigger than any copy a wallaby-memory release ships."
+        with open(path, "rb") as f:
             digest = hashlib.sha256(f.read().replace(b"\r\n", b"\n")).hexdigest()[:16]
     except OSError:
         return "not run: it could not be read."
@@ -711,9 +720,8 @@ def topic_files(mem, key):
     out, seen, todo = [], set(), [mem.path(key)]
     while todo and len(out) < TOPIC_FILES_MAX:
         try:
-            with open(todo.pop(0), encoding="utf-8") as f:
-                lines = f.read().splitlines()
-        except OSError:
+            lines = _read_text(todo.pop(0)).splitlines()
+        except (OSError, ValueError):
             continue
         for ln in lines:
             m = TOPIC_POINTER_RE.match(ln.strip())
@@ -742,9 +750,8 @@ def _dated_hits(path, terms, undated=None, body_only=False):
     and no date (not headings, code or comments) are appended to it. body_only: in a topic file, skip the header
     above the split marker."""
     try:
-        with open(path, encoding="utf-8") as f:
-            text = f.read()
-    except OSError:
+        text = _read_text(path)
+    except (OSError, ValueError):
         return []
     out, section, fence, comment = [], "", False, False
     header = body_only and TOPIC_BODY_MARK in text
@@ -915,9 +922,22 @@ def _short(text, n):
     return text if len(text) <= n else text[:n - 1] + "\u2026"
 
 
-def _read_lines(path):
+def _read_text(path):
+    """A text file, or ValueError when it is over MAX_SCAN_FILE, so a huge file in the project cannot fill this
+    process's memory. Every file read here goes through this, the memory files included."""
+    size = os.path.getsize(path)
+    if size > MAX_SCAN_FILE:
+        raise ValueError(f"{os.path.basename(path)} is {size / 1048576:.1f} MB; files over "
+                         f"{MAX_SCAN_FILE // 1048576} MB are not read")
     with open(path, encoding="utf-8", errors="replace") as f:
-        return f.read().splitlines()
+        text = f.read(MAX_SCAN_FILE + 1)          # a file that grew since the size check stops here
+    if len(text) > MAX_SCAN_FILE:
+        raise ValueError(f"{os.path.basename(path)} grew past {MAX_SCAN_FILE // 1048576} MB while it was read")
+    return text
+
+
+def _read_lines(path):
+    return _read_text(path).splitlines()
 
 
 def _clip_lines(lines, max_bytes):
@@ -938,8 +958,7 @@ def entry_files(mem):
     """[(path, relative name)]: FAILURES.md when it is there, then what .memory/entry_files.json lists, inside the root."""
     names = ["FAILURES.md"]
     try:
-        with open(os.path.join(mem.root, ENTRY_FILES_CONFIG), encoding="utf-8") as f:
-            listed = json.load(f).get("files")
+        listed = json.loads(_read_text(os.path.join(mem.root, ENTRY_FILES_CONFIG))).get("files")
         if isinstance(listed, list):
             names += [str(x) for x in listed]
     except (OSError, ValueError, AttributeError):

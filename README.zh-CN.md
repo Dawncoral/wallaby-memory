@@ -1,11 +1,11 @@
-<!-- wallaby-agent-rules 1.5.2 -->
+<!-- wallaby-agent-rules 1.5.3 -->
 # wallaby-memory（中文版）
 
 **AI 记得住，你找得到。** 给 AI 编码助手的长期记忆，存成纯 Markdown 文件；也给你自己一张项目地图。
 
 [![CI](https://github.com/Dawncoral/wallaby-memory/actions/workflows/quickstart.yml/badge.svg)](https://github.com/Dawncoral/wallaby-memory/actions/workflows/quickstart.yml)
-[![Version](https://img.shields.io/badge/version-1.5.2-blue.svg)](CHANGELOG.md)
-[![License: MIT + Commons Clause](https://img.shields.io/badge/License-MIT%20%2B%20Commons%20Clause-yellow.svg)](LICENSE)
+[![Version](https://img.shields.io/badge/version-1.5.3-blue.svg)](CHANGELOG.md)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 
 <img src="docs/tell-it-once.gif" width="792" alt="动画：周一到周四，你每天都对编码助手重复同一句话，一次比一次急：导出用 CSV，别用 XLSX。周五装上 wallaby-memory 后，助手自己回答：按 1 月 5 日的决定用 CSV，并注明出处 MEMORY.md。">
 
@@ -27,6 +27,8 @@ English: [README.md](README.md)。1.5.0 之前本仓库叫 wallaby-agent-rules�
 在项目根目录运行。它建好记忆文件和治理 CLI，把 Memory MCP 服务器拷进 `scripts/`，在项目用到的各客户端（Claude Code、Cursor、VS Code、Codex、Gemini CLI、Pi、Kimi Code、OpenCode、Kilo Code、Kiro、Factory Droid、Devin、Amp）的项目级配置里加一条 `wallaby-memory`；Antigravity 要用 `--hosts antigravity` 点名才写。最后以 `Doctor: PASS` 结尾。它从不写用户级的全局配置，也不覆盖已有的文件或条目。多数客户端随后会请你批准一次项目里的服务，工具会按客户端列出这一步。详见 [extras/memory-cli/](extras/memory-cli/)。
 
 **在别人写的仓库里**，把 `scripts/` 和客户端配置当代码看：一条 MCP 条目就是让客户端运行一个程序。`init`、`connect` 和 `doctor` 只在 `scripts/` 下四个脚本都与某个 wallaby-memory 发布版的原件一致时才运行或接入它们；否则列出文件并停下，等你读过后加 `--trust-scripts` 再跑一次，这个批准只管那一次。Memory MCP 服务器只在它本身就是该项目 `scripts/` 里那份副本，或设了 `WALLABY_MEMORY_TRUST_SCRIPTS=1` 时，才运行项目里的脚本。指向项目外的链接一律不读、不写。
+
+PyPI 和 npm 上的包由 [`release.yml`](.github/workflows/release.yml) 从发版标签构建并发布，每个文件都带一份来源证明（provenance），写明是这个流程构建的。发现安全问题请看 [SECURITY.md](SECURITY.md)。
 
 ## 先跑通一个成功示例
 
@@ -80,7 +82,6 @@ LongMemEval-S 有 500 道题，每道题配一段和同一个用户的长聊天�
 - **规则靠指令，检查在事后。** 入口文件告诉 agent 什么时候读写记忆，没有任何东西强制它照做。`doctor`、健康检查和每周对账都是确定性的，在事后抓漂移。
 - **一台机器上的一个项目。** 多个 agent 可以共用一个项目；编号和事件日志不跨机器协调。
 - **可选的几层不小。** 核心只是一个入口文件加几个 Markdown 文件。治理命令行是一个约 5,800 行的文件，MCP 服务器约 2,000 行，都只用标准库，也都可以不装。
-- **源码公开，但不是 OSI 认可的开源许可证。** MIT 加 Commons Clause：在自己的项目和组织内部可以免费使用、修改；拿去卖需要商用授权。见[许可证](#许可证)。
 - **出自一家推理服务商。** Wallaby 提供大模型推理服务。这些记忆工具不需要 Wallaby 账号，也不联网；用什么模型都行。只有基准测试包会调用模型，调用的是你指定的那个。
 
 ## 30 秒看懂
@@ -222,4 +223,6 @@ Wallaby Token（WALLABY DATA PTY LTD，ABN 90 701 729 964）提供精选大模�
 
 ## 许可证
 
-MIT + [Commons Clause](LICENSE)——个人项目、研究、公司内部自用免费。把它卖出去（打包、托管、或基于它的付费服务）需要商用授权——见 [COMMERCIAL.md](COMMERCIAL.md)。v4.0.1 之前的版本仍为纯 MIT。
+[Apache License 2.0](LICENSE)。可以使用、修改、分发，用在商业产品里也可以；把副本交给别人时带上 [NOTICE](NOTICE) 文件。许可证不包括 Wallaby 的名称和标志。需要支持，或者想要不在这个仓库里的那部分，见 [COMMERCIAL.md](COMMERCIAL.md)。
+
+1.5.2 及更早的版本保持发布时的许可证：v4.0.1 起是 MIT 加 Commons Clause，更早是纯 MIT。

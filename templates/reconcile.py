@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-# wallaby-agent-rules 1.5.1
+# wallaby-agent-rules 1.5.3
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 WALLABY DATA PTY LTD (https://github.com/Dawncoral/wallaby-memory)
 """reconcile.py — weekly consistency audit between the dated log and current state.
 
 Zero dependencies, Python 3.9+. Two scans:

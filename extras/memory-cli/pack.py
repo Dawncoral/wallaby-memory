@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# wallaby-agent-rules 1.5.0 (memory-cli)
+# wallaby-agent-rules 1.5.3 (memory-cli)
 """pack.py — build the wheel and sdist (for `uvx wallaby-memory`) and the npm tarball (for `npx wallaby-memory`).
 
   python3 extras/memory-cli/pack.py [--out DIR]
@@ -60,6 +60,7 @@ def copy_tree(dst_root: Path) -> None:
 def common(dst: Path) -> None:
     shutil.copyfile(HERE / "README.md", dst / "README.md")
     shutil.copyfile(REPO / "LICENSE", dst / "LICENSE")
+    shutil.copyfile(REPO / "NOTICE", dst / "NOTICE")
 
 
 def stage_python(stage: Path, ver: str) -> Path:

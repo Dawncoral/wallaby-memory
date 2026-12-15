@@ -19,13 +19,13 @@ def constant(rel: str, name: str) -> str:
 
 class ReleaseMetadataTests(unittest.TestCase):
     def test_quickstart_and_health_check_markers(self):
-        """A marker moves only when its file changes: quickstart.py changed in 1.5.0, health_check.py and reconcile.py in 1.5.1."""
+        """A marker moves only when its file changes: all three took the Apache-2.0 header in 1.5.3."""
         for rel, ver in (
-            ("extras/memory-governance/quickstart.py", "1.5.0"),
-            ("templates/health_check.py", "1.5.1"),
-            ("skills/agent-memory-rules/scripts/health_check.py", "1.5.1"),
-            ("templates/reconcile.py", "1.5.1"),
-            ("skills/agent-memory-rules/scripts/reconcile.py", "1.5.1"),
+            ("extras/memory-governance/quickstart.py", "1.5.3"),
+            ("templates/health_check.py", "1.5.3"),
+            ("skills/agent-memory-rules/scripts/health_check.py", "1.5.3"),
+            ("templates/reconcile.py", "1.5.3"),
+            ("skills/agent-memory-rules/scripts/reconcile.py", "1.5.3"),
         ):
             with self.subTest(path=rel):
                 self.assertIn("# wallaby-agent-rules " + ver, (ROOT / rel).read_text(encoding="utf-8").splitlines()[:3])
@@ -41,7 +41,8 @@ class ReleaseMetadataTests(unittest.TestCase):
         ver = release()
         mcp = "extras/memory-mcp/wallaby_memory_mcp.py"
         self.assertEqual(constant(mcp, "RULES_VERSION"), ver)
-        self.assertIn("ships with wallaby-memory %s)" % ver, (ROOT / mcp).read_text(encoding="utf-8").splitlines()[1])
+        doc = next(ln for ln in (ROOT / mcp).read_text(encoding="utf-8").splitlines() if ln.startswith('"""'))
+        self.assertIn("ships with wallaby-memory %s)" % ver, doc)
         self.assertEqual(constant("extras/memory-cli/wallaby_memory.py", "VERSION"), ver)
         self.assertEqual(constant("extras/memory-governance/memory_governance.py", "VERSION"), ver)
         npm = json.loads((ROOT / "extras/memory-cli/npm/package.json").read_text(encoding="utf-8"))
@@ -68,8 +69,48 @@ class ReleaseMetadataTests(unittest.TestCase):
         self.assertIn('MARKER_RE = re.compile(r"wallaby-agent-rules\\s+',
                       (ROOT / "extras/memory-mcp/wallaby_memory_mcp.py").read_text(encoding="utf-8"))
         self.assertTrue((ROOT / "templates/INDEX.md").read_text(encoding="utf-8").startswith("<!-- wallaby-agent-rules "))
-        self.assertIn("\nSoftware: wallaby-memory\n",
-                      (ROOT / "LICENSE").read_text(encoding="utf-8"))
+
+    def test_license_is_apache_2_everywhere_it_is_declared(self):
+        """1.5.3 moved from MIT with the Commons Clause to Apache-2.0. LICENSE is the unedited text GitHub and the
+        package indexes recognize, NOTICE names the copyright holder, both packages declare it and carry both files,
+        and every script a project gets says so in its header."""
+        self.assertTrue((ROOT / "LICENSE").read_text(encoding="utf-8").lstrip().startswith("Apache License\n"))
+        self.assertIn("WALLABY DATA PTY LTD", (ROOT / "NOTICE").read_text(encoding="utf-8"))
+        npm = json.loads((ROOT / "extras/memory-cli/npm/package.json").read_text(encoding="utf-8"))
+        self.assertEqual(npm["license"], "Apache-2.0")
+        self.assertIn("NOTICE", npm["files"])
+        pyproject = (ROOT / "extras/memory-cli/pypkg/pyproject.toml").read_text(encoding="utf-8")
+        self.assertIn('license = "Apache-2.0"', pyproject)
+        self.assertIn('license-files = ["LICENSE", "NOTICE"]', pyproject)
+        for rel in ("extras/memory-cli/wallaby_memory.py", "extras/memory-governance/quickstart.py",
+                    "extras/memory-governance/memory_governance.py", "extras/memory-mcp/wallaby_memory_mcp.py",
+                    "templates/health_check.py", "templates/reconcile.py"):
+            with self.subTest(path=rel):
+                self.assertIn("# SPDX-License-Identifier: Apache-2.0",
+                              (ROOT / rel).read_text(encoding="utf-8").splitlines()[:5])
+        # Only the history may still name the old license: the root READMEs (what older releases keep) and CHANGELOG.
+        history = {"README.md", "README.zh-CN.md", "CHANGELOG.md"}
+        rels = [p.relative_to(ROOT).as_posix() for p in ROOT.rglob("*.md") if ".git" not in p.parts]
+        self.assertEqual([r for r in rels if r not in history
+                          and "Commons Clause" in (ROOT / r).read_text(encoding="utf-8")], [])
+
+    def test_mcp_registry_entry_matches_the_packages(self):
+        """server.json is what the release workflow publishes to the MCP Registry: its name is the one both packages
+        prove they own (npm mcpName, the mcp-name line in the PyPI README), and its versions follow the release."""
+        server = json.loads((ROOT / "server.json").read_text(encoding="utf-8"))
+        name = "io.github.Dawncoral/wallaby-memory"
+        self.assertEqual(server["name"], name)
+        self.assertLessEqual(len(server["description"]), 100)
+        self.assertEqual(server["version"], release())
+        npm = json.loads((ROOT / "extras/memory-cli/npm/package.json").read_text(encoding="utf-8"))
+        self.assertEqual(npm["mcpName"], name)
+        self.assertIn("<!-- mcp-name: %s -->" % name, (ROOT / "extras/memory-cli/README.md").read_text(encoding="utf-8"))
+        kinds = {p["registryType"]: p for p in server["packages"]}
+        self.assertEqual(set(kinds), {"pypi", "npm"})
+        for p in kinds.values():
+            self.assertEqual((p["identifier"], p["version"]), ("wallaby-memory", release()))
+            self.assertEqual(p["transport"], {"type": "stdio"})
+            self.assertEqual(p["packageArguments"][0], {"type": "positional", "value": "serve"})
 
     def test_readme_badges(self):
         for rel in ("README.md", "README.zh-CN.md"):

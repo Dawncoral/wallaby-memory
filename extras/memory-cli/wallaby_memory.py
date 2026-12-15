@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
-# wallaby-agent-rules 1.5.2 (memory-cli)
+# wallaby-agent-rules 1.5.3 (memory-cli)
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 WALLABY DATA PTY LTD (https://github.com/Dawncoral/wallaby-memory)
 """wallaby_memory.py — one command to set up wallaby-memory in a project.
 
   wallaby-memory init      [--target DIR] [--hosts auto|none|claude,cursor,...] [--dry-run] [--trust-scripts]
   wallaby-memory connect   [--target DIR] [--hosts ...] [--dry-run] [--trust-scripts]   # only the MCP part of init
   wallaby-memory doctor    [--target DIR] [--trust-scripts]
   wallaby-memory restore   [--target DIR]                               # undo what connect wrote
+  wallaby-memory serve     [--root DIR] [server options]                # the Memory MCP server over stdio
 
 `init` runs the existing quickstart init (memory files + governance CLI, never overwriting), copies the Memory MCP
 server into the project, writes a `wallaby-memory` entry into each detected client's PROJECT-LEVEL config (Antigravity:
@@ -26,6 +29,9 @@ What it will not do:
   ships: that may be your edit, or code that came with someone else's repository. It lists the file and stops;
   `--trust-scripts` lets that one run go ahead after you have read them; the approval is not stored.
 
+`serve` runs the Memory MCP server this package carries, for a client that starts servers with `uvx` or `npx`
+(the MCP Registry entry does). It writes nothing; run `init` in the project first.
+
 Running it twice changes nothing the second time. Standard library only; no model, API key, or network.
 The same file runs from a repository checkout, from the wheel (`uvx wallaby-memory`) and from the npm package
 (`npx wallaby-memory`): it finds the files it installs relative to its own location.
@@ -43,7 +49,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-VERSION = "1.5.2"
+VERSION = "1.5.3"
 HERE = Path(__file__).resolve().parent
 REPO_ROOT = HERE.parents[1]
 QUICKSTART_DIR = REPO_ROOT / "extras" / "memory-governance"
@@ -84,16 +90,17 @@ PROJECT_SCRIPTS = {
 # sha256 (first 16 hex digits, CRLF read as LF) of every earlier version of those four files.
 # test_an_earlier_release_of_the_scripts_is_recognized fails until the files of this version are listed here too.
 KNOWN_SCRIPT_HASHES = frozenset("""
-02686d0af572a202 053ae9d1d7ec9989 222f45997b949bcc 280d89e5f293dcc0 2895507f0b1df166 333c57b07cb00545
-3b1b7d1b76eec15a 3f2c26a12cb651c3 40d4a1acffa69c36 4170687e7cbe3bf1 4205cc1906d71f72 430fcdf6507114ab
-4337160f6941d35d 493c5fece0628aa9 52a3b81dffcb055c 53107b4cb8ccf4a9 550383e0a7a01fd6 574a4fb46239ff03
-5e6c42d7974a1f49 64b634e19068c0b6 6ba3550ca1b3a0e6 6d387d824dddcdb4 6d726fe479ada601 6f1ebc0b01180f17
-79b8f4041aa2c167 7b232791aeb2ec2e 83074e2b8c10ca2e 840309163126de0e 894124a070c1badd 8c9f074c640fdde5
-958d2459581bc40a 9ad3687433589900 9b20e560b9ba2f0e a38bca5772f3c70a a44bd134e8c7ebdd a7b6bec50c564132
-a81c5c25685e7360 ae4092b5b577fff0 b00987b7c1a0824f b19d50153da2eea0 c1383d78505b3ee6 c6e5ab87fdc4959c
-c78ffea5b2ea80e2 c9746205689e5213 cfbec45adf75522b d168e2c84af9ac49 d2c684dc45994eb8 d7f8fc1908c87af7
-daee09830ba4b3fd e0abeaf7accafaa0 e0e0e8b4d8ba1751 e264dd11d597d1cb eb01f0ffa61a42dc ec3b6daea79a8feb
-ef9273b4fb5f7d6e f3b28145eead4302 f98ea03b02b61e55 fcb2ac9a26699aee
+00ab26343dbd0e01 02686d0af572a202 053ae9d1d7ec9989 222f45997b949bcc 280d89e5f293dcc0 2895507f0b1df166
+333c57b07cb00545 3b1b7d1b76eec15a 3f2c26a12cb651c3 40d4a1acffa69c36 4170687e7cbe3bf1 4205cc1906d71f72
+430fcdf6507114ab 4337160f6941d35d 493c5fece0628aa9 52a3b81dffcb055c 53107b4cb8ccf4a9 550383e0a7a01fd6
+574a4fb46239ff03 5e6c42d7974a1f49 6371ec1b4262f9af 64b634e19068c0b6 6ba3550ca1b3a0e6 6d387d824dddcdb4
+6d726fe479ada601 6f1ebc0b01180f17 79b8f4041aa2c167 7b232791aeb2ec2e 83074e2b8c10ca2e 840309163126de0e
+855c515ac680110d 894124a070c1badd 8c9f074c640fdde5 958d2459581bc40a 9ad3687433589900 9b20e560b9ba2f0e
+a38bca5772f3c70a a44bd134e8c7ebdd a6de7f3a0de897b9 a7b6bec50c564132 a81c5c25685e7360 ae4092b5b577fff0
+b00987b7c1a0824f b19d50153da2eea0 c1383d78505b3ee6 c6e5ab87fdc4959c c78ffea5b2ea80e2 c9746205689e5213
+cfbec45adf75522b d168e2c84af9ac49 d2c684dc45994eb8 d7f8fc1908c87af7 daee09830ba4b3fd e0abeaf7accafaa0
+e0e0e8b4d8ba1751 e264dd11d597d1cb eb01f0ffa61a42dc ec3b6daea79a8feb ef9273b4fb5f7d6e f3b28145eead4302
+f98ea03b02b61e55 fcb2ac9a26699aee
 """.split())
 
 # host -> (project-level config path, format, markers that show the project uses this host)
@@ -464,6 +471,10 @@ def write_host(root: Path, host: str, entry: dict, dry_run: bool, manifest: dict
             rel.as_posix(), SERVER_NAME, block)
     if state == "unparsable":
         return "skipped", "%s could not be parsed as TOML; left alone. Add this yourself:\n%s" % (rel.as_posix(), block)
+    if state == "unreadable":
+        return "skipped", ("%s holds TOML that this Python cannot read, so this run cannot tell whether the entry "
+                           "is there; left alone. Python 3.11 or newer reads it. Or add this yourself:\n%s") % (
+                               rel.as_posix(), block)
     if state == "inline":
         return "skipped", ("%s writes mcp_servers as an inline table, and TOML lets no table join one; left alone. "
                            "Add this inside its braces yourself:\n%s") % (rel.as_posix(), _snippet_toml_inline(entry))
@@ -498,44 +509,240 @@ def _toml_valid(text: str) -> bool:
         return False
 
 
+_TOML_ESCAPE = re.compile(r'\\(?:([btnfr"\\])|u([0-9A-Fa-f]{4})|U([0-9A-Fa-f]{8})|([ \t]*\r?\n[ \t\r\n]*))|\\')
+_TOML_BARE_KEY = re.compile(r"[A-Za-z0-9_-]+")
+_TOML_SCALAR = re.compile(r"[^\s,\]}#]+")
+
+
+class _TomlReader:
+    """Reads TOML into dicts and lists for Python before 3.11, which has no tomllib. Strings, numbers, booleans,
+    arrays over several lines, inline tables, dotted keys, tables and arrays of tables are read as tomllib reads them;
+    a date or a time comes back as ("?", its text). Anything else raises ValueError, and the caller then says it could
+    not check the file instead of guessing (an outside review found the old line-by-line reader calling a valid
+    multi-line entry different, 2026-12-15)."""
+
+    def __init__(self, text: str):
+        self.s, self.i = text, 0
+
+    def fail(self, what: str):
+        raise ValueError("TOML: %s at character %d" % (what, self.i))
+
+    def peek(self) -> str:
+        return self.s[self.i:self.i + 1]
+
+    def spaces(self) -> None:
+        while self.peek() in (" ", "\t") and self.peek():
+            self.i += 1
+
+    def blank(self) -> None:
+        """Spaces, line breaks and comments: what may sit between the items of an array."""
+        while self.i < len(self.s):
+            c = self.s[self.i]
+            if c in " \t\r\n":
+                self.i += 1
+            elif c == "#":
+                end = self.s.find("\n", self.i)
+                self.i = len(self.s) if end < 0 else end
+            else:
+                return
+
+    def key(self) -> list:
+        parts = []
+        while True:
+            self.spaces()
+            c = self.peek()
+            if c == '"' and not self.s.startswith('"""', self.i):
+                parts.append(self.string('"'))
+            elif c == "'" and not self.s.startswith("'''", self.i):
+                parts.append(self.string("'"))
+            else:
+                m = _TOML_BARE_KEY.match(self.s, self.i)
+                if not m:
+                    self.fail("a key")
+                parts.append(m.group(0))
+                self.i = m.end()
+            self.spaces()
+            if self.peek() != ".":
+                return parts
+            self.i += 1
+
+    def string(self, quote: str) -> str:
+        multi = self.s.startswith(quote * 3, self.i)
+        start = self.i + (3 if multi else 1)
+        j = start
+        while True:
+            if j >= len(self.s) or (not multi and self.s[j] == "\n"):
+                self.fail("a string with no end")
+            if quote == '"' and self.s[j] == "\\":
+                j += 2
+                continue
+            if self.s[j] == quote and (not multi or self.s.startswith(quote * 3, j)):
+                break
+            j += 1
+        run = 1
+        if multi:                       # """a"""" is the text a": up to two quotes before the closing three
+            while self.s.startswith(quote, j + run):
+                run += 1
+            if run > 5:
+                self.fail("too many quotes")
+        body = self.s[start:j + run - (3 if multi else 1)]
+        self.i = j + run
+        if multi:
+            body = body[2:] if body.startswith("\r\n") else body[1:] if body.startswith("\n") else body
+        if quote == "'":
+            return body
+
+        def unescape(m):
+            if m.group(1):
+                return {"b": "\b", "t": "\t", "n": "\n", "f": "\f", "r": "\r", '"': '"', "\\": "\\"}[m.group(1)]
+            if m.group(2) or m.group(3):
+                return chr(int(m.group(2) or m.group(3), 16))
+            if m.group(4) is not None and multi:
+                return ""
+            raise ValueError("TOML: an escape this reader does not know")
+        return _TOML_ESCAPE.sub(unescape, body)
+
+    def value(self):
+        c = self.peek()
+        if c in ('"', "'"):
+            return self.string(c)
+        if c == "[":
+            self.i += 1
+            out = []
+            while True:
+                self.blank()
+                if self.peek() == "]":
+                    self.i += 1
+                    return out
+                out.append(self.value())
+                self.blank()
+                if self.peek() == ",":
+                    self.i += 1
+                elif self.peek() != "]":
+                    self.fail("',' or ']' in an array")
+        if c == "{":
+            self.i += 1
+            out = {}
+            self.blank()
+            while self.peek() != "}":
+                keys = self.key()
+                if self.peek() != "=":
+                    self.fail("'=' in an inline table")
+                self.i += 1
+                self.spaces()
+                self.put(out, keys, self.value())
+                self.blank()
+                if self.peek() == ",":
+                    self.i += 1
+                    self.blank()
+                elif self.peek() != "}":
+                    self.fail("',' or '}' in an inline table")
+            self.i += 1
+            return out
+        m = _TOML_SCALAR.match(self.s, self.i)
+        if not m:
+            self.fail("a value")
+        token = m.group(0)
+        self.i = m.end()
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", token) and re.match(r" \d{2}:", self.s[self.i:self.i + 4]):
+            m = _TOML_SCALAR.match(self.s, self.i + 1)
+            token += " " + m.group(0)
+            self.i = m.end()
+        if token in ("true", "false"):
+            return token == "true"
+        plain = token.replace("_", "")
+        try:
+            return int(plain, 0)
+        except ValueError:
+            pass
+        try:
+            return float(plain)
+        except ValueError:
+            pass
+        if re.match(r"\d{2}:\d{2}|\d{4}-\d{2}-\d{2}", token):
+            return ("?", token)
+        self.fail("a value")
+
+    def put(self, table: dict, keys: list, value) -> None:
+        for k in keys[:-1]:
+            table = table.setdefault(k, {})
+            if not isinstance(table, dict):
+                self.fail("a key that is already a value")
+        if keys[-1] in table:
+            self.fail("a key given twice")
+        table[keys[-1]] = value
+
+    def table(self, root: dict, keys: list) -> dict:
+        node = root
+        for k in keys:
+            node = node.setdefault(k, {})
+            if isinstance(node, list) and node and isinstance(node[-1], dict):
+                node = node[-1]
+            if not isinstance(node, dict):
+                self.fail("a table that is already a value")
+        return node
+
+    def document(self) -> dict:
+        root = {}
+        current = root
+        while True:
+            self.blank()
+            if self.i >= len(self.s):
+                return root
+            if self.s.startswith("[[", self.i):
+                self.i += 2
+                keys = self.key()
+                if not self.s.startswith("]]", self.i):
+                    self.fail("']]'")
+                self.i += 2
+                rows = self.table(root, keys[:-1]).setdefault(keys[-1], [])
+                if not isinstance(rows, list):
+                    self.fail("an array of tables that is already a value")
+                current = {}
+                rows.append(current)
+            elif self.peek() == "[":
+                self.i += 1
+                keys = self.key()
+                if self.peek() != "]":
+                    self.fail("']'")
+                self.i += 1
+                current = self.table(root, keys)
+            else:
+                keys = self.key()
+                if self.peek() != "=":
+                    self.fail("'='")
+                self.i += 1
+                self.spaces()
+                self.put(current, keys, self.value())
+            self.spaces()
+            if self.peek() == "#":
+                self.blank()
+                continue
+            if self.i < len(self.s) and self.s[self.i] not in "\r\n":
+                self.fail("the end of the line")
+
+
 def toml_entry(text: str) -> tuple:
-    """(state, our entry) in a Codex config. state: found | absent | unparsable | inline (mcp_servers is an inline
-    table at the top, which no table may join). The entry is a dict: command and args, plus any other key; a form
-    this cannot read (a dotted key, an inline table under [mcp_servers]) gives {"?": ...}, which matches nothing.
-    A table header is not the only way to write the entry, and appending a second definition would make the whole
-    file invalid TOML."""
-    name = r'(?:"%s"|\'%s\'|%s)' % ((re.escape(SERVER_NAME),) * 3)
+    """(state, our entry) in a Codex config. state: found | absent | unparsable | unreadable | inline (mcp_servers
+    is an inline table at the top, which no table may join). The entry is a dict: command and args, plus any other
+    key. unreadable: Python before 3.11 has no tomllib and the reader above could not follow the file, so this run
+    cannot say whether the entry is there or right. A table header is not the only way to write the entry, and
+    appending a second definition would make the whole file invalid TOML."""
     lib = _tomllib()
     if lib is not None:
         try:
             data = lib.loads(text)
         except lib.TOMLDecodeError:
             return "unparsable", None
-        servers = data.get("mcp_servers") if isinstance(data.get("mcp_servers"), dict) else {}
-        if SERVER_NAME in servers:
-            mine = servers[SERVER_NAME]
-            return "found", (dict(mine) if isinstance(mine, dict) else {"?": mine})
     else:
-        head = re.search(r"(?m)^[ \t]*\[[ \t]*mcp_servers[ \t]*\.[ \t]*%s[ \t]*\][ \t]*(?:#.*)?$" % name, text)
-        if head:
-            body = text[head.end():]
-            nxt = re.search(r"(?m)^[ \t]*\[", body)
-            mine = {}
-            for line in (body[:nxt.start()] if nxt else body).splitlines():
-                s = line.strip()
-                if not s or s.startswith("#"):
-                    continue
-                kv = re.match(r"([A-Za-z0-9_-]+)\s*=\s*(.+)$", s)
-                if not kv:
-                    mine["?"] = s
-                    continue
-                try:
-                    mine[kv.group(1)] = json.loads(kv.group(2))     # what connect writes is JSON-compatible TOML
-                except ValueError:
-                    mine[kv.group(1)] = "?" + kv.group(2)
-            return "found", mine
-        if re.search(r"(?m)^\s*mcp_servers\s*\.\s*%s\s*[.=]" % name, text):
-            return "found", {"?": "a dotted key"}
+        try:
+            data = _TomlReader(text).document()
+        except (ValueError, IndexError, AttributeError):
+            return "unreadable", None
+    servers = data.get("mcp_servers") if isinstance(data.get("mcp_servers"), dict) else {}
+    if SERVER_NAME in servers:
+        mine = servers[SERVER_NAME]
+        return "found", (dict(mine) if isinstance(mine, dict) else {"?": mine})
     section = None
     for line in text.splitlines():
         m = re.match(r"\s*\[\s*([^\]]+?)\s*\]\s*(?:#.*)?$", line)
@@ -544,8 +751,6 @@ def toml_entry(text: str) -> tuple:
             continue
         if section is None and re.match(r"\s*mcp_servers\s*=", line):
             return "inline", None
-        if lib is None and section == "mcp_servers" and re.match(r"\s*%s\s*[.=]" % name, line):
-            return "found", {"?": "an inline table under [mcp_servers]"}
     return "absent", None
 
 
@@ -790,6 +995,10 @@ def doctor(root: Path, trust: bool = False) -> int:
                 print("[%s] %s: not valid TOML, so the client cannot read the entry" % (host, rel.as_posix()))
                 ok = False
                 continue
+            if state == "unreadable" and SERVER_NAME in text:
+                print("[%s] %s: not checked; this Python cannot read every form in the file. Python 3.11 or newer "
+                      "checks it" % (host, rel.as_posix()))
+                continue
             if state != "found":
                 continue
         same = match_entry(fmt, found, value)
@@ -837,6 +1046,18 @@ def init(root: Path, hosts_spec: str, dry_run: bool, trust: bool = False) -> int
     return rc
 
 
+def serve(server_args: list) -> int:
+    """Run the Memory MCP server this copy of the tool carries, over stdio, with server_args passed on unchanged.
+    It serves --root, else WALLABY_MEMORY_ROOT, else the folder the client starts it in. It writes no config and
+    creates no memory files. Started from here it is not the project's copy in scripts/, so it never runs that
+    project's scripts: it uses the governance CLI shipped beside it."""
+    cmd = [sys.executable, str(MCP_SERVER_SRC)] + list(server_args)
+    if os.name == "posix":
+        sys.stdout.flush()
+        os.execv(sys.executable, cmd)       # one process between the client and the server, not two
+    return subprocess.call(cmd)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="wallaby-memory", description="One-command setup for wallaby-memory.")
     parser.add_argument("--version", action="version", version="wallaby-memory %s" % VERSION)
@@ -858,10 +1079,16 @@ def build_parser() -> argparse.ArgumentParser:
         if name == "init":
             p.add_argument("--connect-wallaby", action="store_true",
                            help="print the sign-up link for a Wallaby API key; nothing is registered for you")
+    # main() hands everything after `serve` to the server before argparse sees it; this entry is for --help.
+    sub.add_parser("serve", help="run the Memory MCP server over stdio: --root DIR, then the server's own options",
+                   add_help=False)
     return parser
 
 
 def main(argv=None) -> int:
+    argv = sys.argv[1:] if argv is None else list(argv)
+    if argv[:1] == ["serve"]:
+        return serve(argv[1:])
     args = build_parser().parse_args(argv)
     root = Path(args.target).expanduser().resolve()
     try:

@@ -1,7 +1,23 @@
-<!-- wallaby-agent-rules 1.5.2 -->
+<!-- wallaby-agent-rules 1.5.3 -->
 # Changelog
 
 All notable changes to wallaby-memory, called wallaby-agent-rules before 1.5.0. This project versions by marker comment: every user-facing file carries a first-line `<!-- wallaby-agent-rules vX -->`, and the marker keeps the old name.
+
+## 1.5.3 — 2026-12-15
+
+**Apache-2.0, a listing in the MCP Registry, and the last findings of the second outside review.** The Memory MCP server is now 0.5.6.
+
+- **The license is now Apache-2.0.** It was MIT with the Commons Clause, which is not an open-source license. You may use, change and ship wallaby-memory in commercial products too; keep `LICENSE` and `NOTICE` with the copies you pass on. Releases up to 1.5.2 keep the license they shipped with. Both packages declare the license, and every script a project gets in `scripts/` has an SPDX license line at the top.
+- **`wallaby-memory serve` runs the Memory MCP server from the package**, over stdio, for clients that install servers from the MCP Registry. The release workflow now publishes `server.json` there as `io.github.Dawncoral/wallaby-memory`. `serve` reads the project given by `--root`, by `WALLABY_MEMORY_ROOT`, or the folder the client starts it in. It writes nothing and never runs the project's `scripts/`.
+- **Codex configs on Python 3.9 and 3.10.** These versions have no `tomllib`. A valid entry written over several lines, or as an inline table under `[mcp_servers]`, failed `doctor` as different from the project. A small reader now reads those forms the way `tomllib` does. If it still cannot follow a file, `connect` leaves the file alone and `doctor` says the entry was not checked.
+- **The Memory MCP server reads no file over 8 MB.** `memory_locate` already skipped such files. Now `memory_read`, `memory_section` and every other read refuse them too and give the size, so a huge file in the project cannot fill the server's memory.
+- **`memory_read` in a folder with no memory files** names the command to run there: `uvx wallaby-memory init` or `npx wallaby-memory init`.
+- **The repository**: `SECURITY.md` says how to report a problem privately. `CONTRIBUTING.md`, a code of conduct, issue forms and a pull request template are new. OpenSSF Scorecard checks the repository every week. Every action in the workflows is pinned to a commit, and Dependabot proposes updates once a month.
+- **Docs.** A file named `accessToken.md` is refused on purpose, like `access_token.md`; the Memory MCP README now says so. The README says how the packages are built, and that each file carries a provenance attestation.
+
+### Migrating from 1.5.2
+
+Nothing in your memory files changes, and 1.5.3 recognizes the scripts of every earlier release. To take the new server, move `wallaby_memory_mcp.py` out of `scripts/`, then run `uvx wallaby-memory init` or `npx wallaby-memory init` again. The other three changed only in their header lines and version number, so you can leave them.
 
 ## 1.5.2 — 2026-12-15
 

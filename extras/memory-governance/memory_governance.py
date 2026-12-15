@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 WALLABY DATA PTY LTD (https://github.com/Dawncoral/wallaby-memory)
 """Memory governance CLI: conduction, premises, contradictions, and receipts.
 
 Zero dependencies. Python 3.9+. The scanner is read-only; only explicit init,
@@ -42,7 +44,7 @@ from collections import Counter, OrderedDict, defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-VERSION = "1.5.2"
+VERSION = "1.5.3"
 SKIP_DIRS = {
     ".git", ".hg", ".svn", ".credentials", ".memory", "node_modules",
     ".venv", "venv", "env", "__pycache__", ".pytest_cache", "dist",

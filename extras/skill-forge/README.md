@@ -63,4 +63,4 @@ Behavioral claims below belong to their experiment setups. The design defaults a
 
 ## License
 
-MIT + Commons Clause; see the repository root. Free for personal projects, research, and use inside your own organization — selling needs a commercial license.
+Apache-2.0, like the rest of the repository; see `LICENSE` and `NOTICE` at its root.

@@ -1,11 +1,11 @@
-<!-- wallaby-agent-rules 1.5.2 -->
+<!-- wallaby-agent-rules 1.5.3 -->
 # wallaby-memory
 
 **AI remembers, you find.** Long-term memory for your coding agent in plain Markdown files, and a map of the project for you.
 
 [![CI](https://github.com/Dawncoral/wallaby-memory/actions/workflows/quickstart.yml/badge.svg)](https://github.com/Dawncoral/wallaby-memory/actions/workflows/quickstart.yml)
-[![Version](https://img.shields.io/badge/version-1.5.2-blue.svg)](CHANGELOG.md)
-[![License: MIT + Commons Clause](https://img.shields.io/badge/License-MIT%20%2B%20Commons%20Clause-yellow.svg)](LICENSE)
+[![Version](https://img.shields.io/badge/version-1.5.3-blue.svg)](CHANGELOG.md)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 
 <img src="docs/tell-it-once.gif" width="792" alt="An animation. From Monday to Thursday you tell your coding agent the same thing, more sharply each day: use CSV for exports, not XLSX. On Friday, with wallaby-memory, the agent answers: Using CSV, as decided on Jan 5, and cites MEMORY.md.">
 
@@ -27,6 +27,8 @@ Chinese edition: [README.zh-CN.md](README.zh-CN.md) / [PROMPT.zh-CN.md](PROMPT.z
 Run it at your project root. It creates the memory files and the governance CLI, copies the Memory MCP server into `scripts/`, and adds a `wallaby-memory` entry to the project-level config of each client the project uses: Claude Code, Cursor, VS Code, Codex, Gemini CLI, Pi, Kimi Code, OpenCode, Kilo Code, Kiro, Factory Droid, Devin or Amp. Antigravity gets one when you ask with `--hosts antigravity`. It ends with `Doctor: PASS`. It never writes a user-wide config and never overwrites an existing file or entry. Most clients then ask you to approve the project's server once; the tool names that step for each client. Details: [extras/memory-cli/](extras/memory-cli/).
 
 **In a repository you did not write**, treat `scripts/` and the client configs as code: an MCP entry tells your client to run a program. `init`, `connect` and `doctor` run or wire the four scripts in `scripts/` only when each is a copy that a wallaby-memory release shipped. Otherwise they list the files and stop until you have read them and run again with `--trust-scripts`, which covers that run only. The Memory MCP server runs a project's scripts only when it is that project's own copy in `scripts/`, or when `WALLABY_MEMORY_TRUST_SCRIPTS=1` is set. The CLI and the server never read or write through a link that leads out of the project.
+
+The packages on PyPI and npm are built and published by [`release.yml`](.github/workflows/release.yml) from a release tag, and each file carries a provenance attestation that names that workflow. To report a security problem, see [SECURITY.md](SECURITY.md).
 
 ## Start with a passing demo
 
@@ -80,7 +82,6 @@ The two runs differ in reader and judge, so they are not a like-for-like pair. T
 - **The rules are instructions; the checks come after.** The entry file tells the agent when to read and write memory, and nothing forces it to. `doctor`, the health check and the weekly reconcile are deterministic and catch the drift afterwards.
 - **One project on one machine.** Several agents can share a project. IDs and the event log do not coordinate across machines.
 - **The optional layers are big.** The core is an entry file and a few Markdown files. The governance CLI is one file of about 5,800 lines and the MCP server one of about 2,000, both standard library only, and both can be skipped.
-- **Source-available, not OSI open source.** MIT with the Commons Clause: free to use and change, in your projects and inside your organization; selling it needs a license. See [License](#license).
 - **Made by an inference provider.** Wallaby sells LLM inference. The memory tools need no Wallaby account and make no network calls; they work with any model. Only the benchmark kit calls a model, the one you point it at.
 
 ## The 30-second version
@@ -232,4 +233,6 @@ Wallaby Token (WALLABY DATA PTY LTD, ABN 90 701 729 964) provides inference-as-a
 
 ## License
 
-MIT + [Commons Clause](LICENSE) — free for personal projects, research, and use inside your own organization. Selling it (bundled, hosted, or as paid services built on it) needs a commercial license — see [COMMERCIAL.md](COMMERCIAL.md). Releases before v4.0.1 remain under plain MIT.
+[Apache License 2.0](LICENSE). You may use, change and ship it, in commercial products too; keep the [NOTICE](NOTICE) file with the copies you pass on. The license does not cover the Wallaby name or logo. For support, and for the parts that are not in this repository, see [COMMERCIAL.md](COMMERCIAL.md).
+
+Releases up to 1.5.2 keep the license they shipped with: MIT with the Commons Clause from v4.0.1, plain MIT before that.

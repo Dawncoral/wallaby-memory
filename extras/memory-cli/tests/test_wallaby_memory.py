@@ -505,6 +505,81 @@ class SecondReviewTests(Base):
         self.assertTrue(cfg.is_file())
 
 
+class ThirdReviewTests(Base):
+    """1.5.3, from an outside review of 1.5.2: Python 3.9 and 3.10 read Codex configs the way 3.11 does, and `serve`
+    starts the packaged server."""
+
+    def _without_tomllib(self):
+        saved = wm._tomllib
+        wm._tomllib = lambda: None
+        self.addCleanup(setattr, wm, "_tomllib", saved)
+
+    def test_a_hand_written_codex_entry_passes_doctor_without_tomllib(self):
+        """Valid entries written by hand passed doctor under 3.11 and failed as "differs" under 3.9."""
+        run("init", "--target", str(self.root), "--hosts", "codex")
+        cfg = self.root / ".codex" / "config.toml"
+        entry = wm.server_entry(self.root)
+        cmd, args = wm._toml_str(entry["command"]), [wm._toml_str(a) for a in entry["args"]]
+        forms = {
+            "args over several lines": "[mcp_servers.wallaby-memory]\ncommand = %s\nargs = [\n  %s,\n]\n"
+                                       % (cmd, ",\n  ".join(args)),
+            "an inline table under [mcp_servers]": "[mcp_servers]\nwallaby-memory = { command = %s, args = [%s] }\n"
+                                                   % (cmd, ", ".join(args)),
+            "dotted keys": "mcp_servers.wallaby-memory.command = %s\nmcp_servers.wallaby-memory.args = [%s]\n"
+                           % (cmd, ", ".join(args)),
+        }
+        self._without_tomllib()
+        for label, text in forms.items():
+            with self.subTest(label):
+                cfg.write_text('model = "m"  # mine\n' + text, encoding="utf-8")
+                rc, out, _ = run("doctor", "--target", str(self.root))
+                self.assertEqual(rc, 0, msg=out)
+                self.assertIn("[codex] .codex/config.toml: entry points at this project", out)
+                rc, out, _ = run("connect", "--target", str(self.root), "--hosts", "codex")
+                self.assertIn("KEEP .codex/config.toml (entry already there", out)
+
+    def test_a_codex_config_this_python_cannot_read_is_left_alone_and_not_called_different(self):
+        run("init", "--target", str(self.root), "--hosts", "codex")
+        cfg = self.root / ".codex" / "config.toml"
+        broken = cfg.read_text(encoding="utf-8") + 'note = "no end\n'
+        cfg.write_text(broken, encoding="utf-8")
+        self._without_tomllib()
+        rc, out, _ = run("doctor", "--target", str(self.root))
+        self.assertEqual(rc, 0, msg=out)
+        self.assertIn("[codex] .codex/config.toml: not checked", out)
+        self.assertNotIn("entry differs", out)
+        rc, out, _ = run("connect", "--target", str(self.root), "--hosts", "codex")
+        self.assertIn("cannot read", out)
+        self.assertEqual(cfg.read_text(encoding="utf-8"), broken)
+
+    @unittest.skipIf(wm._tomllib() is None, "needs tomllib to compare with")
+    def test_the_reader_for_old_pythons_reads_what_tomllib_reads(self):
+        lib = wm._tomllib()
+        samples = [
+            'model = "o3"  # c\n[profiles.a]\nx = 1_000\ny = 0x1F\nz = 3.5e2\nok = true\nlit = \'C:\\\\p\'\n'
+            'ml = """\nline1\n  line2 \\\n  joined"""\nml2 = \'\'\'\nraw \\n text\'\'\'\n',
+            '[[hooks]]\nname = "a"\n[[hooks]]\nname = "b"\n',
+            '[mcp_servers."wallaby-memory"]\ncommand = "py" # c\nargs = ["a", # c\n  "b" ,\n]\nenv = { A = "1", "B.C" = "2" }\n',
+            'q = """a""""\nr = """a"""""\ns = "tab\\tq\\"uote\\u00e9 \\U0001F600"\n',
+            '[a]\n[a.b]\nc = []\nd = [[1, 2], ["x"]]\ne = {}\n',
+        ]
+        for text in samples:
+            with self.subTest(text[:40]):
+                self.assertEqual(wm._TomlReader(text).document(), lib.loads(text))
+        for text in ('a = "x\n', "a = 1\na = 2\n", "[a\n", "a = [1 2]\n", "a = 1 b\n", 'a = "\\q"\n'):
+            with self.subTest(text):
+                self.assertRaises(ValueError, wm._TomlReader(text).document)
+
+    def test_serve_runs_the_packaged_server_for_the_root_it_is_given(self):
+        run("init", "--target", str(self.root), "--hosts", "none")
+        cli = str(CLI_DIR / "wallaby_memory.py")
+        ok, detail = wm.handshake(self.root, {"command": sys.executable, "args": [cli, "serve", "--root", str(self.root)]})
+        self.assertTrue(ok, detail)
+        self.assertIn("wallaby-memory-mcp", detail)
+        r = subprocess.run([sys.executable, cli, "serve", "--version"], capture_output=True, text=True, timeout=30)
+        self.assertIn("(wallaby-memory %s," % wm.VERSION, r.stdout)
+
+
 class ScopeTests(Base):
     def test_every_config_path_is_inside_the_project(self):
         for host, (rel, _, _) in wm.HOSTS.items():

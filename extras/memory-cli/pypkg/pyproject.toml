@@ -5,7 +5,8 @@ version = "@VERSION@"
 description = "One command to give a project's AI a long-term memory: plain Markdown memory files, a governance CLI and a local MCP server, wired into the project's client configs."
 readme = "README.md"
 requires-python = ">=3.9"
-license-files = ["LICENSE"]
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
 keywords = ["mcp", "memory", "ai-agents", "claude-code", "cursor", "codex", "gemini-cli", "agents-md"]
 classifiers = [
     "Programming Language :: Python :: 3",

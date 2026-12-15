@@ -1,4 +1,6 @@
-# wallaby-agent-rules 1.5.0 (memory-cli)
+# wallaby-agent-rules 1.5.3 (memory-cli)
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 WALLABY DATA PTY LTD (https://github.com/Dawncoral/wallaby-memory)
 """Entry point of the `wallaby-memory` wheel.
 
 The core is the same file a repository checkout runs (`extras/memory-cli/wallaby_memory.py`). It ships inside

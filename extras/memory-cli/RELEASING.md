@@ -25,8 +25,9 @@ Offline. Writes the wheel, the sdist and the npm tarball to `extras/memory-cli/d
 
 ## Publishing the next version
 
-1. Bump the version, turn `## Unreleased` in CHANGELOG into the version and its date, and let both workflows pass on `main`.
+1. Bump the version, in `server.json` too, turn `## Unreleased` in CHANGELOG into the version and its date, and let both workflows pass on `main`.
 2. Push a tag `vX.Y.Z` that matches the version in `npm/package.json`.
 3. `.github/workflows/release.yml` checks the tag against that version, runs the memory-cli tests and builds the three packages.
 4. Approve the run on GitHub. It waits in the `release` environment until you do, then publishes to PyPI and npm without a stored token, because both registries trust this workflow through OpenID Connect.
-5. If a publish step fails for a reason outside the workflow, such as a registry outage, run `release` by hand from the Actions tab. Pick the tag under "Use workflow from" and give the same tag as input: the `release` environment takes runs from `v*` tags only. The run builds from that tag and skips a registry that already has the version. If npm answers 404, open the package settings on npmjs.com: a trusted publisher whose status is Expired has to be deleted and set up again.
+5. The same run then publishes `server.json` to the MCP Registry. It waits until PyPI and npm serve the new version, signs in with the workflow's GitHub identity, and skips the step if the registry already lists that version. The registry accepts the entry only because the npm package carries `mcpName` and the PyPI README carries the `mcp-name` line.
+6. If a publish step fails for a reason outside the workflow, such as a registry outage, run `release` by hand from the Actions tab. Pick the tag under "Use workflow from" and give the same tag as input: the `release` environment takes runs from `v*` tags only. The run builds from that tag and skips a registry that already has the version. If npm answers 404, open the package settings on npmjs.com: a trusted publisher whose status is Expired has to be deleted and set up again.

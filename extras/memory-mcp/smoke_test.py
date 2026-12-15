@@ -653,6 +653,36 @@ def second_review_checks():
         shutil.rmtree(base, ignore_errors=True)
 
 
+def third_review_checks():
+    """1.5.3, from an outside review of 1.5.2: no tool holds a file over 8 MB in memory, and names that pair token
+    with a kind stay refused, written either way."""
+    print("== third review")
+    base = tempfile.mkdtemp(prefix="memmcp-review3-")
+    try:
+        big = "# Big\n" + ("x" * 99 + "\n") * 85000           # 8.5 MB, over the 8 MB cap
+        _write(base, {"MEMORY.md": "# Memory\n", "NOW.md": "# NOW\n- [2026-12-15] cap check note\n",
+                      "notes/big.md": big + "cap check\n", "accessToken.md": "line one\n"})
+        s = Server(base, tools="all,memory_section")
+        s.call("initialize")
+        text, err = s.tool("memory_section", file="notes/big.md", start_line=1)
+        check("section: a file over 8 MB is refused", err and "files over 8 MB are not read" in text, text[:200])
+        text, err = s.tool("memory_locate", query="cap check")
+        check("locate: answers from the other files and skips the big one",
+              not err and "NOW.md" in text and "notes/big.md" not in text, text[:400])
+        text, err = s.tool("memory_section", file="accessToken.md", start_line=1)
+        check("section: refuses accessToken.md like access_token.md", err and "off limits" in text, text)
+        s.close()
+        _write(base, {"MEMORY.md": big})
+        s = Server(base)
+        s.call("initialize")
+        text, err = s.tool("memory_read", task="anything")
+        check("read: a MEMORY.md over 8 MB is reported, not loaded", err and "files over 8 MB are not read" in text,
+              text[:200])
+        s.close()
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+
+
 def main():
     tmp = tempfile.mkdtemp(prefix="memmcp-")
     try:
@@ -712,7 +742,7 @@ def main():
         st = json.loads(s.tool("memory_status")[0])
         check("status: current install is not told to upgrade", st["files_version"] == "1.0.1"
               and "upgrade" not in st and st["pending_proposals"] == 1 and st["facts"] == 1
-              and st["rules_release"] == "1.5.2" and st["writes_format"] == "1.0.1")
+              and st["rules_release"] == "1.5.3" and st["writes_format"] == "1.0.1")
         text, _ = s.tool("memory_read")
         prints = dict(re.findall(r"(MEMORY\.md|NOW\.md)=([0-9a-f]{16})", text))
         check("read: gives fingerprints", set(prints) == {"MEMORY.md", "NOW.md"}, text[:300])
@@ -864,7 +894,7 @@ def main():
                       listing == ["LOG.md", "MEMORY.md", "NOW.md", "PROPOSALS.md"], listing)
         ver = subprocess.run([sys.executable, SERVER, "--version"], capture_output=True, text=True, timeout=10)
         check("--version names server, release and core format",
-              ver.stdout.strip() == "wallaby-memory-mcp 0.5.5 (wallaby-memory 1.5.2, core format 1.0.1)",
+              ver.stdout.strip() == "wallaby-memory-mcp 0.5.6 (wallaby-memory 1.5.3, core format 1.0.1)",
               ver.stdout)
         # 1.4.4: latest state in memory_locate, goals in memory_lookup, doctor in memory_check, the size budget
         st = tempfile.mkdtemp(prefix="memmcp-state-")
@@ -958,6 +988,7 @@ def main():
         if os.name != "nt":   # symlinks need extra rights on Windows
             boundary_checks()
         second_review_checks()
+        third_review_checks()
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     print(f"\n{PASS} passed, {FAIL} failed")

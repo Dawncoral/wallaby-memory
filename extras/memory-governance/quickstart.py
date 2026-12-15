@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-# wallaby-agent-rules 1.5.0
+# wallaby-agent-rules 1.5.3
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 WALLABY DATA PTY LTD (https://github.com/Dawncoral/wallaby-memory)
 """quickstart.py — the offline first success for wallaby-memory.
 
 One standard-library file, three commands:

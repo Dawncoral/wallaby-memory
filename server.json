@@ -1,0 +1,58 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.Dawncoral/wallaby-memory",
+  "title": "wallaby-memory",
+  "description": "Long-term memory for coding agents in plain Markdown: decisions, work in flight, a project map.",
+  "version": "1.5.3",
+  "repository": {
+    "url": "https://github.com/Dawncoral/wallaby-memory",
+    "source": "github"
+  },
+  "websiteUrl": "https://github.com/Dawncoral/wallaby-memory#readme",
+  "packages": [
+    {
+      "registryType": "pypi",
+      "identifier": "wallaby-memory",
+      "version": "1.5.3",
+      "runtimeHint": "uvx",
+      "transport": {
+        "type": "stdio"
+      },
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "serve"
+        }
+      ],
+      "environmentVariables": [
+        {
+          "name": "WALLABY_MEMORY_ROOT",
+          "description": "The project folder with the memory files. Without it, the folder the client starts the server in. Run `uvx wallaby-memory init` there first.",
+          "isRequired": false
+        }
+      ]
+    },
+    {
+      "registryType": "npm",
+      "identifier": "wallaby-memory",
+      "version": "1.5.3",
+      "runtimeHint": "npx",
+      "transport": {
+        "type": "stdio"
+      },
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "serve"
+        }
+      ],
+      "environmentVariables": [
+        {
+          "name": "WALLABY_MEMORY_ROOT",
+          "description": "The project folder with the memory files. Without it, the folder the client starts the server in. Run `npx wallaby-memory init` there first.",
+          "isRequired": false
+        }
+      ]
+    }
+  ]
+}

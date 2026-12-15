@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-# wallaby-agent-rules 1.5.1
+# wallaby-agent-rules 1.5.3
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 WALLABY DATA PTY LTD (https://github.com/Dawncoral/wallaby-memory)
 """health_check.py — weekly tidy-up check for projects using the memory system.
 
 Zero dependencies, Python 3.9+. Ten scans:

@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 WALLABY DATA PTY LTD (https://github.com/Dawncoral/wallaby-memory)
 "use strict";
 // Thin launcher: find a Python 3 interpreter and run the Python core with the same arguments.
 // No logic lives here, so `npx wallaby-memory ...` and `uvx wallaby-memory ...` behave the same.

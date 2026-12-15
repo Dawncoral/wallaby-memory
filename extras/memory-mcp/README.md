@@ -1,9 +1,9 @@
-<!-- wallaby-agent-rules 1.5.2 -->
+<!-- wallaby-agent-rules 1.5.3 -->
 # Memory MCP
 
 **A second door to the same files.** Your memory stays in `MEMORY.md`, `NOW.md`, `INDEX.md`, and `LOG.md`, read through the entry file. This optional server opens those files to agents that never load the entry file, such as an agent started by a workbench or a remote runner. It keeps no store, cache, or index of its own.
 
-One Python file, standard library only, MCP over stdio. Server version 0.5.5.
+One Python file, standard library only, MCP over stdio. Server version 0.5.6.
 
 ## Install
 
@@ -42,7 +42,7 @@ Claude Code: `claude mcp add wallaby-memory -- python3 /abs/path/wallaby_memory_
 | `memory_status` | upgrades | Reports the file version, counts, and the memory budget, and says when an upgrade is due. |
 | `memory_lookup` | search before building | With `registry: capability`, returns rows of `CAPABILITIES.md`; with `registry: map`, rows of `MAP.md`; with `registry: goal`, the goals and values in `MEMORY.md`. Every query word must appear in the row. It also takes `status`, `limit`, and `detail`. Read-only. |
 | `memory_route` | before and after a change | Returns the route card as JSON: capabilities to reuse, files to register, map components, events and surfaces, the tier, and the premises the changed paths depend on. About 2 KB. Read-only. |
-| `memory_section` | read what locate found | Not in `--tools all`: name it to expose it. Reads the section under `heading`, or up to `max_lines` lines from `start_line`: at most 400 lines and 24 KB a call; if there is more, the answer gives the line to continue from. It gives the file's fingerprint for `memory_changes`. Only text files inside the root; `.memory/`, `.git/` and files named like secrets or credentials are refused: names with secret, credential, password, private key, API key or access key, `.env` and `.env.*`, `.netrc`, `.npmrc`, `.pypirc`, `.pgpass`, `id_rsa` and the other SSH key names, key files such as `.pem`, `.key`, `.p12`, and names such as `github_token`. A plain `tokens.md` is still read. What it reads is not redacted, so keep keys out of the memory files. Read-only. |
+| `memory_section` | read what locate found | Not in `--tools all`: name it to expose it. Reads the section under `heading`, or up to `max_lines` lines from `start_line`: at most 400 lines and 24 KB a call; if there is more, the answer gives the line to continue from. It gives the file's fingerprint for `memory_changes`. Only text files inside the root; `.memory/`, `.git/` and files named like secrets or credentials are refused: names with secret, credential, password, private key, API key or access key, `.env` and `.env.*`, `.netrc`, `.npmrc`, `.pypirc`, `.pgpass`, `id_rsa` and the other SSH key names, key files such as `.pem`, `.key`, `.p12`, and names that pair token with a kind or a service, such as `access_token`, `accessToken` or `github_token`. A plain `tokens.md` is still read. Files over 8 MB are not read. What it reads is not redacted, so keep keys out of the memory files. Read-only. |
 | `memory_changes` | before you deliver | `memory_read` gives each file's fingerprint. Hand back the files the task read with the fingerprints you saw, and it says which changed since, so you do not act on a stale read. With `files` alone it takes the fingerprints now. Paths outside the root are refused. Read-only. |
 
 `memory_lookup` and `memory_route` run the governance CLI with `--json` and return its output; they hold no logic of their own. They use `scripts/memory_governance.py` 1.4.3 or newer under the root when this server is the copy in that `scripts/` folder and the CLI is a release copy, or when `WALLABY_MEMORY_TRUST_SCRIPTS=1` is set. Otherwise they use the copy in `extras/memory-governance/` beside this server, so a server you start against someone else's project never runs that project's code. Without either, they say how to install it.

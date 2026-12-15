@@ -1,4 +1,5 @@
-<!-- wallaby-agent-rules 1.5.2 -->
+<!-- wallaby-agent-rules 1.5.3 -->
+<!-- mcp-name: io.github.Dawncoral/wallaby-memory -->
 # wallaby-memory
 
 One command sets up [wallaby-memory](https://github.com/Dawncoral/wallaby-memory) in a project: plain Markdown memory files, a governance CLI, and a local MCP server that your coding agent can call.
@@ -57,14 +58,19 @@ wallaby-memory init     [--target DIR] [--hosts auto|none|LIST] [--dry-run] [--t
 wallaby-memory connect  [--target DIR] [--hosts ...] [--dry-run] [--trust-scripts]   # only the MCP part
 wallaby-memory doctor   [--target DIR] [--trust-scripts]          # the checks, including a handshake with the server
 wallaby-memory restore  [--target DIR]                             # undo what connect wrote
+wallaby-memory serve    [--root DIR] [server options]              # the Memory MCP server, over stdio
 ```
 
 `doctor` ends with `Doctor: PASS` when the setup works. When the weekly checks found something to tidy, it lists those lines first and says so on the PASS line, and still exits 0: it checks that the setup works. To gate CI on the weekly checks, run `scripts/health_check.py` and `scripts/reconcile.py` themselves; they exit nonzero when they find something.
 
 An entry written by another Python, say `init` under 3.12 and `doctor` under 3.9, passes when that Python can still start the server; `doctor` starts it to check.
 
+`serve` runs the Memory MCP server from the package itself. Clients that install servers from the [MCP Registry](https://registry.modelcontextprotocol.io), where this one is listed as `io.github.Dawncoral/wallaby-memory`, start it as `uvx wallaby-memory serve` or `npx wallaby-memory serve`. It serves `--root`, else `WALLABY_MEMORY_ROOT`, else the folder the client starts it in. It writes nothing, so run `init` in the project first. Started this way, it never runs the project's `scripts/`; it uses the governance CLI shipped with it.
+
+Codex configs on Python 3.9 and 3.10, which have no TOML reader of their own, are read by a small reader that follows the forms Codex accepts: arrays over several lines, inline tables, dotted keys. If it still cannot follow a file, `connect` leaves the file alone and `doctor` says the entry was not checked, instead of calling it different.
+
 The client config starts the server with a Python that stays installed. Under `uvx` that is the interpreter its temporary environment was made from, so clearing the uv cache does not break the config.
 
 ## License
 
-MIT with the Commons Clause. See `LICENSE`.
+Apache-2.0. See `LICENSE` and `NOTICE`.

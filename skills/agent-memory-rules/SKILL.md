@@ -1,9 +1,9 @@
 ---
 name: agent-memory-rules
 description: Build and maintain a file-based long-term memory system in any project — entry file (AGENTS.md or per-tool variant), tiered MEMORY.md with aging, session closeout ritual, weekly health-check scripts. Use when project context gets re-explained every session, files are hard to locate, or the user says "remember this".
-version: 1.2.1
+version: 1.2.2
 author: Wallaby Token
-license: MIT
+license: Apache-2.0
 metadata:
   hermes:
     tags: [Memory, Context, Productivity, Agent Workflow]
@@ -88,4 +88,4 @@ Thirty seconds: start a new session in the project and ask "what do you remember
 
 ## Source
 
-Maintained at [wallaby-memory](https://github.com/Dawncoral/wallaby-memory): templates, per-tool integration cards, version history, and the current copies of both scripts. MIT + Commons Clause; adapt freely, attribution appreciated.
+Maintained at [wallaby-memory](https://github.com/Dawncoral/wallaby-memory): templates, per-tool integration cards, version history, and the current copies of both scripts. Apache-2.0; adapt freely, attribution appreciated.

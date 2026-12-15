@@ -292,9 +292,10 @@ class WriteTests(Base):
         self.project()
         self.cli("write", "now", "Pricing page rewrite", "--pointer", "docs/pricing.md", "--date", "2026-11-08")
         self.cli("write", "now", "Checkout redesign", "--pointer", "docs/checkout.md", "--date", "2026-11-09")
-        r = self.cli("write", "close", "x", "--match", "re", ok=2)       # two lines match
+        self.write("docs/pricing.md", "# Pricing\n")
+        r = self.cli("write", "close", "x", "--match", "re", "--pointer", "docs/pricing.md", ok=2)   # two lines match
         self.assertIn("2 line(s) in flight match", r.stderr)
-        r = self.cli("write", "close", "x", "--match", "nothing like this", ok=2)
+        r = self.cli("write", "close", "x", "--match", "nothing like this", "--pointer", "docs/pricing.md", ok=2)
         self.assertIn("Pricing page rewrite", r.stderr)
         before = self.read("NOW.md")
         out = self.js("write", "close", "Pricing page live", "--match", "pricing page", "--pointer", "docs/pricing.md", "--date", DAY)
@@ -307,6 +308,35 @@ class WriteTests(Base):
         self.assertIn(f"- [{DAY}] Pricing page live — docs/pricing.md", self.read("LOG.md"))
         self.assertEqual(len(out["events"]), 2)
         self.assertNotEqual(now, before)
+
+    def test_close_needs_evidence_that_can_be_checked(self):
+        """1.5.5: a NOW.md line is closed only with evidence a person can check, and the check runs when it is written."""
+        self.project()
+        self.cli("write", "now", "Pricing page rewrite", "--pointer", "docs/pricing.md", "--date", "2026-11-08")
+        before = self.read("NOW.md")
+        for pointer in ("", "looks done to me", "docs/missing.md", "deadbeef1", "F-404", "../outside.md"):
+            r = self.cli("write", "close", "Pricing page live", "--match", "pricing", "--pointer", pointer, ok=2)
+            self.assertIn("close needs evidence", r.stderr, pointer)
+        self.assertEqual(self.read("NOW.md"), before)
+        self.write("docs/pricing.md", "# Pricing\n")
+        for pointer in ("docs/pricing.md", "`docs/pricing.md#L1`", "https://example.com/pr/1", 'user: "ship it"',
+                        "「可以上线了」"):
+            self.cli("write", "now", "Item " + pointer, "--pointer", "docs/pricing.md", "--date", DAY)
+            out = self.js("write", "close", "done", "--match", "Item " + pointer, "--pointer", pointer, "--date", DAY)
+            self.assertEqual([f["file"] for f in out["files"]], ["LOG.md", "NOW.md"], pointer)
+
+    def test_now_and_close_use_chinese_headings(self):
+        self.project()
+        self.write("NOW.md", "# NOW.md\n\n## 进行中\n\n## 最近\n")
+        self.write("docs/p.md", "# P\n")
+        self.cli("write", "now", "定价页改版", "--pointer", "docs/p.md", "--date", DAY)
+        now = self.read("NOW.md")
+        self.assertLess(now.index("定价页改版"), now.index("## 最近"))
+        self.assertNotIn("## In flight", now)
+        self.cli("write", "close", "定价页上线", "--match", "定价页", "--pointer", "docs/p.md", "--date", DAY)
+        now = self.read("NOW.md")
+        self.assertNotIn("定价页改版", now.split("## 最近")[0])
+        self.assertIn(f"- [{DAY}] 定价页上线 → LOG.md", now.split("## 最近")[1])
 
     def test_now_adds_the_section_when_the_file_has_none(self):
         self.project()

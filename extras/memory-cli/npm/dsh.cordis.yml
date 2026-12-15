@@ -1,6 +1,7 @@
 # DeepSeek Harness bundle layer. `dsh plugin --profile <name> add wallaby-memory` installs this package into a
 # profile and applies this layer: dsh starts the Memory MCP server this package carries, for the folder dsh runs in.
 # Run `wallaby-memory init` in that folder first. Like the rest of the package, it needs Python 3.9 or newer on PATH.
+# dsh itself needs Node 24 or newer, so process.getBuiltinModule below is always there.
 - insert:
     - id: wallaby-memory
       name: '@deepseek-ai/dsh-mcp-client'

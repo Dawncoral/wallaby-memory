@@ -1,4 +1,4 @@
-<!-- wallaby-agent-rules 1.5.4 -->
+<!-- wallaby-agent-rules 1.5.5 -->
 <!-- mcp-name: io.github.Dawncoral/wallaby-memory -->
 # wallaby-memory
 

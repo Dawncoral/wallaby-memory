@@ -41,7 +41,7 @@ import re
 import sys
 
 SERVER_NAME = "wallaby-skill-forge-mcp"
-SERVER_VERSION = "1.1.0"
+SERVER_VERSION = "1.1.1"
 TEMPLATE_VERSION = "1.1.0"  # protocol version; carried in every tool response to detect stale copies
 
 LEDGER_DIR = os.path.expanduser("~/.skill-forge")
@@ -111,9 +111,13 @@ def stakes_scan(text, domain="auto"):
 REDACT_RULES = [
     (re.compile(r"sk-[A-Za-z0-9_\-]{16,}"), "[REDACTED_KEY]"),
     (re.compile(r"Bearer\s+[A-Za-z0-9._\-]{10,}"), "[REDACTED_TOKEN]"),
-    (re.compile(r"(?i)(token|apikey|api_key|secret|password)\s*[:=]\s*\S+"), r"\1=[REDACTED]"),
+    # 1.1.1: a full-width colon and the Chinese names (密码 password, 口令 passphrase, 密钥/秘钥 secret key, 私钥 private
+    # key, 令牌 token) count too, and the value stops at Chinese punctuation, so the rest of the sentence stays.
+    (re.compile(r"(?i)(token|apikey|api_key|secret|password|密码|口令|密钥|秘钥|私钥|令牌)\s*[:=：]\s*[^\s，；。、]+"),
+     r"\1=[REDACTED]"),
     (re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"), "[REDACTED_EMAIL]"),
-    (re.compile(r"\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b"), "[REDACTED_IP]"),
+    # ASCII boundaries, not \b: Python counts Chinese characters as word characters, so \b missed "在10.0.0.1上".
+    (re.compile(r"(?<![A-Za-z0-9_])\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}(?![A-Za-z0-9_])"), "[REDACTED_IP]"),
     (re.compile(r"/Users/[A-Za-z0-9_\-]+/"), "~/"),
 ]
 

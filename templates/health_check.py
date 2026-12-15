@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# wallaby-agent-rules 1.5.3
+# wallaby-agent-rules 1.5.5
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 WALLABY DATA PTY LTD (https://github.com/Dawncoral/wallaby-memory)
 """health_check.py — weekly tidy-up check for projects using the memory system.
@@ -10,7 +10,8 @@ Zero dependencies, Python 3.9+. Ten scans:
   2. Generated artifacts (.zip/.tmp/.pyc/.log) at the top level of subdirectories.
   3. .md files not registered in INDEX.md.
   4. NOW.md entries idle past the stale threshold (default: 30 days).
-  5. INDEX.md registrations pointing at files that no longer exist.
+  5. INDEX.md registrations pointing at files that no longer exist: a path
+     in backticks anywhere, or a bare path in a table row's first cell.
      (Scans 3 + 5 together cover index drift in both directions.)
   6. Entry files (AGENTS.md / CLAUDE.md / GEMINI.md / .cursorrules) past the size wall —
      three budgets, whichever bursts first: ~32 KiB bytes (hard tool
@@ -19,13 +20,16 @@ Zero dependencies, Python 3.9+. Ten scans:
      so for CJK-heavy files the token estimate is the truer gauge.
   7. MEMORY.md bullet lines with no date — without one, "idle for 30 days"
      is unfalsifiable and nothing ever moves. (Heuristic; tune to taste.)
+     A note, not counted: lines that read like current state ("this week",
+     "for now", 目前, 本周) and may belong in NOW.md.
   8. MEMORY.md past its budget — soft/hard line walls plus the same ~8k
      token attention budget as entry files. Only reports when over the soft
      wall, and lists the facts idle 30+ days that should demote to LOG.md
      at the next closeout. Below the wall it stays silent.
   9. Secrets hygiene: credential files (.env, .credentials/) tracked by git,
      and common key patterns (sk-…, AKIA…, private-key blocks, ghp_…,
-     xox…-…) sitting in tracked text files. Placeholders and examples are
+     xox…-…, a password written out after password= or 密码：) sitting in
+     tracked text files. Placeholders and examples are
      whitelisted. (Needs git for the tracked-files view; without .git it
      pattern-scans all text files instead.)
  10. Commit silence: the last git commit is newer than the newest dated
@@ -103,12 +107,20 @@ MEMORY_AGE_DAYS = 30  # facts untouched longer than this are demote candidates
 # Scan 9: secrets hygiene — credential filenames that must never be tracked,
 # and common key patterns that must never land in tracked files.
 SECRET_PATH_RX = re.compile(r"(^|/)(\.credentials/|\.env(\.|$)|.*\.pem$|.*\.key$)")
+# Python's \b counts a Chinese character as part of a word, so "密钥sk-…" would slip past \bsk-; the boundaries
+# here are ASCII-only for that reason (1.5.5).
+_A = r"(?<![A-Za-z0-9_])"
 SECRET_PATTERNS = [
-    ("generic API key (sk-…)", re.compile(r"\bsk-[A-Za-z0-9][A-Za-z0-9_\-]{15,}")),
-    ("AWS access key (AKIA…)", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
+    ("generic API key (sk-…)", re.compile(_A + r"sk-[A-Za-z0-9][A-Za-z0-9_\-]{15,}")),
+    ("AWS access key (AKIA…)", re.compile(_A + r"AKIA[0-9A-Z]{16}(?![A-Za-z0-9_])")),
     ("private key block", re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")),
-    ("GitHub token (ghp_…)", re.compile(r"\bghp_[A-Za-z0-9]{30,}")),
-    ("Slack token (xox…-…)", re.compile(r"\bxox[baprs]-[A-Za-z0-9\-]{10,}")),
+    ("GitHub token (ghp_…)", re.compile(_A + r"ghp_[A-Za-z0-9]{30,}")),
+    ("Slack token (xox…-…)", re.compile(_A + r"xox[baprs]-[A-Za-z0-9\-]{10,}")),
+    # A value with a letter and a digit, six or more characters, after password= / 密码： (also a full-width colon).
+    # "密码：见 1Password", "password: required" and "password=${DB_PASSWORD}" are not values.
+    ("password written out", re.compile(
+        r"(?i)(?:" + _A + r"(?:password|passwd|pwd)|密码|口令)[\"']?\s*[:=：]\s*[\"'“]?"
+        r"(?=[^\s\"'”，。；、]*[0-9])(?=[^\s\"'”，。；、]*[A-Za-z])[A-Za-z0-9!@#%^&*_+\-.?~]{6,}")),
 ]
 # Lines that are clearly placeholders/examples, not real secrets.
 SECRET_PLACEHOLDER_RX = re.compile(
@@ -229,6 +241,8 @@ def scan_stale_now(root, today=None):
 
 
 _TOKEN_RX = re.compile(r"`([^`\s]+)`")
+_FIRST_CELL_RX = re.compile(r"^\s*\|\s*([^|`\s]+)\s*\|")   # | docs/a.md | ... |, the path not in backticks
+_BARE_PATH_RX = re.compile(r"/|\.[A-Za-z][A-Za-z0-9]{0,5}$")   # a folder or a file extension, not "v1.2"
 
 
 def scan_broken_index_entries(root):
@@ -242,7 +256,9 @@ def scan_broken_index_entries(root):
             for line in f:
                 if line.lstrip().startswith("#"):
                     continue
-                for token in _TOKEN_RX.findall(line):
+                cell = _FIRST_CELL_RX.match(line)
+                bare = [cell.group(1)] if cell and _BARE_PATH_RX.search(cell.group(1)) else []
+                for token in _TOKEN_RX.findall(line) + bare:
                     cand = token.strip()
                     if not cand or cand.startswith(("http://", "https://", "#", "<")):
                         continue
@@ -318,6 +334,33 @@ def scan_undated_memory(root):
             if s.startswith(("- ", "* ")) and not date_rx.search(s):
                 findings.append("line %d: %s" % (n, s[:80]))
     return findings
+
+
+# Words that say a MEMORY.md line is about now, not a standing fact (extend freely). Matched whole for English.
+STATE_WORDS_RX = re.compile(
+    r"(?i)(?<![A-Za-z0-9_])(this week|next week|for now|currently|in progress|tbd|wip|temporarily)(?![A-Za-z0-9_])"
+    r"|本周|下周|这周|目前|暂时|暂定|待定|进行中|正在做")
+
+
+def scan_state_words(root):
+    """A note under scan 7, not counted: MEMORY.md lines that read like current state and may belong in NOW.md."""
+    mem_path = os.path.join(root, "MEMORY.md")
+    if not os.path.isfile(mem_path):
+        return []
+    found, in_comment = [], False
+    with open(mem_path, "r", encoding="utf-8", errors="replace") as f:
+        for n, line in enumerate(f, 1):
+            s = line.strip()
+            if "<!--" in s:
+                in_comment = True
+            if in_comment:
+                if "-->" in s:
+                    in_comment = False
+                continue
+            m = STATE_WORDS_RX.search(s) if s.startswith(("- ", "* ")) else None
+            if m:
+                found.append("line %d (%s): %s" % (n, m.group(0), s[:80]))
+    return found
 
 
 def scan_memory_budget(root, today=None):
@@ -544,6 +587,14 @@ def main(argv):
         print("      -> add a [YYYY-MM-DD] date (and a source); undated facts never age out\n")
     else:
         print("[7] Every MEMORY.md entry is dated.\n")
+    state = scan_state_words(root)
+    if state:
+        print("[note] MEMORY.md lines that read like current state (%d, not counted):" % len(state))
+        for f in state[:10]:
+            print("      %s" % f)
+        if len(state) > 10:
+            print("      ... %d more" % (len(state) - 10))
+        print("      -> if it will change soon, it belongs in NOW.md; MEMORY.md keeps what stays true\n")
 
     budget = scan_memory_budget(root)
     if budget is None:

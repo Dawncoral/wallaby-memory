@@ -151,7 +151,7 @@ def entries_checks():
         s = Server(proj, tools="all,memory_section")
         s.call("initialize")
         names = {t["name"] for t in s.call("tools/list")["result"]["tools"]}
-        check("section: exposed when named", "memory_section" in names and len(names) == 11, names)
+        check("section: exposed when named", "memory_section" in names and len(names) == 12, names)
         text, _ = s.tool("memory_locate", query="scenario")
         check("section: lines outside entries point to it",
               text.startswith("1 line with all the words; read with memory_section(file, start_line);")
@@ -698,6 +698,84 @@ def third_review_checks():
         shutil.rmtree(base, ignore_errors=True)
 
 
+def chinese_checks():
+    """1.5.5, from an outside test in Chinese and a comparison with the authors' own memory system: Chinese secrets and
+    full-width text, Chinese NOW.md headings, PROFILE.md in memory_read, and memory_close with checked evidence."""
+    print("== 1.5.5 chinese and close")
+    gov = os.path.join(HERE, os.pardir, "memory-governance", "memory_governance.py")
+    base = tempfile.mkdtemp(prefix="memmcp-155-")
+    try:
+        proj = os.path.join(base, "plain")
+        os.makedirs(proj)
+        ask = "- [2026-12-01] Ask before any deploy — source: user: \"ask me before you deploy\"\n"
+        judge = "".join(f"- [2026-12-0{1 + i % 9}] Judge line {i} keeps the answer short and checkable\n" for i in range(30))
+        _write(proj, {"MEMORY.md": "<!-- wallaby-agent-rules 1.0.1 -->\n# Memory\n\n## Active\n\n"
+                                   "- [2026-12-01] 报表导出格式统一为 CSV → docs/export.md\n",
+                      "NOW.md": "# NOW.md\n\n## 进行中\n\n## 最近\n",
+                      "INDEX.md": "# INDEX.md\n\n| File | What it is |\n|---|---|\n| `docs/export.md` | ＣＳＶ 导出规范 |\n",
+                      "PROFILE.md": "# PROFILE.md\n\n## How I judge work\n\n" + judge
+                                    + "\n## Always ask me first\n\n<!-- - [2026-12-01] a commented example -->\n" + ask})
+        s = Server(proj)
+        s.call("initialize")
+        text, err = s.tool("memory_read")
+        check("read: PROFILE.md comes with it, ask-first lines first, the rest counted",
+              not err and "=== PROFILE.md" in text and text.index("Ask before any deploy") < text.index("Judge line 0")
+              and "commented example" not in text and "more line(s) in PROFILE.md" in text
+              and text.index("=== PROFILE.md") < text.index("[status]"), text[-1800:])
+        text, _ = s.tool("memory_locate", query="csv 规范")
+        check("locate: full-width letters match their ASCII form", "导出规范" in text, text[:400])
+        s.tool("memory_now", item="定价页改版", pointer="docs/p.md")
+        now = open(os.path.join(proj, "NOW.md"), encoding="utf-8").read()
+        check("now: a Chinese In flight heading (进行中) is used", now.index("定价页改版") < now.index("## 最近")
+              and "## In flight" not in now, now)
+        s.tool("memory_note", text="数据库密码：Abc@12345，服务器在10.0.0.1上，令牌为 tok_abcdefgh123")
+        log = open(os.path.join(proj, "LOG.md"), encoding="utf-8").read()
+        check("note: Chinese secrets and an IP next to Chinese are redacted",
+              "Abc@12345" not in log and "10.0.0.1" not in log and "tok_abcdefgh123" not in log
+              and "[REDACTED]" in log, log)
+        text, err = s.tool("memory_close", match="定价页", text="定价页改版上线", pointer="docs/p.md")
+        check("close: without .memory/ it says what to do instead", err and "memory_note" in text, text)
+        text, _ = s.tool("memory_locate", query="导出 PDF")
+        check("locate: no widening unless asked", "[fewer words]" not in text, text[:300])
+        s.close()
+        s = Server(proj, env={"WALLABY_MEMORY_RELAX": "1"})
+        s.call("initialize")
+        text, _ = s.tool("memory_locate", query="导出 PDF")
+        check("relax=1: widens into MEMORY.md when there are no entry files",
+              text.startswith("[fewer words]") and "报表导出格式" in text, text[:400])
+        text, _ = s.tool("memory_locate", query="导出 的")
+        check("relax=1: a single Chinese character is not a word to keep",
+              "\"的\" 1 line" not in text and "报表导出格式" in text, text[:400])
+        s.close()
+
+        gp = os.path.join(base, "gov")
+        os.makedirs(gp)
+        subprocess.run([sys.executable, gov, "--target", gp, "init"], capture_output=True, text=True, timeout=60)
+        _write(gp, {"NOW.md": "# NOW.md\n\n## 进行中\n\n## 最近\n"})
+        s = Server(gp)
+        s.call("initialize")
+        text, err = s.tool("memory_now", item="定价页改版", pointer="docs/p.md")
+        now = open(os.path.join(gp, "NOW.md"), encoding="utf-8").read()
+        check("now (CLI): goes under 进行中", not err and now.index("定价页改版") < now.index("## 最近"), (text, now))
+        text, err = s.tool("memory_close", match="定价页", text="定价页改版上线", pointer="")
+        check("close: evidence is required", err and "pointer is required" in text, text)
+        text, err = s.tool("memory_close", match="定价页", text="定价页改版上线", pointer="看起来做完了")
+        check("close: words nobody can check are refused", err and "evidence" in text, text)
+        text, err = s.tool("memory_close", match="定价页", text="定价页改版上线", pointer="docs/p.md")
+        check("close: a path that does not exist is refused", err and "evidence" in text, text)
+        _write(gp, {"docs/p.md": "# Pricing\n"})
+        text, err = s.tool("memory_close", match="定价页", text="定价页改版上线", pointer="docs/p.md")
+        now = open(os.path.join(gp, "NOW.md"), encoding="utf-8").read()
+        log = open(os.path.join(gp, "LOG.md"), encoding="utf-8").read()
+        check("close: the NOW.md line leaves and LOG.md gets the entry, in one action",
+              not err and text.startswith("Closed:") and "定价页改版" not in now.split("## 最近")[0]
+              and "定价页改版上线 → LOG.md" in now.split("## 最近")[1] and "定价页改版上线" in log
+              and "docs/p.md" in log, (text, now, log[-300:]))
+        s.close()
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+
+
 def main():
     tmp = tempfile.mkdtemp(prefix="memmcp-")
     try:
@@ -713,9 +791,9 @@ def main():
         r = s.call("initialize", {"protocolVersion": "2024-11-05"})
         check("initialize", r["result"]["serverInfo"]["name"] == "wallaby-memory-mcp")
         names = {t["name"] for t in s.call("tools/list")["result"]["tools"]}
-        check("ten tools", names == {"memory_read", "memory_locate", "memory_propose", "memory_note",
-                                     "memory_now", "memory_check", "memory_status", "memory_lookup",
-                                     "memory_route", "memory_changes"}, names)
+        check("eleven tools", names == {"memory_read", "memory_locate", "memory_propose", "memory_note",
+                                        "memory_now", "memory_close", "memory_check", "memory_status",
+                                        "memory_lookup", "memory_route", "memory_changes"}, names)
         text, err = s.tool("memory_read")
         check("read: MEMORY + NOW + conflict rule", not err and "USD" in text and "=== NOW.md ===" in text
               and "Conflict order" in text)
@@ -757,7 +835,7 @@ def main():
         st = json.loads(s.tool("memory_status")[0])
         check("status: current install is not told to upgrade", st["files_version"] == "1.0.1"
               and "upgrade" not in st and st["pending_proposals"] == 1 and st["facts"] == 1
-              and st["rules_release"] == "1.5.4" and st["writes_format"] == "1.0.1")
+              and st["rules_release"] == "1.5.5" and st["writes_format"] == "1.0.1")
         text, _ = s.tool("memory_read")
         prints = dict(re.findall(r"(MEMORY\.md|NOW\.md)=([0-9a-f]{16})", text))
         check("read: gives fingerprints", set(prints) == {"MEMORY.md", "NOW.md"}, text[:300])
@@ -909,7 +987,7 @@ def main():
                       listing == ["LOG.md", "MEMORY.md", "NOW.md", "PROPOSALS.md"], listing)
         ver = subprocess.run([sys.executable, SERVER, "--version"], capture_output=True, text=True, timeout=10)
         check("--version names server, release and core format",
-              ver.stdout.strip() == "wallaby-memory-mcp 0.5.7 (wallaby-memory 1.5.4, core format 1.0.1)",
+              ver.stdout.strip() == "wallaby-memory-mcp 0.5.8 (wallaby-memory 1.5.5, core format 1.0.1)",
               ver.stdout)
         # 1.4.4: latest state in memory_locate, goals in memory_lookup, doctor in memory_check, the size budget
         st = tempfile.mkdtemp(prefix="memmcp-state-")
@@ -930,7 +1008,8 @@ def main():
             s4 = Server(st)
             s4.call("initialize", {"protocolVersion": "2024-11-05"})
             raw = json.dumps(s4.call("tools/list")["result"])
-            check("tool descriptions stay within 4,274 bytes", len(raw.encode()) <= 4274, len(raw.encode()))
+            # 1.5.5 raised it from 4,274 for memory_close (446 bytes) and the query wording in memory_locate (82)
+            check("tool descriptions stay within 4,820 bytes", len(raw.encode()) <= 4820, len(raw.encode()))
             text, err = s4.tool("memory_locate", query="pricing")
             state = text.split("Latest state", 1)[-1]
             check("locate: index row and latest state by source",
@@ -1004,6 +1083,7 @@ def main():
             boundary_checks()
         second_review_checks()
         third_review_checks()
+        chinese_checks()
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     print(f"\n{PASS} passed, {FAIL} failed")

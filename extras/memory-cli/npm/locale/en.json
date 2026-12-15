@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Wallaby Memory",
+    "description": "Long-term memory for the AI in your project: Markdown memory files and a local MCP server for the folder DeepSeek Harness runs in. Run `wallaby-memory init` there first. Needs Python 3.9 or newer."
+  }
+}

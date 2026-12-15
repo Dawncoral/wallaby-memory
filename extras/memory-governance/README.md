@@ -1,4 +1,4 @@
-<!-- wallaby-agent-rules 1.5.0 -->
+<!-- wallaby-agent-rules 1.5.5 -->
 # Memory governance: from a change to a verified update
 
 One Python CLI connects four jobs that are often skipped: impact mapping, premise checks, contradiction history, and verification receipts. It has no dependencies and does not call a model.
@@ -384,7 +384,7 @@ python3 scripts/memory_governance.py write close "Checkout live" --match "checko
 |---|---|---|
 | `log` | LOG.md | Adds one dated line on top of its month. A month that is not in the file yet goes above the older months of a newest-first log. |
 | `now` | NOW.md | Adds one dated line under In flight. `--pointer` is required. `log`, `now`, and `close` take `--goal G1`. |
-| `close` | NOW.md, LOG.md | Takes the matching line out of In flight, adds a pointer under Recently touched, and writes the LOG.md entry, in one action. |
+| `close` | NOW.md, LOG.md | Takes the matching line out of In flight, adds a pointer under Recently touched, and writes the LOG.md entry, in one action. `--pointer` is required and checked: a path in the project that exists, a commit in its repository, a link, an ID from FAILURES.md or MEMORY.md, or the user's words in quotes. `now` and `close` also find In flight and Recently touched under their Chinese names (`NOW_IN_FLIGHT`, `NOW_RECENT`). |
 | `propose` | PROPOSALS.md | Queues a fact with its source. It skips a fact that is already in MEMORY.md or in the queue. |
 | `promote` | PROPOSALS.md, MEMORY.md | Moves one approved proposal into the MEMORY.md section you name. |
 | `reject` | PROPOSALS.md, LOG.md | Removes one proposal and logs the reason. |

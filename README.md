@@ -1,10 +1,10 @@
-<!-- wallaby-agent-rules 1.5.4 -->
+<!-- wallaby-agent-rules 1.5.5 -->
 # wallaby-memory
 
 **AI remembers, you find.** Long-term memory for your coding agent in plain Markdown files, and a map of the project for you.
 
 [![CI](https://github.com/Dawncoral/wallaby-memory/actions/workflows/quickstart.yml/badge.svg)](https://github.com/Dawncoral/wallaby-memory/actions/workflows/quickstart.yml)
-[![Version](https://img.shields.io/badge/version-1.5.4-blue.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.5.5-blue.svg)](CHANGELOG.md)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 [![OpenSSF Scorecard](https://api.securityscorecards.dev/projects/github.com/Dawncoral/wallaby-memory/badge)](https://scorecard.dev/viewer/?uri=github.com/Dawncoral/wallaby-memory)
 
@@ -77,10 +77,11 @@ An earlier run with Kimi K3.1 Pro as the reader is [written up on our blog](http
 
 ## Limits
 
-- **Lookups match words, not meaning.** `memory_locate` returns lines that hold every word of the query, ignoring case. There are no embeddings and no ranking model, so a synonym or a paraphrase misses. Chinese and Japanese text is not split into words: a query word must appear as written. A query that matches nothing says so. With `WALLABY_MEMORY_RELAX=1` it answers for fewer words and names the words it dropped. The benchmark runs had this on; the default has it off.
+- **Lookups match words, not meaning.** `memory_locate` returns lines that hold every word of the query, ignoring case; full-width letters and digits match their ASCII forms. There are no embeddings and no ranking model, so a synonym or a paraphrase misses. Chinese and Japanese text is not split into words: a query word must appear as written, and Traditional and Simplified forms are different words. A query that matches nothing says so. With `WALLABY_MEMORY_RELAX=1` it answers for fewer words and names the words it dropped. The benchmark runs had this on; the default has it off.
+- **Redaction is a backstop.** Before a line is saved, the write tools blank keys, tokens, emails, IP addresses, and passwords written after `password=` or its Chinese equivalent. They do not catch phone, ID card or bank card numbers, or a secret written any other way. Keep secrets out of memory files. The weekly health check looks for common key patterns in tracked files.
 - **The rules are instructions; the checks come after.** The entry file tells the agent when to read and write memory, and nothing forces it to. `doctor`, the health check and the weekly reconcile are deterministic and catch the drift afterwards.
 - **One project on one machine.** Several agents can share a project. IDs and the event log do not coordinate across machines.
-- **The optional layers are big.** The core is an entry file and a few Markdown files. The governance CLI is one file of about 5,800 lines and the MCP server one of about 2,000, both standard library only, and both can be skipped.
+- **The optional layers are big.** The core is an entry file and a few Markdown files. The governance CLI is one file of about 6,200 lines and the MCP server one of about 2,200, both standard library only, and both can be skipped.
 - **Made by an inference provider.** Wallaby sells LLM inference. The memory tools need no Wallaby account and make no network calls; they work with any model. Only the benchmark kit calls a model, the one you point it at.
 
 ## The 30-second version

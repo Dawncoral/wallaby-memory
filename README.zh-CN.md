@@ -1,10 +1,10 @@
-<!-- wallaby-agent-rules 1.5.4 -->
+<!-- wallaby-agent-rules 1.5.5 -->
 # wallaby-memory（中文版）
 
 **AI 记得住，你找得到。** 给 AI 编码助手的长期记忆，存成纯 Markdown 文件；也给你自己一张项目地图。
 
 [![CI](https://github.com/Dawncoral/wallaby-memory/actions/workflows/quickstart.yml/badge.svg)](https://github.com/Dawncoral/wallaby-memory/actions/workflows/quickstart.yml)
-[![Version](https://img.shields.io/badge/version-1.5.4-blue.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.5.5-blue.svg)](CHANGELOG.md)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 [![OpenSSF Scorecard](https://api.securityscorecards.dev/projects/github.com/Dawncoral/wallaby-memory/badge)](https://scorecard.dev/viewer/?uri=github.com/Dawncoral/wallaby-memory)
 
@@ -77,10 +77,11 @@ LongMemEval-S 有 500 道题，每道题配一段和同一个用户的长聊天�
 
 ## 局限
 
-- **查找按词，不按意思。** `memory_locate` 返回含有查询里每个词的行，不分大小写。没有向量检索，也没有排序模型，所以同义词、换个说法都会落空。中文、日文不分词：查询里的词必须和原文一字不差。一个词都对不上时，它如实说没找到。设了 `WALLABY_MEMORY_RELAX=1` 时，它会少用几个词再答，并写明丢掉了哪些词。两次基准都开着这个开关；默认是关的。
+- **查找按词，不按意思。** `memory_locate` 返回含有查询里每个词的行，不分大小写；全角字母和数字按半角算。没有向量检索，也没有排序模型，所以同义词、换个说法都会落空。中文、日文不分词：查询里的词必须和原文一字不差，繁体和简体也算不同的词。一个词都对不上时，它如实说没找到。设了 `WALLABY_MEMORY_RELAX=1` 时，它会少用几个词再答，并写明丢掉了哪些词。两次基准都开着这个开关；默认是关的。
+- **脱敏只是兜底。** 写入工具在保存一行之前，会把密钥、令牌、邮箱、IP 地址，以及写在 `password=`、`密码：`、`密码是` 后面的密码换掉。手机号、身份证号、银行卡号不在其列，换个写法的秘密也拦不住。秘密不要写进记忆文件；每周的健康检查会在纳入版本库的文件里查常见的密钥格式。
 - **规则靠指令，检查在事后。** 入口文件告诉 agent 什么时候读写记忆，没有任何东西强制它照做。`doctor`、健康检查和每周对账都是确定性的，在事后抓漂移。
 - **一台机器上的一个项目。** 多个 agent 可以共用一个项目；编号和事件日志不跨机器协调。
-- **可选的几层不小。** 核心只是一个入口文件加几个 Markdown 文件。治理命令行是一个约 5,800 行的文件，MCP 服务器约 2,000 行，都只用标准库，也都可以不装。
+- **可选的几层不小。** 核心只是一个入口文件加几个 Markdown 文件。治理命令行是一个约 6,200 行的文件，MCP 服务器约 2,200 行，都只用标准库，也都可以不装。
 - **出自一家推理服务商。** Wallaby 提供大模型推理服务。这些记忆工具不需要 Wallaby 账号，也不联网；用什么模型都行。只有基准测试包会调用模型，调用的是你指定的那个。
 
 ## 30 秒看懂

@@ -44,7 +44,7 @@ from collections import Counter, OrderedDict, defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-VERSION = "1.5.4"
+VERSION = "1.5.5"
 SKIP_DIRS = {
     ".git", ".hg", ".svn", ".credentials", ".memory", "node_modules",
     ".venv", "venv", "env", "__pycache__", ".pytest_cache", "dist",
@@ -1623,7 +1623,7 @@ def cmd_lookup(args):
 # words a person chose: the same no-guess contract as lookup. A hint, never a block.
 
 HINT_FILE_BYTES = 64 * 1024
-_IDENT_RE = re.compile(r"[A-Za-z0-9_\-]+\.(?:py|sh|js|mjs|cjs|ts|json|ya?ml|sql|toml|plist)\b")
+_IDENT_RE = re.compile(r"[A-Za-z0-9_\-]+\.(?:py|sh|js|mjs|cjs|ts|json|ya?ml|sql|toml|plist)(?![A-Za-z0-9_])")
 _IDENT_COMMON = {"package.json", "config.json", "settings.json", "tsconfig.json", "setup.py", "main.py", "index.js",
                  "test.py", "__init__.py", "memory_governance.py"}
 
@@ -2305,7 +2305,15 @@ def cmd_converge(args):
     plan, fixes, findings = converge_plan(root)
     applied = None
     if args.out and plan:
-        out = guard_write(Path(args.out))
+        out = Path(args.out)
+        try:
+            guard_write(out)
+        except GovernanceError:
+            # 1.5.5: --out is read from the folder you run in, like any path on a command line. Run from outside the
+            # project with --target, plan.json lands outside it and is refused; say which path would work.
+            inside = os.path.relpath(str(root / out.name))
+            raise GovernanceError(f"--out {args.out} is outside the project root ({os.path.realpath(str(out))}); nothing "
+                                  f"was written. A relative --out is read from the folder you run in: use --out {inside}")
         write_text_atomic(out, json.dumps(plan, ensure_ascii=False, indent=2) + "\n")
     if args.apply and plan:
         applied, _ = converge_apply(root, plan, actor=args.actor)
@@ -2336,8 +2344,8 @@ NESTED_NAMES = {"AGENTS.md", "CLAUDE.md", "GEMINI.md", ".cursorrules"}
 SKILL_DIRS = (".claude/skills", ".agents/skills", "skills", ".github/skills")
 RULE_DIRS = ((".cursor/rules", (".mdc", ".md")), (".claude/rules", (".md",)), (".github/instructions", (".md",)))
 RULES_BASELINE = "rules_baseline.json"
-RULE_WORDS = re.compile(r"(红线|必须|禁止|严禁|务必|一律|绝不|不许|不得|\bmust\b|\bnever\b|\balways\b|\bdo not\b"
-                        r"|\bdon't\b|\brequired\b|\bforbidden\b)", re.I)
+RULE_WORDS = re.compile(r"(红线|必须|禁止|严禁|务必|一律|绝不|不许|不得|(?<![A-Za-z0-9_])(?:must|never|always|do not"
+                        r"|don't|required|forbidden)(?![A-Za-z0-9_]))", re.I)
 RULE_SPLIT = re.compile(r"[；;。|]")
 DUP_MIN_GRAMS = 6
 DUP_JACCARD = 0.85
@@ -4057,8 +4065,14 @@ def cmd_id(args):
 
 # Redaction, run on every line a write tool puts in a memory file. The same list sits in
 # extras/memory-governance/memory_governance.py and extras/memory-mcp/wallaby_memory_mcp.py; a test keeps them equal.
-# Key shapes carry a left boundary, so words such as risk-assessment or task-scheduler stay as they are.
+# Key shapes carry a left boundary, so words such as risk-assessment or task-scheduler stay as they are. Boundaries are
+# spelled out as ASCII letters and digits, not \b or \w: in Python those count Chinese characters as word characters,
+# so a key or an address written right after a Chinese word would slip past. Phone numbers, ID card numbers and bank
+# card numbers are not redacted; keep them out of memory files.
 _KEY = "[REDACTED_KEY]"
+# A value runs to the first space, comma, semicolon, quote, Chinese character or full-width punctuation mark, so
+# "password=example123，下周改" keeps "，下周改" and "密码：见 1Password" is left alone.
+_VALUE = r"""[^\s,;"'“”‘’　-〿㐀-鿿豈-﫿＀-￯]"""
 REDACT_RULES = [
     (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)"), "[REDACTED_PRIVATE_KEY]"),
     (re.compile(r"(?<![A-Za-z0-9])sk-[A-Za-z0-9_\-]{16,}"), _KEY),
@@ -4071,18 +4085,24 @@ REDACT_RULES = [
     (re.compile(r"(?<![A-Za-z0-9])xkeysib-[A-Za-z0-9\-]{20,}"), _KEY),
     (re.compile(r"(?<![0-9])[0-9]{8,10}:AA[A-Za-z0-9_\-]{30,}"), _KEY),
     (re.compile(r"Bearer\s+[A-Za-z0-9._~+/\-]{10,}=*"), "[REDACTED_TOKEN]"),
-    # name = value, name: value, "name": "value". A quoted value may hold spaces. Passwords and secrets of any length;
-    # tokens and API keys from 8 characters, so "price per token: $0.30" stays readable.
-    (re.compile(r"""(?i)(?<![A-Za-z0-9])((?:password|passwd|pwd|secret|client[_-]?secret|secret[_-]?key)["']?\s*[:=]\s*)"""
-                r"""("[^"\n]*"|'[^'\n]*'|[^\s,;]+)"""), r"\1[REDACTED]"),
-    (re.compile(r"""(?i)(?<![A-Za-z0-9])((?:api[_-]?key|apikey|access[_-]?token|auth[_-]?token|token)["']?\s*[:=]\s*)"""
-                r"""("[^"\n]{8,}"|'[^'\n]{8,}'|[^\s,;"']{8,})"""), r"\1[REDACTED]"),
+    # name = value, name: value (a full-width colon too), "name": "value". A quoted value may hold spaces. Passwords and
+    # secrets of any length; tokens and API keys from 8 characters, so "price per token: $0.30" stays readable. The
+    # Chinese names: 密码 password, 口令 passphrase, 密钥 and 秘钥 secret key, 私钥 private key, 令牌 token.
+    (re.compile(r"""(?i)((?:(?<![A-Za-z0-9])(?:password|passwd|pwd|secret|client[_-]?secret|secret[_-]?key)|密码|口令|密钥|秘钥|私钥)"""
+                r"""["'”]?\s*[:=：]\s*)("[^"\n]*"|'[^'\n]*'|“[^”\n]*”|""" + _VALUE + r"""+)"""),
+     r"\1[REDACTED]"),
+    (re.compile(r"""(?i)((?:(?<![A-Za-z0-9])(?:api[_-]?key|apikey|access[_-]?token|auth[_-]?token|token)|令牌)"""
+                r"""["'”]?\s*[:=：]\s*)("[^"\n]{8,}"|'[^'\n]{8,}'|""" + _VALUE + r"""{8,})"""), r"\1[REDACTED]"),
+    # "数据库密码是 Abc@12345" ("the database password is ..."): 是 and 为 both mean "is". From 6 characters, so
+    # "密码为 8 位" ("8 characters long") stays.
+    (re.compile(r"""((?:密码|口令|密钥|秘钥|私钥|令牌)\s*[是为]\s*)(""" + _VALUE + r"""{6,})"""), r"\1[REDACTED]"),
     (re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"), "[REDACTED_EMAIL]"),
-    (re.compile(r"\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b"), "[REDACTED_IP]"),
-    (re.compile(r"(?<![\w:])(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}(?![\w:])"), "[REDACTED_IP]"),
-    (re.compile(r"(?<![\w:])(?:[0-9A-Fa-f]{1,4}:){1,6}:(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4}){0,5})?(?![\w:])"), "[REDACTED_IP]"),
+    (re.compile(r"(?<![A-Za-z0-9_])\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}(?![A-Za-z0-9_])"), "[REDACTED_IP]"),
+    (re.compile(r"(?<![A-Za-z0-9_:])(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}(?![A-Za-z0-9_:])"), "[REDACTED_IP]"),
+    (re.compile(r"(?<![A-Za-z0-9_:])(?:[0-9A-Fa-f]{1,4}:){1,6}:(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4}){0,5})?"
+                r"(?![A-Za-z0-9_:])"), "[REDACTED_IP]"),
     (re.compile(r"/(?:Users|home)/[^/\s]+/"), "~/"),
-    (re.compile(r"(?i)\b[A-Z]:\\Users\\[^\\\s]+\\"), r"~\\"),
+    (re.compile(r"(?i)(?<![A-Za-z0-9_])[A-Z]:\\Users\\[^\\\s]+\\"), r"~\\"),
 ]
 DATED_LINE = re.compile(r"^- \[(\d{4}-\d{2}-\d{2})\]\s+(.*)$")
 LOG_HEADER = "# LOG.md — dated log\n\n> Append-only. Newest entry on top. One line per thing that happened.\n\n"
@@ -4299,6 +4319,82 @@ def _log_edit(root: Path, line: str, day: str, rel=LOG_NAME):
     return ed
 
 
+# 1.5.5, from the rule the authors' own memory system closes work by: a closed item needs evidence a person can check,
+# and the tool checks it when it writes, instead of a weekly scan guessing from the wording afterwards. Any one of these:
+# a link; the user's words in quotes; a path in the project that exists; an ID that FAILURES.md, MEMORY.md, or a
+# .memory/ register holds; a commit this repository has. "Looks done" is not evidence.
+_EV_URL = re.compile(r"https?://\S+")
+_EV_QUOTE = re.compile(r"[\"“「『]([^\"”」』\n]{2,})[\"”」』]")
+_EV_PATH = re.compile(r"`([^`\n]+)`|((?:[\w.-]+/)+[\w.-]+|[\w-]+\.[A-Za-z0-9]{1,8})")
+_EV_ID = re.compile(r"(?<![A-Za-z0-9])([A-Z]{1,3}-\d{1,5})(?![A-Za-z0-9])")
+_EV_HASH = re.compile(r"(?<![0-9A-Za-z])([0-9a-f]{7,40})(?![0-9A-Za-z])")
+
+
+def close_evidence(root: Path, pointer: str):
+    """What kind of checkable evidence the pointer holds ("link", "quote", "path", "id", "commit"), or None."""
+    p = (pointer or "").strip()
+    if not p:
+        return None
+    if _EV_URL.search(p):
+        return "link"
+    if _EV_QUOTE.search(p):
+        return "quote"
+    for m in _EV_PATH.finditer(p):
+        cand = (m.group(1) or m.group(2) or "").split("#")[0].strip()
+        cand = re.sub(r":\d+(?:-\d+)?$", "", cand)
+        if cand and not os.path.isabs(cand):
+            path = root / cand
+            try:
+                if path.exists() and inside_root(root, path):
+                    return "path"
+            except GovernanceError:
+                continue
+    ids = _EV_ID.findall(p)
+    if ids:
+        texts = []
+        for rel in (MEMORY_NAME, "FAILURES.md"):
+            try:
+                texts.append((root / rel).read_text(encoding="utf-8"))
+            except OSError:
+                pass
+        reg = root / ".memory"
+        for f in sorted(reg.glob("*.json")) if reg.is_dir() else []:
+            try:
+                texts.append(f.read_text(encoding="utf-8"))
+            except OSError:
+                pass
+        blob = "\n".join(texts)
+        if any(re.search(r"(?<![A-Za-z0-9])" + re.escape(i) + r"(?![0-9])", blob) for i in ids):
+            return "id"
+    for h in _EV_HASH.findall(p):
+        try:
+            r = subprocess.run(["git", "--no-optional-locks", "-C", str(root), "cat-file", "-e", h + "^{commit}"],
+                               capture_output=True, timeout=30)
+        except (OSError, subprocess.SubprocessError):
+            break
+        if r.returncode == 0:
+            return "commit"
+    return None
+
+
+# 1.5.5: NOW.md's two working headings, as the template writes them and as a Chinese project may translate them
+# (进行中 / 正在做: in flight; 最近: recently). Without this, a translated NOW.md got a second "## In flight" at the bottom.
+NOW_IN_FLIGHT = ("in flight", "进行中", "正在做")
+NOW_RECENT = ("recently", "最近")
+
+
+def _now_title(root: Path, names, default):
+    """The text of NOW.md's first level-2 heading that holds one of names, else default."""
+    try:
+        lines = (root / "NOW.md").read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return default
+    for _i, level, title in _headings(lines):
+        if level == 2 and any(n in title.lower() for n in names):
+            return title
+    return default
+
+
 def _section_edit(root: Path, rel: str, line: str, section, default_section=None, create_section=False):
     """Add one dated line on top of a section of NOW.md, MEMORY.md, or a topic file."""
     ed = Edit(root, rel)
@@ -4393,21 +4489,26 @@ def _build(root: Path, face: str, a, day: str, ident):
         if not pointer:
             raise GovernanceError("now needs --pointer: where the detail lives (a path or a link)")
         return [_section_edit(root, "NOW.md", f"- [{day}] {tag}{text}; details: {pointer}", a.get("section"),
-                              default_section="In flight", create_section=True)]
+                              default_section=_now_title(root, NOW_IN_FLIGHT, "In flight"), create_section=True)]
     if face == "close":
         match = one_line(a.get("match"), 200).lower()
         if not match or not text:
             raise GovernanceError("close needs --match (words from the NOW.md line) and the text of what happened")
+        pointer = redact(one_line(a.get("pointer"), 200))
+        if not close_evidence(root, pointer):
+            raise GovernanceError(
+                "close needs evidence a person can check, in --pointer: a path in this project that exists, a commit in "
+                "this repository, a link, an ID from FAILURES.md or MEMORY.md, or the user's words in quotes"
+                + (f"; \"{pointer}\" is none of these" if pointer else ""))
         now = Edit(root, "NOW.md")
         if not now.existed:
             raise GovernanceError("NOW.md does not exist; install the memory files first (see PROMPT.md)")
-        head, end = _find_section(now.lines, a.get("section") or "In flight", "NOW.md")
+        head, end = _find_section(now.lines, a.get("section") or _now_title(root, NOW_IN_FLIGHT, "In flight"), "NOW.md")
         now.remove(_one_match(now, head + 1, end, match, "in flight"))
-        twos = [h for h in _headings(now.lines) if h[1] == 2 and h[2].lower().startswith("recently")]
+        twos = [h for h in _headings(now.lines) if h[1] == 2 and h[2].lower().startswith(NOW_RECENT)]
         if twos:
             h2 = twos[0][0]
             _add_entry(now, _content_start(now.lines, h2, _section_span(now.lines, h2, 2)), [f"- [{day}] {text} → LOG.md"])
-        pointer = redact(one_line(a.get("pointer"), 200))
         return [_log_edit(root, f"- [{day}] {tag}{text}" + (f" — {pointer}" if pointer else ""), day), now]
     if face == "propose":
         source = redact(one_line(a.get("source"), 200))
@@ -4789,7 +4890,7 @@ DOMAIN_RECENT = OrderedDict([("days", 14), ("max_lines", 15), ("summary_chars", 
 DOMAIN_DOC_LINES = 150          # past this, doctor says the doc is getting long (a lamp, not a failure)
 DOMAIN_NOW_LINES = 5
 CONTRACT_BEGIN, CONTRACT_END = "<!-- domain-contract:begin -->", "<!-- domain-contract:end -->"
-DOMAIN_TAG = re.compile(r"\s*·\s*domain:\s*(none|[a-z][a-z0-9_]*(?:\s*,\s*[a-z][a-z0-9_]*)*)\b")
+DOMAIN_TAG = re.compile(r"\s*·\s*domain:\s*(none|[a-z][a-z0-9_]*(?:\s*,\s*[a-z][a-z0-9_]*)*)(?![A-Za-z0-9_])")
 BOOKKEEPING = re.compile(r"^(?:LOG\.md|NOW\.md|LOG/\d{4}-\d{2}\.md)$")   # the agent's own log and status lines
 CENTRAL_FILES = {MEMORY_NAME, INDEX_NAME, MAP_NAME, CAPS_NAME, "PROPOSALS.md", "FAILURES.md", "PROFILE.md"} | set(RESIDENT_FILES)
 _BARE_PATH = re.compile(r"(?:^|(?<=[\s(\[]))([^\s`'\"()<>\[\]{},;]+/[^\s`'\"()<>\[\]{},;]*)")
@@ -5372,7 +5473,7 @@ def cmd_domain(args):
 # `lookup --registry goal` lists them with the lines that point to each; `audit` and `doctor` flag a pointer to a goal that is not there.
 
 GOAL_LINE = re.compile(r"^- (?:\[\d{4}-\d{2}-\d{2}\]\s+)?\**([GV]\d{1,3})\**\s+·\s+(.+)$")
-GOAL_REF = re.compile(r"(?<![A-Za-z0-9])goal:\s*([GV]\d{1,3})\b")
+GOAL_REF = re.compile(r"(?<![A-Za-z0-9])goal[:：]\s*([GV]\d{1,3})(?![A-Za-z0-9_])")
 
 
 def goals_adopted(root: Path):
@@ -5610,9 +5711,9 @@ _H_CHAIN = re.compile(r"([^\"“「」”\n。]{0,8}?)[\"“「]([^\"”」\n]{2
 _H_CHAIN_STOP = re.compile(r"answer|asked|question|suggest|propos|答|问|建议|提议", re.I)
 _H_CJK = re.compile(r"[㐀-鿿]")
 HARVEST_SIGNALS = {
-    "rule": r"\b(always|never|every time|from now on|by default|in general)\b|以后|一律|每次|永远|默认|原则|一定要|必须|不能|别再|不要再",
-    "correction": r"\b(wrong|not what|that's not|stop|don't|instead|too (much|many|slow|long))\b|不对|错了|不是这样|重做|不够|没必要|多余|不该",
-    "standard": r"\b(should|must|need to|prefer|rather|keep it|make sure)\b|应该|需要|希望|尽量|优先|简单|清楚|成本|速度",
+    "rule": r"(?<![A-Za-z0-9_])(always|never|every time|from now on|by default|in general)(?![A-Za-z0-9_])|以后|一律|每次|永远|默认|原则|一定要|必须|不能|别再|不要再",
+    "correction": r"(?<![A-Za-z0-9_])(wrong|not what|that's not|stop|don't|instead|too (much|many|slow|long))(?![A-Za-z0-9_])|不对|错了|不是这样|重做|不够|没必要|多余|不该",
+    "standard": r"(?<![A-Za-z0-9_])(should|must|need to|prefer|rather|keep it|make sure)(?![A-Za-z0-9_])|应该|需要|希望|尽量|优先|简单|清楚|成本|速度",
 }
 
 
@@ -5626,10 +5727,17 @@ def _h_flat(text):
 
 def _h_known(quote, blob):
     """True when a handled record already holds the quote: all of it, or its first 40 characters
-    when it is longer, as whole words. A short reply such as "ok" does not match inside "Look"."""
+    when it is longer. An end of the quote that is a letter or a digit must not run on into another word, so a short
+    reply such as "ok" does not match inside "Look". 1.5.5: Chinese has no spaces between words, so a Chinese end
+    needs no boundary; 1.5.4 used \\w, which counts Chinese characters, and missed 回答要简短 inside
+    用户希望回答要简短 ("the user wants short answers")."""
     q = _h_flat(quote)
-    end = r"(?!\w)" if len(q) <= 40 else ""
-    return bool(q) and re.search(r"(?<!\w)" + re.escape(q[:40]) + end, blob) is not None
+    if not q:
+        return False
+    head = q[:40]
+    left = r"(?<![A-Za-z0-9_])" if re.match(r"[A-Za-z0-9_]", head) else ""
+    right = r"(?![A-Za-z0-9_])" if len(q) <= 40 and re.search(r"[A-Za-z0-9_]$", head) else ""
+    return re.search(left + re.escape(head) + right, blob) is not None
 
 
 def _h_quotes(text, speakers):
@@ -5785,7 +5893,7 @@ HELP_EXAMPLES = {
 WRITE_EXAMPLES = {
     "log": f'{_RUN} write log "Shipped the pricing page" --source \'user: "ship it today"\' --goal G1 --domain web',
     "now": f'{_RUN} write now "Pricing page rewrite" --pointer docs/pricing.md',
-    "close": f'{_RUN} write close "Pricing page shipped" --match "pricing page"',
+    "close": f'{_RUN} write close "Pricing page shipped" --match "pricing page" --pointer docs/pricing.md',
     "propose": f'{_RUN} write propose "Quote prices in USD" --source \'user: "always USD"\' --origin harvest',
     "promote": f'{_RUN} write promote --match "prices in usd" --section Active',
     "reject": f'{_RUN} write reject --match "prices in usd" --reason "one-off"',
@@ -5983,8 +6091,9 @@ def build_parser():
          pointer="where the detail lives (required)", section="a heading other than In flight", date=day, take=take, goal=goal,
          domain=dom, files=files)
     face("close", "finish tracked work in one action: the NOW.md line leaves, LOG.md gets the entry", text="what happened",
-         match="words from the NOW.md line (required)", pointer="where the detail lives", date=day, take=take, goal=goal,
-         domain=dom, files=files)
+         match="words from the NOW.md line (required)",
+         pointer="the evidence (required): a path, a commit, a link, an ID, or the user's words in quotes",
+         date=day, take=take, goal=goal, domain=dom, files=files)
     face("propose", "PROPOSALS.md: queue a fact for a person to approve", text="the fact",
          source='where it comes from (required); the user\'s exact words as user: "..."',
          origin="the work that produced it, e.g. a task id, or harvest", date=day)

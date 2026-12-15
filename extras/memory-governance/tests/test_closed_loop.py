@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from datetime import date
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -492,6 +493,49 @@ class ReaderTests(Base):
         self.assertNotIn("gateway migration shipped", self.read("LOG.md"))
         r = self.run_script(RECONCILE, "--days", "100000")
         self.assertIn("gateway", r.stdout)
+
+    def test_reconcile_reads_chinese_and_whole_paths(self):
+        """1.5.5, from an outside test in Chinese: shared Chinese runs, generic words, whole paths, 进行中."""
+        day = date.today().isoformat()
+        self.write("NOW.md", "# NOW\n\n## 进行中\n\n- [%s] 定价页改版，下周上线；details: docs/pricing.md\n"
+                             "- [%s] 首页性能优化\n- [%s] docs/other.md rewrite\n\n## 最近\n" % (day, day, day))
+        self.write("LOG.md", "# LOG\n\n- [%s] 定价页改版上线了\n- [%s] 后台性能优化完成了，见 build.py里的改动\n"
+                             "- [%s] docs/guide.md shipped\n- [%s] 修复了登录 bug，见#12号\n- [%s] 前端/后端联调完成了\n"
+                             "- [2026/12/13] 旧格式日期已完成\n" % (day, day, day, day, day))
+        out = self.run_script(RECONCILE).stdout
+        scan1, scan2 = out.split("[2]")[0], out.split("[2]")[1]
+        self.assertIn('topic "定价页改版" still open', scan1)
+        self.assertNotIn("性能优化", scan1)
+        self.assertNotIn("docs/guide.md", scan1)
+        self.assertNotIn("build.py", scan2)
+        self.assertNotIn("登录", scan2)
+        self.assertIn("前端/后端", scan2)
+        self.assertIn("1 log line(s) start with a date not written [YYYY-MM-DD]", out)
+        self.write("NOW.md", "# NOW\n\n## Doing\n\n- [%s] 定价页改版\n" % day)
+        self.assertIn('has no "## In flight" section', self.run_script(RECONCILE).stdout)
+
+    def test_health_check_reads_bare_index_paths_chinese_passwords_and_state_words(self):
+        """1.5.5, from an outside test in Chinese and the authors' own MEMORY.md check."""
+        self.write("README.md", "# x\n")
+        self.write("docs/here.md", "# h\n")
+        self.write("INDEX.md", "# I\n\n| File | What |\n|---|---|\n| `README.md` | r |\n| docs/gone.md | bare, missing |\n"
+                               "| docs/here.md | bare, present |\n| v1.2 | a version |\n| MEMORY.md | m |\n| NOW.md | n |\n")
+        self.write("NOW.md", "# NOW\n\n## In flight\n")
+        self.write("MEMORY.md", "# Memory\n\n## Active\n\n- [2026-12-01] 数据库密码：Abc@12345\n"
+                                "- [2026-12-01] 密码：见 1Password\n- [2026-12-01] password: required\n"
+                                "- [2026-12-01] 密钥sk-abcdefghijklmnop1234\n- [2026-12-01] password=${DB_PASSWORD}\n"
+                                "- [2026-12-01] 密码：[REDACTED]\n- [2026-12-01] 本周先用旧接口\n")
+        out = self.run_script(HEALTH).stdout
+        scan5 = out[out.index("[5]"):out.index("[6]")]
+        self.assertIn("docs/gone.md", scan5)
+        self.assertNotIn("docs/here.md", scan5)
+        self.assertNotIn("v1.2", scan5)
+        scan9 = out[out.index("[9]"):out.index("[10]")]
+        self.assertIn("MEMORY.md:5: possible password written out", scan9)
+        self.assertIn("MEMORY.md:8: possible generic API key", scan9)
+        self.assertIn("Secrets hygiene (2)", scan9)
+        self.assertIn("line 11 (本周)", out[out.index("[7]"):out.index("[8]")])
+        self.assertIn("FOUND 3 item(s)", out)
 
     def test_health_check_counts_volumes_and_index_parts(self):
         self.write("README.md", "# x\n")

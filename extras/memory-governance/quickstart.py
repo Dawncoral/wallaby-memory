@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# wallaby-agent-rules 1.5.3
+# wallaby-agent-rules 1.5.5
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 WALLABY DATA PTY LTD (https://github.com/Dawncoral/wallaby-memory)
 """quickstart.py — the offline first success for wallaby-memory.
@@ -114,7 +114,9 @@ On a conflict, follow the file and tell the user.
 ## Closeout
 
 - Take finished work out of `NOW.md`'s In flight section, and write the dated
-  `LOG.md` line in the same action.
+  `LOG.md` line in the same action, with evidence a person can check (a path,
+  a commit, a link). `memory_close`, or `python3 scripts/memory_governance.py
+  write close`, does both and checks the evidence.
 - Run `python3 scripts/reconcile.py` and `python3 scripts/health_check.py`.
   Both exit 0 when the log and the state agree.
 

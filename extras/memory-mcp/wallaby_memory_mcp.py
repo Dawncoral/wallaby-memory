@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 WALLABY DATA PTY LTD (https://github.com/Dawncoral/wallaby-memory)
-"""wallaby_memory_mcp.py — the file memory as an MCP server (0.5.7, ships with wallaby-memory 1.5.4).
+"""wallaby_memory_mcp.py — the file memory as an MCP server (0.5.8, ships with wallaby-memory 1.5.5).
 
 The memory stays what it is: MEMORY.md, NOW.md, INDEX.md, LOG.md (and PROPOSALS.md for the trust-
 building queue) as plain Markdown in the project. This server is an optional second door to the same
@@ -31,6 +31,8 @@ The tools follow the protocol, not a free search:
                     a person (or an approving tool) promotes it
   memory_note     — "note this": one dated line on top of this month in LOG.md
   memory_now      — tracked work moved: one dated line under "In flight" in NOW.md
+  memory_close    — tracked work finished: its NOW.md line leaves and LOG.md gets the entry, in one action, with
+                    evidence the governance CLI checks (1.5.5)
   memory_check    — run doctor when the governance CLI and .memory/ are there, else
                     scripts/health_check.py and scripts/reconcile.py when they are installed
   memory_status   — installed version vs this server's, counts, budget, upgrade hint
@@ -46,7 +48,7 @@ memory_lookup and memory_route hold no logic of their own: they run the governan
 (scripts/memory_governance.py, 1.4.3 or newer; else the copy beside this server in the repo) with
 --json and return its output. Both are read-only.
 
-The three write tools (memory_propose, memory_note, memory_now) go through the CLI's `write` command
+The write tools (memory_propose, memory_note, memory_now, memory_close) go through the CLI's `write` command
 when the project has a .memory/ directory, so each write is checked, lands in the right place, and
 is recorded in .memory/events.jsonl under the MCP client's name. In a project without .memory/ they
 write the files themselves, as before, and nothing new is created.
@@ -75,10 +77,10 @@ import tempfile
 import time
 
 SERVER_NAME = "wallaby-memory-mcp"
-SERVER_VERSION = "0.5.7"
+SERVER_VERSION = "0.5.8"
 ORIGIN = ""  # --origin: the work this session does (for example a task id); added to every proposal
 CLIENT = ""  # the MCP client's name from `initialize`; the event log records it as the actor of each write
-RULES_VERSION = "1.5.4"  # the wallaby-memory release this server ships with; test_release_metadata checks it
+RULES_VERSION = "1.5.5"  # the wallaby-memory release this server ships with; test_release_metadata checks it
 CORE_FORMAT = "1.0.1"    # newest first-line marker on MEMORY.md / NOW.md / INDEX.md / LOG.md in that release
 PROTOCOL = "2024-11-05"
 
@@ -99,8 +101,14 @@ CONFLICT_RULE = ("Conflict order: what these files say > what you remember > wha
 
 # Redaction, run on every line a write tool puts in a memory file. The same list sits in
 # extras/memory-governance/memory_governance.py and extras/memory-mcp/wallaby_memory_mcp.py; a test keeps them equal.
-# Key shapes carry a left boundary, so words such as risk-assessment or task-scheduler stay as they are.
+# Key shapes carry a left boundary, so words such as risk-assessment or task-scheduler stay as they are. Boundaries are
+# spelled out as ASCII letters and digits, not \b or \w: in Python those count Chinese characters as word characters,
+# so a key or an address written right after a Chinese word would slip past. Phone numbers, ID card numbers and bank
+# card numbers are not redacted; keep them out of memory files.
 _KEY = "[REDACTED_KEY]"
+# A value runs to the first space, comma, semicolon, quote, Chinese character or full-width punctuation mark, so
+# "password=example123，下周改" keeps "，下周改" and "密码：见 1Password" is left alone.
+_VALUE = r"""[^\s,;"'“”‘’　-〿㐀-鿿豈-﫿＀-￯]"""
 REDACT_RULES = [
     (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)"), "[REDACTED_PRIVATE_KEY]"),
     (re.compile(r"(?<![A-Za-z0-9])sk-[A-Za-z0-9_\-]{16,}"), _KEY),
@@ -113,18 +121,24 @@ REDACT_RULES = [
     (re.compile(r"(?<![A-Za-z0-9])xkeysib-[A-Za-z0-9\-]{20,}"), _KEY),
     (re.compile(r"(?<![0-9])[0-9]{8,10}:AA[A-Za-z0-9_\-]{30,}"), _KEY),
     (re.compile(r"Bearer\s+[A-Za-z0-9._~+/\-]{10,}=*"), "[REDACTED_TOKEN]"),
-    # name = value, name: value, "name": "value". A quoted value may hold spaces. Passwords and secrets of any length;
-    # tokens and API keys from 8 characters, so "price per token: $0.30" stays readable.
-    (re.compile(r"""(?i)(?<![A-Za-z0-9])((?:password|passwd|pwd|secret|client[_-]?secret|secret[_-]?key)["']?\s*[:=]\s*)"""
-                r"""("[^"\n]*"|'[^'\n]*'|[^\s,;]+)"""), r"\1[REDACTED]"),
-    (re.compile(r"""(?i)(?<![A-Za-z0-9])((?:api[_-]?key|apikey|access[_-]?token|auth[_-]?token|token)["']?\s*[:=]\s*)"""
-                r"""("[^"\n]{8,}"|'[^'\n]{8,}'|[^\s,;"']{8,})"""), r"\1[REDACTED]"),
+    # name = value, name: value (a full-width colon too), "name": "value". A quoted value may hold spaces. Passwords and
+    # secrets of any length; tokens and API keys from 8 characters, so "price per token: $0.30" stays readable. The
+    # Chinese names: 密码 password, 口令 passphrase, 密钥 and 秘钥 secret key, 私钥 private key, 令牌 token.
+    (re.compile(r"""(?i)((?:(?<![A-Za-z0-9])(?:password|passwd|pwd|secret|client[_-]?secret|secret[_-]?key)|密码|口令|密钥|秘钥|私钥)"""
+                r"""["'”]?\s*[:=：]\s*)("[^"\n]*"|'[^'\n]*'|“[^”\n]*”|""" + _VALUE + r"""+)"""),
+     r"\1[REDACTED]"),
+    (re.compile(r"""(?i)((?:(?<![A-Za-z0-9])(?:api[_-]?key|apikey|access[_-]?token|auth[_-]?token|token)|令牌)"""
+                r"""["'”]?\s*[:=：]\s*)("[^"\n]{8,}"|'[^'\n]{8,}'|""" + _VALUE + r"""{8,})"""), r"\1[REDACTED]"),
+    # "数据库密码是 Abc@12345" ("the database password is ..."): 是 and 为 both mean "is". From 6 characters, so
+    # "密码为 8 位" ("8 characters long") stays.
+    (re.compile(r"""((?:密码|口令|密钥|秘钥|私钥|令牌)\s*[是为]\s*)(""" + _VALUE + r"""{6,})"""), r"\1[REDACTED]"),
     (re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"), "[REDACTED_EMAIL]"),
-    (re.compile(r"\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b"), "[REDACTED_IP]"),
-    (re.compile(r"(?<![\w:])(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}(?![\w:])"), "[REDACTED_IP]"),
-    (re.compile(r"(?<![\w:])(?:[0-9A-Fa-f]{1,4}:){1,6}:(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4}){0,5})?(?![\w:])"), "[REDACTED_IP]"),
+    (re.compile(r"(?<![A-Za-z0-9_])\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}(?![A-Za-z0-9_])"), "[REDACTED_IP]"),
+    (re.compile(r"(?<![A-Za-z0-9_:])(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}(?![A-Za-z0-9_:])"), "[REDACTED_IP]"),
+    (re.compile(r"(?<![A-Za-z0-9_:])(?:[0-9A-Fa-f]{1,4}:){1,6}:(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4}){0,5})?"
+                r"(?![A-Za-z0-9_:])"), "[REDACTED_IP]"),
     (re.compile(r"/(?:Users|home)/[^/\s]+/"), "~/"),
-    (re.compile(r"(?i)\b[A-Z]:\\Users\\[^\\\s]+\\"), r"~\\"),
+    (re.compile(r"(?i)(?<![A-Za-z0-9_])[A-Z]:\\Users\\[^\\\s]+\\"), r"~\\"),
 ]
 MARKER_RE = re.compile(r"wallaby-agent-rules\s+(v?)(\d+(?:\.\d+){0,2})\b")
 LINE_RE = re.compile(r"^- \[(\d{4}-\d{2}-\d{2})\]\s+(.*)$")
@@ -390,9 +404,50 @@ def t_read(mem, args):
     if _flag(args.get("brief")):
         return brief_text(mem, args, head, blocks), False
     core, label = (memory.strip(), "MEMORY.md") if _flag(args.get("full")) else memory_core(mem, memory)
+    profile = profile_block(mem)
     text = ("\n".join(head) + f"\n\n=== {label} ===\n" + core + "\n\n=== NOW.md ===\n" + now.strip()
-            + "\n\n" + status_block(mem))
+            + (f"\n\n{profile}" if profile else "") + "\n\n" + status_block(mem))
     return text + "".join("\n\n" + b for b in blocks), False
+
+
+PROFILE_BUDGET = 1200   # bytes of PROFILE.md lines that memory_read carries; what does not fit is counted, not dropped
+PROFILE_ASK = ("ask", "\u95ee")   # the "Always ask me first" heading, and 问 ("ask") for a translated one
+
+
+def profile_block(mem):
+    """1.5.5, from the authors' own memory system, where the user's profile reaches every session through its read.
+    PROFILE.md's dated lines, those under "Always ask me first" before the rest, at most PROFILE_BUDGET bytes, with
+    how many more lines the file holds. Until 1.5.5 this server never read PROFILE.md, so a profile kept current with
+    harvest and confirm reached an agent only when something told it to open the file."""
+    path = os.path.join(mem.root, "PROFILE.md")
+    if not os.path.isfile(path) or not inside_root(mem.root, path):
+        return ""
+    try:
+        lines = _read_text(path).splitlines()
+    except (OSError, ValueError):
+        return ""
+    first, rest, section = [], [], ""
+    for i in _plain_lines(lines):
+        ln = lines[i]
+        if ln.startswith("## "):
+            section = ln[3:].strip()
+            continue
+        if LINE_RE.match(ln.strip()):
+            (first if any(w in section.lower() for w in PROFILE_ASK) else rest).append((section, ln.strip()))
+    if not first and not rest:
+        return ""
+    out, size, shown, last = ["=== PROFILE.md (how to work with this user) ==="], 0, 0, None
+    for section, ln in first + rest:
+        add = ([f"## {section}"] if section != last else []) + [ln]
+        size += sum(len(x.encode("utf-8")) + 1 for x in add)
+        if size > PROFILE_BUDGET and shown:
+            break
+        out += add
+        shown, last = shown + 1, section
+    left = len(first) + len(rest) - shown
+    if left:
+        out.append(f"… {left} more line(s) in PROFILE.md: read it before work they may cover")
+    return "\n".join(out)
 
 
 # ---- 1.5.0 · read in tiers -------------------------------------------------------------------------------------
@@ -409,7 +464,10 @@ CORE_BUDGET = 6500             # bytes the core aims at; a bigger core is still 
 CORE_NAMES = ("active", "rules", "goals", "facts", "red lines",
               "当前", "规则", "目标", "事实", "红线", "铁律")  # and in Chinese
 READ_CONFIG = os.path.join(".memory", "read.json")
-RULE_LINE_RE = re.compile(r"\b(never|must not|do not|don't)\b|禁止|不得|严禁|永不|不要", re.I)
+# 1.5.5: a rule that says what must happen is a rule too ("must", "always"; 必须, 务必, 一律: must, be sure to, without
+# exception), not only one that forbids; the governance CLI's rule audit already counted both.
+RULE_LINE_RE = re.compile(r"(?<![A-Za-z0-9_])(never|must|always|do not|don't)(?![A-Za-z0-9_])"
+                          r"|禁止|不得|严禁|永不|不要|必须|务必|一律|红线", re.I)
 RULE_LINES_MAX = 20
 
 
@@ -600,14 +658,14 @@ KNOWN_SCRIPT_HASHES = frozenset("""
 00ab26343dbd0e01 02686d0af572a202 053ae9d1d7ec9989 222f45997b949bcc 2272c708da713e45 280d89e5f293dcc0
 2895507f0b1df166 2979ba80ca12561f 333c57b07cb00545 37944e521500b1fe 3b1b7d1b76eec15a 3f2c26a12cb651c3
 40d4a1acffa69c36 4170687e7cbe3bf1 4205cc1906d71f72 430fcdf6507114ab 4337160f6941d35d 493c5fece0628aa9
-52a3b81dffcb055c 53107b4cb8ccf4a9 550383e0a7a01fd6 574a4fb46239ff03 5e6c42d7974a1f49 6371ec1b4262f9af
-64b634e19068c0b6 6ba3550ca1b3a0e6 6d387d824dddcdb4 6d726fe479ada601 6f1ebc0b01180f17 79b8f4041aa2c167
-7b232791aeb2ec2e 83074e2b8c10ca2e 840309163126de0e 855c515ac680110d 894124a070c1badd 8c9f074c640fdde5
-958d2459581bc40a 9ad3687433589900 9b20e560b9ba2f0e a38bca5772f3c70a a44bd134e8c7ebdd a7b6bec50c564132
-a81c5c25685e7360 ae4092b5b577fff0 b00987b7c1a0824f b19d50153da2eea0 c1383d78505b3ee6 c6e5ab87fdc4959c
-c78ffea5b2ea80e2 c9746205689e5213 cfbec45adf75522b d168e2c84af9ac49 d2c684dc45994eb8 d7f8fc1908c87af7
-daee09830ba4b3fd e0abeaf7accafaa0 e0e0e8b4d8ba1751 e264dd11d597d1cb eb01f0ffa61a42dc ec3b6daea79a8feb
-ef9273b4fb5f7d6e f3b28145eead4302 fcb2ac9a26699aee
+52a3b81dffcb055c 53107b4cb8ccf4a9 550383e0a7a01fd6 574a4fb46239ff03 5e6c42d7974a1f49 5f7acc7d53fe6568
+6371ec1b4262f9af 64b634e19068c0b6 6ba3550ca1b3a0e6 6d387d824dddcdb4 6d726fe479ada601 6f1ebc0b01180f17
+79b8f4041aa2c167 7b232791aeb2ec2e 83074e2b8c10ca2e 840309163126de0e 855c515ac680110d 882185ab65fd1d3a
+894124a070c1badd 8c9f074c640fdde5 958d2459581bc40a 9ad3687433589900 9b20e560b9ba2f0e a38bca5772f3c70a
+a44bd134e8c7ebdd a7b6bec50c564132 a81c5c25685e7360 ae4092b5b577fff0 b00987b7c1a0824f b19d50153da2eea0
+c1383d78505b3ee6 c6e5ab87fdc4959c c78ffea5b2ea80e2 c9746205689e5213 cfbec45adf75522b d168e2c84af9ac49
+d2c684dc45994eb8 d7f8fc1908c87af7 daee09830ba4b3fd dfa7753db78c7d50 e0abeaf7accafaa0 e0e0e8b4d8ba1751
+e264dd11d597d1cb eb01f0ffa61a42dc ec3b6daea79a8feb ef9273b4fb5f7d6e f3b28145eead4302 fcb2ac9a26699aee
 """.split())
 
 
@@ -694,7 +752,8 @@ NO_GOVERNANCE = ("The governance CLI (1.4.3 or newer) is not installed under thi
 
 STATE_BUDGET = 1536   # bytes for the latest-state part of memory_locate
 STATE_PER_SOURCE = 5
-DONE_WORDS = re.compile(r"\b(shipped|done|merged|released|closed|fixed|deployed|launched|completed|finished)\b|已上线|已发布|已完成|已合并|已修", re.I)
+DONE_WORDS = re.compile(r"(?<![A-Za-z0-9_])(shipped|done|merged|released|closed|fixed|deployed|launched|completed|"
+                        r"finished)(?![A-Za-z0-9_])|已上线|已发布|已完成|已合并|已修", re.I)
 STATE_RULE = ("Current state comes from NOW.md and MEMORY.md; LOG.md explains how it changed; PROPOSALS.md is not a fact yet. "
               "A live check (git log, the running system) beats every file.")
 
@@ -776,14 +835,25 @@ def _dated_hits(path, terms, undated=None, body_only=False):
         s = ln.strip()
         m = LINE_RE.match(s)
         if m:
-            if has_all(terms, m.group(2).lower()):
+            if has_all(terms, fold(m.group(2))):
                 out.append({"date": m.group(1), "text": m.group(2), "section": section, "line": n})
-        elif undated is not None and s and not HEADING_RE.match(s) and has_all(terms, s.lower()):
+        elif undated is not None and s and not HEADING_RE.match(s) and has_all(terms, fold(s)):
             undated.append({"text": BULLET_RE.sub("", s), "section": section, "line": n})
     return out
 
 
 ID_WORD_RE = re.compile(r"[a-z]{1,2}-\d+[a-z]?")
+
+
+# 1.5.5: full-width letters, digits and punctuation (ＣＳＶ, Ｖｕｅ３, a full-width space) read as their ASCII
+# forms on both sides of a match, so a query typed with a Chinese input method finds text typed without one.
+_FOLD = {c: c - 0xFEE0 for c in range(0xFF01, 0xFF5F)}
+_FOLD[0x3000] = 0x20
+
+
+def fold(text):
+    """Lower case, with full-width ASCII read as ASCII. Every side of a locate match goes through it."""
+    return str(text).translate(_FOLD).lower()
 
 
 def has_all(words, low):
@@ -881,6 +951,7 @@ SUPERSEDED_MARKS = ("[superseded", "[\u5df2\u53d6\u4ee3")         # "[superseded
 ID_RE = re.compile(r"(?<![A-Za-z0-9])([A-Za-z]{1,2}-\d+[a-z]?)(?![0-9A-Za-z])")
 ID_EDGE = ("()[],;:?!\"' \uff08\uff09\u3010\u3011\u300c\u300d\u300e\u300f\u300a\u300b"     # brackets, ASCII and full width
            "\uff0c\u3001\uff1b\uff1a\u3002\uff1f\uff01\u201c\u201d\u2018\u2019")            # full-width punctuation, curly quotes
+ONE_CJK_RE = re.compile("[\u3400-\u9fff\uf900-\ufaff]")     # one Chinese character alone
 SENTENCE_RE = re.compile("[\u4e00-\u9fff]{8,}")                # eight Chinese characters in a row: a sentence, not a word
 LOCATE_DEFAULT, LOCATE_MAX = 8, 50       # lines
 LOCATE_ENTRIES = 3                       # entries listed at most
@@ -1099,7 +1170,7 @@ def _entry_rows(lines, rel, words):
     """Entries of one file that hold every word in the ID and title or anywhere in the entry."""
     rows = []
     for n, eid, date, title, fields, body in heading_entries(lines):
-        head, low = (eid + " " + title).lower(), body.lower()
+        head, low = fold(eid + " " + title), fold(body)
         if not (all(w in head for w in words) or (words and all(w in head or w in low for w in words))):
             continue
         status = next((v for k, v in fields.items() if k.lower() in STATUS_FIELDS), "")
@@ -1144,8 +1215,8 @@ def _entry_hits(files, words, ids):
 
 
 LATER_ROWS = 3                           # later lines are given when this many entries or fewer matched (or by ID)
-REVERSAL_RE = re.compile(r"\b(?:revert(?:ed|s)?|roll(?:ed|s)? back|rollback|withdr[ae]wn?|cancell?ed|called off|paused|"
-                         r"reopened|superseded|undone|backed out)\b|\u6682\u505c|\u56de\u6eda|\u64a4\u56de|\u5e9f\u6b62|"
+REVERSAL_RE = re.compile(r"(?<![A-Za-z0-9_])(?:revert(?:ed|s)?|roll(?:ed|s)? back|rollback|withdr[ae]wn?|cancell?ed|called off|paused|"
+                         r"reopened|superseded|undone|backed out)(?![A-Za-z0-9_])|\u6682\u505c|\u56de\u6eda|\u64a4\u56de|\u5e9f\u6b62|"
                          r"\u53d6\u6d88|\u91cd\u5f00|\u4f5c\u5e9f", re.I)   # and pause, roll back, withdraw, repeal, cancel, reopen, void in Chinese
 NOT_BEFORE_RE = re.compile(r"\b(?:no|not|never|without)\s+(?:\w+\s+)?$", re.I)
 ZH_NOT_BEFORE = ("\u65e0", "\u672a", "\u4e0d", "\u6ca1", "\u975e", "\u514d", "\u9632")   # no, not yet, not, none, non-, free of, against
@@ -1238,7 +1309,7 @@ def _scan(files, words, limit, spans=()):
             m = re.match(r"^#{1,6}\s+(.+?)\s*$", line)
             if m:
                 heading = m.group(1)
-            low = line.lower()
+            low = fold(line)
             if not has_all(words, low):
                 continue
             total += 1
@@ -1256,12 +1327,18 @@ def _scan(files, words, limit, spans=()):
     return (active + sunk)[:limit], total, inside
 
 
-def _relax_groups(files, words):
+def _relax_groups(files, words, plain=()):
     """When nothing matched: [(the words to keep, lines), ...], fewest lines first. Only the largest groups of words
-    that meet on one line (or in one entry) count; a single word counts only with RELAX_SINGLE_MAX lines or fewer."""
+    that meet on one line (or in one entry of an entry file) count; a single word counts only with RELAX_SINGLE_MAX
+    lines or fewer. plain: more files, read line by line only (1.5.5: MEMORY.md and NOW.md with their topic files).
+    1.5.5: a single Chinese character (用, 的, 是: "use", "of", "is") is in almost every line, so it is always dropped
+    and never holds a group together."""
     words = list(dict.fromkeys(words))
     n = len(words)
     if not 2 <= n <= RELAX_WORDS_MAX:
+        return []
+    words = [w for w in words if not ONE_CJK_RE.fullmatch(w)]
+    if not words:
         return []
     counts = {}
 
@@ -1272,22 +1349,23 @@ def _relax_groups(files, words):
                 m |= 1 << i
         return m
 
-    texts = []
-    for path, _rel in files:
-        try:
-            if os.path.getsize(path) > MAX_SCAN_FILE:
+    texts, plain_texts = [], []
+    for group, out in ((files, texts), (plain, plain_texts)):
+        for path, _rel in group:
+            try:
+                if os.path.getsize(path) > MAX_SCAN_FILE:
+                    continue
+                out.append(_read_lines(path))
+            except OSError:
                 continue
-            texts.append(_read_lines(path))
-        except OSError:
-            continue
-    for lines in texts:
+    for lines in texts + plain_texts:
         for line in lines:
-            m = mask_of(line.lower())
+            m = mask_of(fold(line))
             if m:
                 counts[m] = counts.get(m, 0) + 1
     for lines in texts:           # an entry need not hold the words on one line (one-line groups are counted above)
         for _n, eid, _d, title, _f, body in heading_entries(lines):
-            line_masks = {mask_of(ln) for ln in ((eid + " " + title).lower(), *body.lower().split("\n"))}
+            line_masks = {mask_of(ln) for ln in (fold(eid + " " + title), *fold(body).split("\n"))}
             whole = 0
             for m in line_masks:
                 whole |= m
@@ -1352,9 +1430,16 @@ def locate_entries(files, words, args, relax=True, logs=(), seen=None):
 
 
 def t_locate(mem, args):
-    q = one_line(args.get("query"), 200).lower()
+    text, err, _found = _locate(mem, args, relax=True)
+    return text, err
+
+
+def _locate(mem, args, relax):
+    """(text, error, found anything). 1.5.5: with WALLABY_MEMORY_RELAX=1, a query that matches nothing anywhere is
+    widened across the entry files and MEMORY.md and NOW.md (with their topic files), not the entry files alone."""
+    q = fold(one_line(args.get("query"), 200))
     if not q:
-        return "query is empty: say what you are looking for (a file, a topic, a name).", True
+        return "query is empty: say what you are looking for (a file, a topic, a name).", True, False
     terms = [t for t in re.split(r"\s+", q) if t]
     rows = []
     for ln in index_text(mem).splitlines():
@@ -1363,23 +1448,49 @@ def t_locate(mem, args):
             continue
         if s.lower().startswith(("| file", "| path", "| \u6587\u4ef6")):  # the last one is a Chinese "file" header
             continue
-        if all(t in s.lower() for t in terms):
+        if all(t in fold(s) for t in terms):
             rows.append(s)
     state = "\n\n".join(t for t in (state_text(state_hits(mem, terms)), undated_text(mem, terms)) if t)
     miss = (f"Nothing in INDEX.md matches \"{q}\". If the file exists, register it in INDEX.md the moment "
             "you find it; do not guess a path.")
     files = entry_files(mem)
     big = too_big_note(mem, files)
+    seen, entries, found = {}, "", False
+    if files:
+        try:
+            entries, found = locate_entries(files, terms, args, relax=False, logs=log_lines(mem), seen=seen)
+        except ValueError as e:
+            return f"limit: {e}", True, False
+    hint = ""
+    if relax and not (rows or found or state) and _relax_on():
+        plain = []
+        for key in ("NOW", "MEMORY"):
+            try:
+                plain.append((mem.path(key), FILES[key]))
+            except ValueError:
+                continue
+            plain += topic_files(mem, key)
+        groups = _relax_groups(files, terms, plain)
+        if len(groups) == 1:
+            kept = groups[0][0]
+            inner, err, got = _locate(mem, {**args, "query": " ".join(kept)}, relax=False)
+            if got and not err:
+                dropped = [w for w in dict.fromkeys(terms) if w not in kept]
+                return (f"{RELAX_MARK} nothing matched all the words; showing \"{' '.join(kept)}\" without "
+                        f"\"{' '.join(dropped)}\"\n\n" + inner), False, True
+        elif groups:
+            shown = " | ".join(f"\"{' '.join(kept)}\" {_count(cnt, 'line')}" for kept, cnt in groups[:RELAX_HINT_GROUPS])
+            more = f", {len(groups) - RELAX_HINT_GROUPS} more" if len(groups) > RELAX_HINT_GROUPS else ""
+            hint = (f"{RELAX_HINT_MARK} the words never meet on one line; fewer words would find: {shown}{more}; "
+                    "pick one and ask again")
+    any_found = bool(rows or found or state)
     if not files:       # no entry file: the answer is what it was before entries existed
-        tail = ("\n\n" + state if state else "") + ("\n\n" + big if big else "")
+        tail = ("\n\n" + state if state else "") + ("\n\n" + hint if hint else "") + ("\n\n" + big if big else "")
         if not rows:
-            return miss + tail, False
-        return "INDEX.md rows (a lookup, not a search):\n" + "\n".join(rows[:30]) + tail, False
-    seen = {}
-    try:
-        entries, found = locate_entries(files, str(args.get("query")).lower().split(), args, logs=log_lines(mem), seen=seen)
-    except ValueError as e:
-        return f"limit: {e}", True
+            sentence = ("\nA word here is a whole sentence: split it into 1-5 words, space separated."
+                        if not state and any(SENTENCE_RE.search(w) for w in terms) else "")
+            return miss + sentence + tail, False, any_found
+        return "INDEX.md rows (a lookup, not a search):\n" + "\n".join(rows[:30]) + tail, False, any_found
     parts = [entries] if found else []
     fuse = fuse_line(mem, seen.get("top"))
     if fuse:
@@ -1388,7 +1499,8 @@ def t_locate(mem, args):
         parts.append("INDEX.md rows (a lookup, not a search):\n" + "\n".join(rows[:30]))
     elif not found:
         parts += ([miss] if os.path.isfile(mem.path("INDEX")) else []) + [entries]
-    return "\n\n".join(parts + ([state] if state else []) + ([big] if big else [])), False
+    return "\n\n".join(parts + ([state] if state else []) + ([hint] if hint else []) + ([big] if big else [])), \
+        False, any_found
 
 
 def too_big_note(mem, files):
@@ -1577,8 +1689,46 @@ def t_now(mem, args):
     d, _ = today()
     line = f"- [{d}] {item}; details: {pointer}"
     with mem.locked():
-        mem.insert_after("NOW", "## In flight", line)
+        mem.insert_after("NOW", now_heading(mem), line)
     return f"NOW.md updated:\n{line}", False
+
+
+# 1.5.5: NOW.md's working heading as the template writes it and as a Chinese project may translate it (进行中, 正在做:
+# in flight). Without this, a translated NOW.md got a second "## In flight" at the bottom. The CLI reads the same names.
+NOW_IN_FLIGHT = ("in flight", "\u8fdb\u884c\u4e2d", "\u6b63\u5728\u505a")
+
+
+def now_heading(mem):
+    for ln in (mem.read("NOW") or "").splitlines():
+        s = ln.strip()
+        if s.startswith("## ") and any(n in s[3:].lower() for n in NOW_IN_FLIGHT):
+            return s
+    return "## In flight"
+
+
+def t_close(mem, args):
+    """1.5.5: tracked work finished, in one action: its line leaves NOW.md and LOG.md gets the entry with the evidence.
+    The evidence is checked when it is written (a path that exists, a commit, a link, an ID, the user's quoted words),
+    so a weekly scan of the wording is no longer the only thing that notices a NOW.md left behind."""
+    match = one_line(args.get("match"), 200)
+    text = redact(one_line(args.get("text")))
+    pointer = redact(one_line(args.get("pointer"), 200))
+    if not match or not text:
+        return "match (words from the NOW.md line) and text (what happened) are both needed.", True
+    if not pointer:
+        return ("pointer is required: evidence a person can check, such as a path in this project, a commit, a link, "
+                "an ID, or the user's words in quotes."), True
+    res, err = cli_write(mem, ["close", "--match=" + match, "--text=" + text, "--pointer=" + pointer])
+    if err:
+        return err, True
+    if res is None:
+        return ("memory_close needs the governance CLI and .memory/, which make the two edits one action. Without "
+                "them, remove the line from NOW.md yourself, then call memory_note with the evidence."), True
+    out = []
+    for f in res.get("files") or []:
+        out += [f"{f.get('file')}: - {r}" for r in f.get("removed") or []]
+        out += [f"{f.get('file')}: + {r.get('text', '')}" for r in f.get("added") or []]
+    return "Closed:\n" + "\n".join(out), False
 
 
 def t_check(mem, args):
@@ -1716,7 +1866,9 @@ TOOLS = {
                         "brief": {"type": "boolean"},
                         "full": {"type": "boolean", "description": "all of MEMORY.md"}}}),
     "memory_locate": (t_locate, "Find a topic: entries, INDEX.md rows, and its latest state in NOW.md, MEMORY.md, LOG.md and PROPOSALS.md. Call it before you say something is done, shipped, or pending.",
-                      {"type": "object", "properties": {"query": {"type": "string", "description": "words to look up, e.g. 'pricing spec'"},
+                      {"type": "object", "properties": {"query": {"type": "string", "description": (
+                          "1-5 short words, e.g. 'pricing spec', all on one line or in one entry; not a whole "
+                          "question. On a miss, try other words")},
                                                         "limit": {"type": "integer"}},
                        "required": ["query"]}),
     "memory_propose": (t_propose, "Propose a new durable fact or rule. It is queued in PROPOSALS.md for a person to approve; it does not become memory by itself.",
@@ -1727,6 +1879,13 @@ TOOLS = {
                     {"type": "object", "properties": {"text": {"type": "string"}, "source": {"type": "string"}}, "required": ["text"]}),
     "memory_now": (t_now, "Tracked work moved: add one dated line under 'In flight' in NOW.md, with a pointer to the detail.",
                    {"type": "object", "properties": {"item": {"type": "string"}, "pointer": {"type": "string"}}, "required": ["item", "pointer"]}),
+    "memory_close": (t_close, "Work in NOW.md finished: its line leaves NOW.md and LOG.md gets the entry, in one action.",
+                     {"type": "object", "properties": {
+                         "match": {"type": "string", "description": "words from the NOW.md line"},
+                         "text": {"type": "string"},
+                         "pointer": {"type": "string", "description": "evidence, checked: path, commit, link, ID, or "
+                                     "the user's quoted words"}},
+                      "required": ["match", "text", "pointer"]}),
     "memory_check": (t_check, "Weekly checks: doctor, else health_check.py and reconcile.py. Runs project scripts; no writes.",
                      {"type": "object", "properties": {}}),
     "memory_status": (t_status, "Versions, counts and the memory budget; says when an upgrade is due.",

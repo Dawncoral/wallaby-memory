@@ -10,7 +10,7 @@
 - The code-version module (v4.1): an optional `## Code & releases` section — the current released version as a dated memory fact, releases/rollbacks logged with commit references. Only for code projects.
 - Tool integration cards: `templates/integrations/` — entry file, gotchas, and a 30-second self-check for Claude Code, Codex, Cursor, GitHub Copilot, OpenHands, and Gemini CLI.
 - The Chinese edition: `README.zh-CN.md` / `PROMPT.zh-CN.md`.
-- Licensing: MIT + Commons Clause since v4.0.1 — see [COMMERCIAL.md](../COMMERCIAL.md).
+- Licensing: Apache-2.0 from 1.5.3, see [LICENSE](../LICENSE). Earlier releases keep the license they shipped with.
 - GitHub Releases: every version from 1.0.0 on ships as a Release with migration notes. Watch the repo (Releases only) and you'll know when there's something new.
 
 ## Replaced

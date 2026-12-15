@@ -3,7 +3,7 @@ name: skill-forge
 description: Create, stress-test, and maintain agent skills that stop failing the same way twice — requirement derivation, generation spec with a birth certificate, failure ledger, and an optimize loop. Use when the user wants to turn a repeating workflow into a skill, when a skill keeps misfiring, or when they say "make this into a skill" or "this skill broke again".
 version: 1.1.0
 author: Wallaby Token
-license: MIT
+license: Apache-2.0
 metadata:
   hermes:
     tags: [Skills, Agent Workflow, MCP, Prompt Engineering]

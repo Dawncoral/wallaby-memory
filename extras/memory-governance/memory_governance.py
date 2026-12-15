@@ -2033,6 +2033,301 @@ def cmd_audit(args):
 
 
 # ---------------------------------------------------------------------------
+# 1.5.4 · converge: keep CAPABILITIES.md tidy. What the change itself shows is safe is applied; the rest is listed
+# ---------------------------------------------------------------------------
+
+CONVERGE_DIR = "converge"          # .memory/converge/<id>.md keeps the text a change replaced, for undo
+_PATH_EDGE = r"A-Za-z0-9_./\-"
+_CONVERGE_ID = re.compile(r"cv-[0-9a-f]{12}")
+
+
+def trailing_ws_fixed(text: str):
+    """The text without spaces and tabs at line ends. Line endings and the final newline stay as they are."""
+    return re.sub(r"[ \t]+(?=\r?$)", "", text, flags=re.M)
+
+
+def replace_path(text: str, old: str, new: str):
+    """Each whole occurrence of the path old, not a part of a longer path or name, becomes new."""
+    pattern = r"(?<![%s])%s(?![%s])" % (_PATH_EDGE, re.escape(old), _PATH_EDGE)
+    return re.sub(pattern, lambda m: new, text)
+
+
+def git_renames(root: Path):
+    """{old path: {new paths}} for the renames git recorded under root; {} when root is not in a git work tree."""
+    try:
+        r = subprocess.run(["git", "--no-optional-locks", "-c", "core.quotepath=false", "-C", str(root), "log",
+                            "--relative", "-M", "--diff-filter=R", "--name-status", "--format="],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    if r.returncode:
+        return {}
+    out = {}
+    for line in r.stdout.splitlines():
+        parts = line.split("\t")
+        if len(parts) == 3 and parts[0].startswith("R"):
+            out.setdefault(norm_path(parts[1]), set()).add(norm_path(parts[2]))
+    return out
+
+
+def rename_target(root: Path, renames, path: str):
+    """Where git says path went, followed through later renames to a path that exists. None when a step has more
+    than one target, or the chain ends at a path that is gone."""
+    seen, cur = {path}, path
+    while True:
+        nxt = renames.get(cur) or set()
+        if len(nxt) != 1:
+            return None
+        cur = next(iter(nxt))
+        if cur in seen:
+            return None
+        seen.add(cur)
+        if (root / cur).exists():
+            return cur
+
+
+def _live_caps(rows):
+    return [r for r in rows if not clean(r.get("state", "")).lower().startswith("retired")]
+
+
+def _cap_label(row):
+    return f"{CAPS_NAME}:{row['line']} {clean(row['name'])}"
+
+
+def converge_plan(root: Path):
+    """Returns the plan or None, the fixes, and the findings. The plan holds every safe fix, applied together;
+    the findings need a person."""
+    path = root / CAPS_NAME
+    if not path.is_file():
+        raise GovernanceError(f"no {CAPS_NAME}: nothing to converge. init creates one")
+    old = read_text(path)
+    rows = parse_registry(old, CAP_COLUMNS, ("name", "entry"))
+    live = _live_caps(rows)
+    new = trailing_ws_fixed(old)
+    fixes, findings, renames, git_map = [], [], OrderedDict(), None
+    changed = sum(1 for a, b in zip(old.splitlines(), new.splitlines()) if a != b)
+    if changed:
+        fixes.append({"kind": "format", "item": CAPS_NAME, "detail": f"spaces at the end of {changed} line(s)"})
+    entries = OrderedDict()
+    for row in live:
+        for p in cell_paths(row["entry"]):
+            entries.setdefault(p, []).append(row)
+    for row in live:
+        for p in cell_paths(row["entry"]):
+            if p in renames or (root / p).exists():
+                continue
+            if git_map is None:
+                git_map = git_renames(root)
+            target = rename_target(root, git_map, p)
+            if target and target not in entries and target not in renames.values():
+                renames[p] = target
+                fixes.append({"kind": "path", "item": _cap_label(row), "detail": f"`{p}` -> `{target}`, renamed in git"})
+            elif target:
+                findings.append({"kind": "ghost", "item": _cap_label(row),
+                                 "detail": f"`{p}` was renamed to `{target}`, where another row already starts: "
+                                           "merge the two rows"})
+            else:
+                findings.append({"kind": "ghost", "item": _cap_label(row),
+                                 "detail": f"`{p}` does not exist and git shows no single rename: "
+                                           "fix the path or retire the row"})
+    for p, target in renames.items():
+        new = replace_path(new, p, target)
+    reported = set()
+    for p, same in entries.items():
+        if len(same) > 1:
+            reported.add(tuple(r["line"] for r in same))
+            findings.append({"kind": "duplicate", "item": ", ".join(_cap_label(r) for r in same),
+                             "detail": f"{len(same)} rows start at `{p}`: merge them, or retire all but one"})
+    names = OrderedDict()
+    for row in live:
+        names.setdefault(clean(row["name"]).lower(), []).append(row)
+    for same in names.values():
+        if len(same) > 1 and tuple(r["line"] for r in same) not in reported:
+            findings.append({"kind": "duplicate", "item": ", ".join(_cap_label(r) for r in same),
+                             "detail": f"{len(same)} rows have one name: merge them, or rename the one that differs"})
+    try:
+        # judged on the text with the safe fixes in, so a row whose path was just fixed is looked up by its new path
+        for o in orphans(root, parse_registry(new, CAP_COLUMNS, ("name", "entry"))):
+            findings.append({"kind": "unused", "item": o["item"],
+                             "detail": "active, but no file outside the registries mentions it: retire it, "
+                                       "or name it where it is used"})
+    except GovernanceError as e:
+        findings.append({"kind": "skipped", "item": "unused check", "detail": str(e)})
+    plan = None
+    if new != old:
+        plan = OrderedDict(file=CAPS_NAME, old_sha256=sha256_text(old), new_text=new, renames=renames, fixes=fixes)
+    return plan, fixes, findings
+
+
+def converge_reasons(old: str, new: str):
+    """What a change does to the rows, in words a person can check."""
+    a = parse_registry(old, CAP_COLUMNS, ("name", "entry"))
+    b = parse_registry(new, CAP_COLUMNS, ("name", "entry"))
+    out = []
+    if len(a) != len(b):
+        out.append(f"rows: {len(a)} -> {len(b)}")
+    ka = OrderedDict((clean(r["name"]).lower(), r) for r in a)
+    kb = OrderedDict((clean(r["name"]).lower(), r) for r in b)
+    gone = [clean(ka[k]["name"]) for k in ka if k not in kb]
+    added = [clean(kb[k]["name"]) for k in kb if k not in ka]
+    if gone:
+        out.append("rows gone or renamed: " + ", ".join(gone[:5]))
+    if added:
+        out.append("rows added or renamed: " + ", ".join(added[:5]))
+    for k in ka:
+        if k not in kb:
+            continue
+        for col, what in (("state", "state"), ("triggers", "trigger words"), ("entry", "entry point"),
+                          ("area", "section")):
+            x, y = clean(ka[k].get(col, "")), clean(kb[k].get(col, ""))
+            if x != y:
+                out.append(f"{what} of {clean(ka[k]['name'])}: {x or '(empty)'} -> {y or '(empty)'}")
+    if not out:
+        out.append("text changes other than line-end spaces and paths git shows renamed")
+    return out[:12]
+
+
+def converge_risk(root: Path, plan):
+    """Returns low, person or none, and the reasons, judged by what the new text does to the current file. Low: only
+    spaces at line ends, or paths replaced along renames git recorded, one to one, onto no other row's entry point.
+    A plan's own claims are checked, not believed; anything else is a person's call."""
+    if not isinstance(plan, dict) or not isinstance(plan.get("new_text"), str):
+        raise GovernanceError("a plan is a JSON object with file, old_sha256 and new_text")
+    rel = norm_path(str(plan.get("file") or CAPS_NAME))
+    if rel != CAPS_NAME:
+        return "person", [f"converge changes {CAPS_NAME} only; this plan changes {rel}"]
+    path = root / CAPS_NAME
+    if not path.is_file():
+        raise GovernanceError(f"no {CAPS_NAME} here")
+    old = read_text(path)
+    if plan.get("old_sha256") != sha256_text(old):
+        raise GovernanceError(f"{CAPS_NAME} changed after this plan was made; make a new plan")
+    new = plan["new_text"]
+    if new == old:
+        return "none", ["the plan changes nothing"]
+    base, target = trailing_ws_fixed(old), trailing_ws_fixed(new)
+    if base == target:
+        return "low", ["only spaces at line ends change"]
+    claimed = plan.get("renames")
+    if not claimed or not isinstance(claimed, dict):
+        return "person", converge_reasons(old, new)
+    git_map = git_renames(root)
+    entries = {p for r in _live_caps(parse_registry(old, CAP_COLUMNS, ("name", "entry"))) for p in cell_paths(r["entry"])}
+    bad, done, expected = [], [], base
+    for o, n in claimed.items():
+        o, n = norm_path(str(o)), norm_path(str(n))
+        if (root / o).exists():
+            bad.append(f"`{o}` still exists")
+        elif rename_target(root, git_map, o) != n:
+            bad.append(f"git shows no single rename of `{o}` to `{n}`")
+        elif n in entries or n in [norm_path(str(v)) for k, v in claimed.items() if norm_path(str(k)) != o]:
+            bad.append(f"`{n}` is already another row's entry point")
+        expected = replace_path(expected, o, n)
+        done.append(f"`{o}` -> `{n}`")
+    if bad:
+        return "person", bad
+    if expected != target:
+        return "person", converge_reasons(expected, target)
+    return "low", ["paths follow renames git recorded: " + ", ".join(done)]
+
+
+def converge_apply(root: Path, plan, actor=None):
+    """Apply a low-risk plan and keep the replaced text for undo. Returns the change ID, or None when there is
+    nothing to apply, and the reasons."""
+    if not memory_dir(root).is_dir():
+        raise GovernanceError("no .memory/ here: run init first. apply keeps the replaced text in "
+                              f".memory/{CONVERGE_DIR}/ so that undo can put it back")
+    path = guard_write(root / CAPS_NAME)
+    with FileLock(config_path(root, "write.lock")):
+        level, reasons = converge_risk(root, plan)
+        if level == "none":
+            return None, reasons
+        if level != "low":
+            raise GovernanceError("not applied, this change is a person's call: " + "; ".join(reasons))
+        old, new = read_text(path), plan["new_text"]
+        cid = "cv-" + sha256_text(old)[:6] + sha256_text(new)[:6]
+        keep = guard_write(config_path(root, f"{CONVERGE_DIR}/{cid}.md"))
+        write_text_atomic(keep, old)
+        write_text_atomic(path, new)
+    record_files(root, "converge", [CAPS_NAME], actor=actor, ref=cid, summary="; ".join(reasons),
+                 extra={"old_sha256": sha256_text(old), "kept": f".memory/{CONVERGE_DIR}/{cid}.md"})
+    return cid, reasons
+
+
+def converge_undo(root: Path, cid: str, actor=None):
+    if not _CONVERGE_ID.fullmatch(cid or ""):
+        raise GovernanceError("an undo ID looks like cv-1a2b3c4d5e6f; converge apply prints it")
+    keep = config_path(root, f"{CONVERGE_DIR}/{cid}.md")
+    done = [r for r in read_events(root) if r.get("event") == "converge" and r.get("ref") == cid]
+    if not keep.is_file() or not done:
+        raise GovernanceError(f"{cid} is not a converge change recorded here")
+    path = guard_write(root / CAPS_NAME)
+    with FileLock(config_path(root, "write.lock")):
+        if file_sha(path) != done[-1].get("sha256"):
+            raise GovernanceError(f"{CAPS_NAME} changed after {cid}, so undo would lose that change. "
+                                  f"The text from before {cid} is in .memory/{CONVERGE_DIR}/{cid}.md")
+        write_text_atomic(path, read_text(keep))
+    record_files(root, "converge_undo", [CAPS_NAME], actor=actor, ref=cid)
+
+
+def _load_plan(arg):
+    if not arg:
+        raise GovernanceError("name the plan file: converge check plan.json")
+    try:
+        return json.loads(read_text(Path(arg)))
+    except (OSError, ValueError) as e:
+        raise GovernanceError(f"cannot read the plan {arg}: {e}")
+
+
+def cmd_converge(args):
+    root = Path(args.target).resolve()
+    if args.action == "check":
+        level, reasons = converge_risk(root, _load_plan(args.arg))
+        if args.json:
+            print(json.dumps(OrderedDict(risk=level, reasons=reasons), ensure_ascii=False))
+        else:
+            print(f"RISK {level}")
+            for r in reasons:
+                print(f"  {r}")
+            print({"low": "converge apply will apply it", "none": "nothing to apply"}.get(
+                level, "converge apply refuses it: a person reviews and applies it"))
+        return 3 if level == "person" else 0
+    if args.action == "apply":
+        cid, reasons = converge_apply(root, _load_plan(args.arg), actor=args.actor)
+        print(f"APPLIED {cid}: {'; '.join(reasons)}" if cid else "NOTHING to apply")
+        if cid:
+            print(f"UNDO {_RUN} converge undo {cid}")
+        return 0
+    if args.action == "undo":
+        converge_undo(root, args.arg, actor=args.actor)
+        print(f"UNDONE {args.arg}: {CAPS_NAME} is back to the text before it")
+        return 0
+    plan, fixes, findings = converge_plan(root)
+    applied = None
+    if args.out and plan:
+        out = guard_write(Path(args.out))
+        write_text_atomic(out, json.dumps(plan, ensure_ascii=False, indent=2) + "\n")
+    if args.apply and plan:
+        applied, _ = converge_apply(root, plan, actor=args.actor)
+    if args.json:
+        print(json.dumps(OrderedDict(fixes=fixes, findings=findings, applied=applied), ensure_ascii=False))
+        return 1 if findings or (fixes and not applied) else 0
+    print(f"FIX {len(fixes)}" + (f", applied as {applied}" if applied else ""))
+    for f in fixes:
+        print(f"  {f['item']}: {f['detail']}")
+    print(f"PERSON {len(findings)}")
+    for f in findings[:50]:
+        print(f"  {f['kind']} {f['item']}: {f['detail']}")
+    if applied:
+        print(f"UNDO {_RUN} converge undo {applied}")
+    elif fixes:
+        print(f"NEXT {_RUN} converge --apply, or converge --out plan.json and then converge check and apply")
+    if not fixes and not findings:
+        print("CONVERGE OK")
+    return 1 if findings or (fixes and not applied) else 0
+
+
+# ---------------------------------------------------------------------------
 # 1.4.3 · rules: the instructions agents load, against a baseline (report only)
 # ---------------------------------------------------------------------------
 
@@ -5449,7 +5744,7 @@ def cmd_harvest(args):
 _RUN = "python3 scripts/memory_governance.py"
 HELP_GROUPS = """commands by how often you need them:
   daily       write, id, route, verify, lookup, hints, doctor
-  now & then  profile, split, domain, map, rules, upgrade, init, events, audit
+  now & then  profile, split, domain, map, rules, upgrade, init, events, audit, converge
   advanced    premise, contradict, impact (older form of route --terms --record)
 every command takes --help, which ends with an example you can copy."""
 HELP_EXAMPLES = {
@@ -5465,6 +5760,8 @@ HELP_EXAMPLES = {
     "lookup": f'{_RUN} lookup --registry capability --query "backup restore"',
     "hints": f'{_RUN} hints --task "write a script that finds stale files" --paths docs/plan.md',
     "audit": f"{_RUN} audit",
+    "converge": f"{_RUN} converge   |   {_RUN} converge --out plan.json   |   {_RUN} converge check plan.json"
+                f"   |   {_RUN} converge apply plan.json",
     "map": f"{_RUN} map sync",
     "rules": f"{_RUN} rules sync --check",
     "split": f"{_RUN} split volume plan --file LOG.md",
@@ -5568,6 +5865,14 @@ def build_parser():
     audit.add_argument("--rebaseline-rules", action="store_true", help="accept the current always-loaded instructions as the baseline")
     audit.add_argument("--rules-answer", help="record the user's answer once, e.g. guardrails=no")
     audit.add_argument("--rebaseline", action="store_true", help="accept the files that are unregistered today; report only new ones")
+    conv = sub.add_parser("converge", help="tidy CAPABILITIES.md: apply what the change shows is safe, list the rest")
+    conv.add_argument("action", nargs="?", choices=["check", "apply", "undo"],
+                      help="none: list fixes and findings; check PLAN: its risk; apply PLAN: apply it if low; undo ID")
+    conv.add_argument("arg", nargs="?", help="the plan file for check and apply; the change ID for undo")
+    conv.add_argument("--out", help="also save the plan of safe fixes as JSON, for check and apply")
+    conv.add_argument("--apply", action="store_true", help="apply the safe fixes now; the replaced text is kept for undo")
+    conv.add_argument("--actor", help=f"who is asking; defaults to ${ACTOR_ENV}, then cli")
+    conv.add_argument("--json", action="store_true")
     map_p = sub.add_parser("map", help="keep the generated block in MAP.md current")
     map_p.add_argument("action", choices=["sync"])
     map_p.add_argument("--check", action="store_true", help="report drift (exit 1) without writing")
@@ -5756,6 +6061,8 @@ def _dispatch(args):
         return cmd_hints(args)
     if args.command == "audit":
         return cmd_audit(args)
+    if args.command == "converge":
+        return cmd_converge(args)
     if args.command == "map":
         return cmd_map(args)
     if args.command == "rules":

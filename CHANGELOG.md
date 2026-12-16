@@ -5,11 +5,12 @@ All notable changes to wallaby-memory, called wallaby-agent-rules before 1.5.0. 
 
 ## Unreleased
 
-- **One agent, one name in the event log.** An agent often reaches the memory by two doors: its MCP client sends one name, a script passes another with `--actor`. The log now keeps one name per agent and records the name it came in as under `via`. A few client names are built in (`claude-code`, `codex-mcp-client`, `kimi-code`, `dsh-mcp-client`, `antigravity-client`). Name the rest in `.memory/agents.json`; your file wins. A broken file never stops a write: the write uses the built-in names and prints a warning.
-- **`events who`** lists each agent with its event count, the dates it was first and last seen, and the names it came in as. It flags names no alias covers. `events list --actor` finds an agent under any of its names, older events included. The log is never rewritten.
-- If you know the name your MCP client sends, a one-line pull request to `KNOWN_AGENT_NAMES` in `extras/memory-governance/memory_governance.py` adds it for everyone.
+- **The event log knows which agent wrote, with nothing to set up.** A command an agent starts is logged under that agent. The CLI reads `AI_AGENT`, the variable [vercel/detect-agent](https://github.com/vercel/detect-agent) reads first, then a variable of the agent's own, such as `CLAUDECODE` or `CODEX_THREAD_ID`. `--actor` and `WALLABY_MEMORY_ACTOR` still win. Before, these writes said `cli` unless you set `WALLABY_MEMORY_ACTOR`.
+- **One agent, one name.** An agent's MCP client sends one name and its shell another. The log keeps one name per agent, such as `claude` for both `claude-code` and `claude-code_2-1-347_agent`, and records the name it came in as under `via`. An unknown name is kept as it came. The name only says who wrote; it grants nothing.
+- **`events who`** lists each agent with its event count, the dates it was first and last seen, and the names it came in as. It flags names it does not know. `events list --actor` finds an agent under any of its names, older events included. The log is never rewritten.
+- A missing client name or variable is one line in `KNOWN_AGENT_NAMES` or `AGENT_ENV_MARKERS` in `extras/memory-governance/memory_governance.py`. Pull requests are welcome.
 
-Migration: events written from now on say `claude` where they said `claude-code`, and likewise for the other built-in names. A script that filters `events.jsonl` by the old name should read `via`, or use `events list --actor`.
+Migration: events written from now on say `claude` where they said `claude-code`, and likewise for the other known names. A write an agent starts from a shell says the agent's name where it said `cli`. A script that filters `events.jsonl` by the old name should read `via`, or use `events list --actor`.
 
 ## 1.5.5 — 2026-12-16
 

@@ -36,7 +36,8 @@ class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix="memory-stream-test-")
         self.root = Path(self.tmp.name)
-        self.env = {k: v for k, v in os.environ.items() if not k.startswith("WALLABY_MEMORY_")}
+        self.env = {k: v for k, v in os.environ.items()
+                    if not k.startswith("WALLABY_MEMORY_") and k not in mg.AGENT_ENV_NAMES}
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -162,7 +163,7 @@ class EventTests(Base):
 
 
 class AgentTests(Base):
-    """One agent, one name: client names map to the agent, the name it came in as stays in via."""
+    """One agent, one name, with nothing to set up: client names and AI_AGENT values map to the agent, the name it came in as stays in via."""
 
     def test_a_client_name_is_logged_under_its_agent(self):
         self.project()
@@ -176,35 +177,36 @@ class AgentTests(Base):
         self.assertEqual([(a["agent"], a["events"]) for a in who["agents"]], [("claude", 2), ("my-bot", 1)])
         self.assertEqual(who["agents"][0]["came_as"], {"Claude-Code": 1, "claude": 1})
         self.assertEqual(who["unknown"], ["my-bot"])
-        self.assertIn("NOTE no alias names these: my-bot", self.cli("events", "who").stdout)
+        self.assertIn("NOTE not a known agent name: my-bot", self.cli("events", "who").stdout)
         self.assertEqual(self.cli("events", "verify").stdout.strip().splitlines()[-1], "EVENTS OK")
 
-    def test_agents_json_names_more_doors_and_covers_older_events(self):
+    def test_the_agent_is_read_from_the_environment_of_the_command(self):
         self.project()
-        self.cli("write", "log", "before the alias", "--date", DAY, "--actor", "my-bot")
-        log_before = (self.root / ".memory/events.jsonl").read_bytes()
-        self.write(".memory/agents.json", json.dumps({"version": 1, "agents": {"claude": ["my-bot"], "ops": ["claude-code"]}}))
-        self.cli("write", "log", "after the alias", "--date", DAY, "--actor", "my-bot")
-        self.cli("write", "log", "renamed door", "--date", DAY, "--actor", "claude-code")
+        self.cli("write", "log", "agent shell", "--date", DAY, env={"AI_AGENT": "claude-code_2-1-347_agent"})
+        self.cli("write", "log", "own variable", "--date", DAY, env={"CODEX_THREAD_ID": "t-1"})
+        self.cli("write", "log", "unknown agent", "--date", DAY, env={"AI_AGENT": "devin@1"})
+        self.cli("write", "log", "by hand", "--date", DAY)
+        self.cli("write", "log", "named wins", "--date", DAY, "--actor", "kimi-code", env={"AI_AGENT": "claude-code"})
+        self.cli("write", "log", "setting wins", "--date", DAY, env={"WALLABY_MEMORY_ACTOR": "ops", "CLAUDECODE": "1"})
+        self.cli("write", "log", "mcp door", "--date", DAY, "--actor", "claude-code")
         rows = self.events()
         self.assertEqual([(r["actor"], r.get("via")) for r in rows],
-                         [("my-bot", None), ("claude", "my-bot"), ("ops", "claude-code")])
-        self.assertTrue((self.root / ".memory/events.jsonl").read_bytes().startswith(log_before))
+                         [("claude", "claude-code_2-1-347_agent"), ("codex", None), ("devin", "devin@1"), ("cli", None),
+                          ("kimi", "kimi-code"), ("ops", None), ("claude", "claude-code")])
         who = self.js("events", "who")
-        self.assertEqual([(a["agent"], a["events"]) for a in who["agents"]], [("claude", 2), ("ops", 1)])
-        self.assertEqual(who["unknown"], [])
-        listed = self.js("events", "list", "--actor", "my-bot")["events"]
-        self.assertEqual([e["seq"] for e in listed], [1, 2])
+        self.assertEqual(who["agents"][0]["agent"], "claude")
+        self.assertEqual(who["agents"][0]["came_as"], {"claude-code_2-1-347_agent": 1, "claude-code": 1})
+        self.assertEqual(who["unknown"], ["devin", "ops"])
+        listed = self.js("events", "list", "--actor", "claude-code")["events"]
+        self.assertEqual([e["seq"] for e in listed], [1, 7])
+        self.assertEqual(self.cli("events", "verify").stdout.strip().splitlines()[-1], "EVENTS OK")
 
-    def test_a_broken_agents_json_never_stops_a_write(self):
-        self.project()
-        self.write(".memory/agents.json", '{"version": 1, "agents": {"claude": "claude-code"}}')
-        r = self.cli("write", "log", "still written", "--date", DAY, "--actor", "claude-code")
-        self.assertIn("needs a list of the other names", r.stderr)
-        self.assertEqual((self.events()[-1]["actor"], self.events()[-1]["via"]), ("claude", "claude-code"))
-        self.assertIn("needs a list of the other names", self.cli("events", "who", ok=2).stderr)
-        self.write(".memory/agents.json", "[1]")
-        self.assertIn("needs version=1", self.cli("events", "who", ok=2).stderr)
+    def test_detection_reads_names_only(self):
+        self.assertIsNone(mg.detect_agent({}))
+        self.assertEqual(mg.detect_agent({"AI_AGENT": " gemini-cli ", "CLAUDECODE": "1"}), "gemini-cli")
+        self.assertEqual(mg.detect_agent({"CLAUDECODE": "1"}), "claude")
+        self.assertEqual([mg.agent_name(n) for n in ("gemini-cli", "Cursor-CLI", "gpt_4o", "", None)],
+                         ["gemini", "cursor", "gpt_4o", "", None])
 
 
 class IdTests(Base):

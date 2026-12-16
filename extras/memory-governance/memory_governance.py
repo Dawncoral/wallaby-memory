@@ -3683,61 +3683,66 @@ _FENCE = re.compile(r"^\s*(```|~~~)")
 
 
 def resolve_actor(value=None):
-    """--actor, else $WALLABY_MEMORY_ACTOR, else "cli". The operating-system user name is never used."""
-    raw = str(value or os.environ.get(ACTOR_ENV) or "").strip()
+    """--actor, else $WALLABY_MEMORY_ACTOR, else the agent this command runs under (detect_agent), else "cli".
+    The operating-system user name is never used."""
+    raw = str(value or os.environ.get(ACTOR_ENV) or detect_agent() or "").strip()
     return _ACTOR_BAD.sub("", raw)[:64] or "cli"
 
 
-# Who is who. One agent reaches the memory through more than one door: its MCP client sends one name
-# in `initialize`, a script passes another with --actor. The log keeps one name per agent and the name
-# that came in as `via`. The names below are the ones these clients sent in our own logs; add a line
-# for a client you use (a pull request is welcome), or name your own in .memory/agents.json.
-AGENTS_NAME = "agents.json"
+# Who is who, with nothing to set up. An agent says who it is in two places: the client name its MCP
+# client sends in `initialize`, and the environment of each command it starts. There AI_AGENT is the
+# shared name agents are converging on (github.com/vercel/detect-agent); some agents set only a
+# variable of their own, listed below. The log keeps one name per agent and the name that came in as
+# `via`. These names say who wrote; they grant nothing, since anything that starts a process can set
+# them. A client name or variable missing here is a one-line pull request.
+AGENT_ENV = "AI_AGENT"
+AGENT_ENV_MARKERS = (
+    ("claude", ("CLAUDECODE",)),
+    ("codex", ("CODEX_THREAD_ID", "CODEX_SANDBOX", "CODEX_CI")),
+    ("gemini", ("GEMINI_CLI",)),
+    ("cursor", ("CURSOR_AGENT",)),
+    ("kimi", ("KIMI_PLUGIN_ROOT",)),
+    ("opencode", ("OPENCODE_CLIENT", "OPENCODE")),
+    ("cline", ("CLINE_ACTIVE",)),
+    ("antigravity", ("ANTIGRAVITY_AGENT",)),
+    ("goose", ("GOOSE_PROVIDER",)),
+    ("augment", ("AUGMENT_AGENT",)),
+    ("junie", ("JUNIE_DATA",)),
+    ("openclaw", ("OPENCLAW_SHELL",)),
+)
+AGENT_ENV_NAMES = (AGENT_ENV,) + tuple(m for _, markers in AGENT_ENV_MARKERS for m in markers)
 KNOWN_AGENT_NAMES = OrderedDict([
-    ("claude-code", "claude"),
-    ("codex-mcp-client", "codex"),
+    ("claude-code", "claude"), ("claude_code", "claude"),
+    ("codex-mcp-client", "codex"), ("codex_cli", "codex"), ("codex-cli", "codex"),
+    ("gemini_cli", "gemini"), ("gemini-cli", "gemini"),
+    ("cursor-cli", "cursor"),
     ("kimi-code", "kimi"),
-    ("dsh-mcp-client", "dsh"),
+    ("open_code", "opencode"),
+    ("github-copilot", "copilot"), ("github-copilot-cli", "copilot"),
     ("antigravity-client", "antigravity"),
+    ("dsh-mcp-client", "dsh"),
 ])
-AGENTS_EXAMPLE = '{"version": 1, "agents": {"claude": ["claude-code", "claude-desktop"]}}'
+_AGENT_TAIL = re.compile(r"(@.*|_\d[\d.-]*_agent)$")   # devin@1, claude-code_2-1-347_agent
 
 
-def agent_aliases(root=None):
-    """Lower-case name -> agent name: the names above, then .memory/agents.json, which wins."""
-    table = OrderedDict((k.lower(), v) for k, v in KNOWN_AGENT_NAMES.items())
-    path = config_path(root, AGENTS_NAME) if root is not None else None
-    if path is None or not path.is_file():
-        return table
-    data = load_json(path)
-    agents = data.get("agents") if isinstance(data, dict) and data.get("version") == 1 else None
-    if not isinstance(agents, dict):
-        raise GovernanceError(f".memory/{AGENTS_NAME} needs version=1 and an agents object, e.g. {AGENTS_EXAMPLE}")
-    for name, names in agents.items():
-        agent = _ACTOR_BAD.sub("", str(name))[:64]
-        if not agent or not isinstance(names, list):
-            raise GovernanceError(f".memory/{AGENTS_NAME}: {name!r} needs a list of the other names it goes by, e.g. {AGENTS_EXAMPLE}")
-        table[agent.lower()] = agent
-        for other in names:
-            other = _ACTOR_BAD.sub("", str(other))[:64].lower()
-            if other:
-                table[other] = agent
-    return table
+def detect_agent(env=None):
+    """The agent this process runs under, from its environment: AI_AGENT, else an agent's own variable."""
+    env = os.environ if env is None else env
+    named = str(env.get(AGENT_ENV) or "").strip()
+    if named:
+        return named
+    return next((agent for agent, markers in AGENT_ENV_MARKERS if any(env.get(m) for m in markers)), None)
 
 
-def agent_name(name, table):
-    return table.get(str(name).lower(), name) if name else name
-
-
-def _agent_table_for_write(root):
-    """A broken agents.json must not stop a write: fall back to the built-in names and say so once."""
-    try:
-        return agent_aliases(root)
-    except GovernanceError as e:
-        if not getattr(_agent_table_for_write, "warned", False):
-            print(f"WARNING {e}; using the built-in names", file=sys.stderr)
-            _agent_table_for_write.warned = True
-        return agent_aliases(None)
+def agent_name(name):
+    """One name per agent: a known client name, or an AI_AGENT value with a version on it, maps to the agent."""
+    if not name:
+        return name
+    low = str(name).lower()
+    key = _AGENT_TAIL.sub("", low) or low
+    if key in KNOWN_AGENT_NAMES:
+        return KNOWN_AGENT_NAMES[key]
+    return key if key != low else name
 
 
 def events_path(root: Path):
@@ -3782,7 +3787,7 @@ def record_event(root: Path, event: str, actor=None, file=None, summary="", ref=
                 raise GovernanceError(".memory/events.jsonl does not end with a valid event; run events verify")
             prev = sha256_text(last)[:16]
         came_as = resolve_actor(actor)
-        who = agent_name(came_as, _agent_table_for_write(root))
+        who = agent_name(came_as)
         row = OrderedDict(seq=seq, ts=now_iso(), actor=who, event=event)
         if who != came_as:
             row["via"] = came_as
@@ -3887,14 +3892,13 @@ def events_lines(status):
 
 def events_who(root: Path, as_json=False):
     """Each agent in the log under one name: how many events, first and last seen, the names it came in as.
-    Events written before agents.json named an alias count under the agent too; the log itself is not rewritten."""
-    table = agent_aliases(root)
+    Events written before a name was known here count under the agent too; the log itself is not rewritten."""
     seen = OrderedDict()
     for r in read_events(root):
         if r.get("_bad") or not r.get("actor"):
             continue
         came_as = r.get("via") or r["actor"]
-        who = agent_name(r["actor"], table)
+        who = agent_name(r["actor"])
         a = seen.setdefault(who, OrderedDict(agent=who, events=0, first=r.get("ts", ""), last="", came_as=OrderedDict()))
         a["events"] += 1
         a["last"] = r.get("ts", "")
@@ -3902,15 +3906,15 @@ def events_who(root: Path, as_json=False):
     agents = sorted(seen.values(), key=lambda a: -a["events"])
     for a in agents:
         a["came_as"] = dict(a["came_as"])
-    known = set(table) | {v.lower() for v in table.values()} | {"cli", "mcp"}
+    known = set(KNOWN_AGENT_NAMES) | set(KNOWN_AGENT_NAMES.values()) | {a for a, _ in AGENT_ENV_MARKERS} | {"cli", "mcp"}
     unknown = [a["agent"] for a in agents if a["agent"].lower() not in known]
     lines = []
     for a in agents:
         names = ", ".join(f"{n} {c}" for n, c in a["came_as"].items() if n != a["agent"])
         lines.append(f"{a['agent']}  {a['events']} events  {a['first'][:10]} .. {a['last'][:10]}" + (f"  came as: {names}" if names else ""))
     if unknown:
-        lines.append(f"NOTE no alias names these: {', '.join(unknown)}. If one is another agent's second door, "
-                     f"add it to .memory/{AGENTS_NAME}, e.g. {AGENTS_EXAMPLE}")
+        lines.append(f"NOTE not a known agent name: {', '.join(unknown)}. Each is counted as its own agent; "
+                     "if one is an agent above under another name, it is one line in KNOWN_AGENT_NAMES (pull requests welcome)")
     _emit(OrderedDict(agents=agents, unknown=unknown), as_json, lines or ["No events yet."])
     return 0
 
@@ -3945,9 +3949,8 @@ def cmd_events(args):
     if args.since is not None:
         rows = [r for r in rows if r["seq"] > args.since]
     if args.actor:
-        table = agent_aliases(root)
-        wanted = agent_name(_ACTOR_BAD.sub("", args.actor), table)
-        rows = [r for r in rows if agent_name(r.get("actor"), table) == wanted]
+        wanted = agent_name(_ACTOR_BAD.sub("", args.actor))
+        rows = [r for r in rows if agent_name(r.get("actor")) == wanted]
     if args.file:
         rows = [r for r in rows if r.get("file") == norm_path(args.file)]
     total, limit = len(rows), max(1, args.limit)

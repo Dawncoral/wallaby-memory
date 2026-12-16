@@ -278,13 +278,13 @@ class IdTests(Base):
 
 class KeyTests(Base):
     """1.5.5: key run hands a key to one command in its environment, never prints it, and records the use first."""
-    SECRET = "sk-test-" + "A1b2C3d4E5f6G7h8I9j0"
+    PLANTED = "sk-test-" + "A1b2C3d4E5f6G7h8I9j0"
     SHOW = "import os, sys; v = os.environ.get(sys.argv[1], ''); print('length', len(v)); sys.exit(int(sys.argv[2]))"
 
     def setUp(self):
         super().setUp()
         self.project()
-        self.write(".credentials/openai.txt", self.SECRET + "\n")
+        self.write(".credentials/openai.txt", self.PLANTED + "\n")
 
     def git(self, *args):
         if not shutil.which("git"):
@@ -297,17 +297,17 @@ class KeyTests(Base):
         r = self.cli("key", "run", "openai.txt", "--env", "OPENAI_API_KEY", "--purpose", "price check", "--est", "$0.01",
                      "--actor", "codex", "--", sys.executable, "-c", self.SHOW, "OPENAI_API_KEY", "3", ok=3)
         self.assertIn("length 28", r.stdout)
-        self.assertNotIn(self.SECRET, r.stdout + r.stderr)
+        self.assertNotIn(self.PLANTED, r.stdout + r.stderr)
         use = [e for e in self.events() if e["event"] == "key.use"]
         self.assertEqual([(e["ref"], e["summary"], e["actor"], e["env"], e["est"]) for e in use],
                          [("openai.txt", "price check", "codex", "OPENAI_API_KEY", "$0.01")])
-        self.assertNotIn(self.SECRET, self.read(".memory/events.jsonl"))
+        self.assertNotIn(self.PLANTED, self.read(".memory/events.jsonl"))
         self.assertIn("openai.txt  by codex  for: price check  est: $0.01", self.cli("key", "log").stdout)
         r = self.cli("key", "run", "openai.txt", "--purpose", "default name", "--", sys.executable, "-c", self.SHOW,
                      "OPENAI", "0")
         self.assertIn("length 28", r.stdout)
         self.assertEqual(self.js("key", "list")["names"], ["openai.txt"])
-        self.assertNotIn(self.SECRET, self.cli("key", "list").stdout)
+        self.assertNotIn(self.PLANTED, self.cli("key", "list").stdout)
         self.assertEqual(self.js("events", "verify")["outside"], [])
 
     def test_run_refuses_before_anything_is_recorded(self):
@@ -336,7 +336,7 @@ class KeyTests(Base):
                          ["OPENAI", "STRIPE_LIVE", "KEY_1PASSWORD", "ENV"])
         outside = tempfile.TemporaryDirectory(prefix="memory-keys-")
         self.addCleanup(outside.cleanup)
-        Path(outside.name, "deepseek").write_text(self.SECRET, encoding="utf-8")
+        Path(outside.name, "deepseek").write_text(self.PLANTED, encoding="utf-8")
         r = self.cli("key", "run", "deepseek", "--purpose", "eval", "--", sys.executable, "-c", self.SHOW, "DEEPSEEK", "0",
                      env={"WALLABY_MEMORY_KEYS": outside.name})
         self.assertIn("length 28", r.stdout)

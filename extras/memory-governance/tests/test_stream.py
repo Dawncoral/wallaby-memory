@@ -7,6 +7,7 @@ Run: python3 -m unittest tests.test_stream   (from extras/memory-governance/)
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -201,6 +202,60 @@ class IdTests(Base):
         with ThreadPoolExecutor(max_workers=8) as pool:
             got = list(pool.map(lambda _: self.cli("id", "take", "D").stdout.strip(), range(16)))
         self.assertEqual(sorted(got), [f"D-{n:03d}" for n in range(1, 17)])
+
+    def test_a_new_id_typed_into_the_text_is_refused(self):
+        """1.5.5: a new ID reaches a file only through --take or --id, so two agents counting for themselves cannot
+        write the same number, and a number someone took cannot be typed by another agent first."""
+        self.project()
+        self.assertEqual(self.js("write", "log", "keep prices in USD", "--take", "D", "--date", DAY)["id"], "D-001")
+        before = self.snapshot()
+        err = self.cli("write", "log", "D-002 · use Postgres", "--date", DAY, ok=2).stderr
+        self.assertIn("D-002 was never taken", err)
+        self.assertIn("--take D", err)
+        self.assertEqual(self.cli("write", "log", "D-009 · x", "--take", "D", "--date", DAY, ok=2).returncode, 2)
+        self.assertEqual(self.cli("write", "fact", "D-005: use Postgres", "--source", "a.md", ok=2).returncode, 2)
+        self.assertEqual(self.snapshot(), before)
+        # an ID already written is a reference; IDs later in the text and series nobody set up are not checked
+        self.cli("write", "log", "D-001 · still USD", "--date", DAY)
+        self.cli("write", "log", "chose USD, see D-001", "--date", DAY)
+        self.cli("write", "log", "PR-12 · merged", "--date", DAY)
+        # F is built in: F-1 at the front names a failure entry that does not exist
+        self.cli("write", "log", "F-1 race in the build", "--date", DAY, ok=2)
+
+    def test_an_id_from_id_take_is_written_with_id(self):
+        self.project()
+        self.assertEqual(self.cli("id", "take", "D").stdout.strip(), "D-001")
+        err = self.cli("write", "log", "D-001 · use Postgres", "--date", DAY, ok=2).stderr
+        self.assertIn("pass it as --id D-001", err)
+        out = self.js("write", "log", "use Postgres", "--id", "d-001", "--date", DAY, "--dry-run")
+        self.assertEqual((out["id"], out["files"][0]["added"][0]["text"]), ("D-001", f"- [{DAY}] D-001 · use Postgres"))
+        self.assertEqual(self.js("write", "log", "use Postgres", "--id", "D-001", "--date", DAY)["id"], "D-001")
+        self.assertIn("is already written in LOG.md", self.cli("write", "log", "again", "--id", "D-001", ok=2).stderr)
+        self.assertIn("was never taken", self.cli("write", "log", "x", "--id", "D-002", ok=2).stderr)
+        self.assertIn("not both", self.cli("write", "log", "x", "--id", "D-002", "--take", "D", ok=2).stderr)
+        self.assertEqual(self.cli("id", "take", "D").stdout.strip(), "D-002")
+        self.assertIn("leave D-002 out", self.cli("write", "log", "D-002 · x", "--id", "D-002", ok=2).stderr)
+        with self.assertRaisesRegex(mg.GovernanceError, "--id goes with"):   # batch lines reach write_entry directly
+            mg.write_entry(self.root, "failure", {"observed": "a", "expected": "b", "id": "D-002"})
+        self.assertEqual(self.js("write", "propose", "ship weekly", "--source", "a.md", "--take", "D")["id"], "D-003")
+
+    def test_audit_notes_an_id_written_above_the_counter(self):
+        self.project()
+        self.cli("id", "take", "D")
+        self.assertNotIn("typed by hand", self.cli("id", "audit").stdout)
+        with open(self.root / "LOG.md", "a", encoding="utf-8") as f:
+            f.write("- [2026-11-02] D-040 · written by hand\n")
+        out = self.cli("id", "audit")
+        self.assertEqual(out.returncode, 0)
+        self.assertIn("typed by hand rather than taken (the next take skips past it): D-040", out.stdout)
+        self.assertEqual(self.cli("id", "take", "D").stdout.strip(), "D-041")
+        self.assertNotIn("typed by hand", self.cli("id", "audit").stdout)
+
+    def test_without_memory_dir_ids_typed_by_hand_are_left_alone(self):
+        self.project()
+        shutil.rmtree(self.root / ".memory")
+        self.cli("write", "log", "D-007 · no ID system here", "--date", DAY)
+        self.assertIn("--id needs .memory/", self.cli("write", "log", "x", "--id", "D-001", ok=2).stderr)
 
     def test_a_lock_left_by_a_dead_run_is_removed(self):
         self.project()

@@ -4025,6 +4025,88 @@ def unused_ids(root: Path):
     return [ref for ref in old if ref not in blob]
 
 
+# 1.5.5: a new ID reaches a memory file only through the tool, with --take (take the next one now) or --id (one that
+# id take returned). An ID typed at the front of the text is refused unless the files already hold it, which makes it
+# a reference to an existing entry. Before, two agents that read the files and both wrote "the next number" wrote the
+# same ID, and a number someone had taken but not yet written could be typed by another agent first.
+HEAD_ID_RE = re.compile(r"^\s*([A-Z]{1,4})-(\d{1,9})(?![0-9])")
+ID_TEXT_FACES = ("log", "now", "close", "propose", "fact")
+
+
+def _known_series(root: Path):
+    return set(DEFAULT_SERIES) | set(load_ids(root)["series"])
+
+
+def id_written_in(root: Path, series: str, number: int):
+    """The first memory file that already holds this ID (comments and code blocks aside), else None."""
+    rx = re.compile(r"(?<![A-Za-z0-9-])" + re.escape(series) + r"-0*" + str(number) + r"(?![0-9])")
+    for p, markdown in id_home_files(root):
+        try:
+            text = p.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if rx.search(_visible_text(text) if markdown else text):
+            try:
+                return p.relative_to(root).as_posix()
+            except ValueError:
+                return p.name
+    return None
+
+
+def _taken(root: Path):
+    out = set()
+    for r in read_events(root):
+        m = r.get("event") == "id.take" and re.fullmatch(r"([A-Z]{1,4})-(\d{1,9})", str(r.get("ref") or ""))
+        if m:
+            out.add((m.group(1), int(m.group(2))))
+    return out
+
+
+def check_new_id(root: Path, face: str, a):
+    """The --id to write with, checked, or None. Refuses a new ID typed at the front of the text."""
+    given, take = str(a.get("id") or "").strip().upper(), a.get("take")
+    if given and face not in ID_TEXT_FACES:
+        raise GovernanceError(f"--id goes with {', '.join(ID_TEXT_FACES)}")
+    if not memory_dir(root).is_dir():
+        if given:
+            raise GovernanceError("--id needs .memory/ (run init): only an ID that id take returned can be used")
+        return None
+    if given and take:
+        raise GovernanceError("give --take or --id, not both")
+    taken, key = None, None
+    if given:
+        m = re.fullmatch(r"([A-Z]{1,4})-(\d{1,9})", given)
+        if not m:
+            raise GovernanceError("--id is an ID that id take returned, for example D-004")
+        key, taken = (m.group(1), int(m.group(2))), _taken(root)
+        if key not in taken:
+            raise GovernanceError(f"{given} was never taken; use --take {key[0]}, or run id take {key[0]} and pass the ID it returns")
+        where = id_written_in(root, *key)
+        if where:
+            raise GovernanceError(f"{given} is already written in {where}; use --take {key[0]} for a new one")
+    h = HEAD_ID_RE.match(one_line(a.get("text")) if face in ID_TEXT_FACES else "")
+    if h and h.group(1) in _known_series(root):
+        series, number, ident = h.group(1), int(h.group(2)), h.group(0).strip()
+        if not id_written_in(root, series, number):
+            if (series, number) == key or take:
+                raise GovernanceError(f"leave {ident} out of the text: {'--id' if key else '--take'} puts the ID in front")
+            if (series, number) in (taken if taken is not None else _taken(root)):
+                raise GovernanceError(f"{ident} was taken and is not written yet: pass it as --id {ident} and leave it out of the text")
+            raise GovernanceError(f"{ident} was never taken, so it may be another agent's next number. Leave it out of the "
+                                  f"text and add --take {series}: the tool takes the next free {series} ID and puts it in front")
+    return given or None
+
+
+def hand_typed_ids(root: Path):
+    """Per series with a counter, the highest ID written above it: typed by hand instead of taken."""
+    out = []
+    for s, cfg in load_ids(root)["series"].items():
+        high = highest_in_use(root, s)
+        if high >= int(cfg.get("next", 1)):
+            out.append(f"{s}-{high:0{int(cfg.get('width', 3))}d}")
+    return out
+
+
 def cmd_id(args):
     root = Path(args.target).resolve()
     if args.action == "take":
@@ -4048,14 +4130,18 @@ def cmd_id(args):
     repeated = Counter(r.get("receipt") for r in read_receipts(root) if r.get("type") == "impact")
     legacy = sorted(k for k, n in repeated.items() if k and n > 1)
     unused = unused_ids(root)
+    by_hand = hand_typed_ids(root)
     lines = [f"DUPLICATE {d}" for d in dupes]
     if legacy:
         lines.append(f"NOTE {len(legacy)} receipt ID(s) were issued more than once by 1.4.0 to 1.4.2 and stay as they are: "
                      + ", ".join(legacy[:5]) + "; new receipts start above them")
     if unused:
         lines.append(f"NOTE taken more than {UNUSED_ID_DAYS} days ago and not written anywhere: " + ", ".join(unused[:10]))
+    if by_hand:
+        lines.append("NOTE written above the counter, so typed by hand rather than taken (the next take skips past it): "
+                     + ", ".join(by_hand))
     lines.append("IDS OK" if not dupes else f"IDS FINDINGS {len(dupes)}")
-    _emit(OrderedDict(duplicates=dupes, repeated_receipts=legacy, unused=unused), args.json, lines)
+    _emit(OrderedDict(duplicates=dupes, repeated_receipts=legacy, unused=unused, typed_by_hand=by_hand), args.json, lines)
     return 1 if dupes else 0
 
 
@@ -4521,7 +4607,7 @@ def _build(root: Path, face: str, a, day: str, ident):
                 return f"already in {rel}: nothing added"
         origin = re.sub(r"[^A-Za-z0-9_.:-]", "", str(a.get("origin") or ""))[:64]
         ed = Edit(root, "PROPOSALS.md", header=PROPOSALS_HEADER)
-        ed.add(len(ed.lines), [f"- [{day}] {text} — source: {source} (proposed" + (f" · from {origin}" if origin else "") + ")"])
+        ed.add(len(ed.lines), [f"- [{day}] {tag}{text} — source: {source} (proposed" + (f" · from {origin}" if origin else "") + ")"])
         return [ed]
     if face in ("promote", "reject"):
         match = one_line(a.get("match"), 200).lower()
@@ -4691,12 +4777,15 @@ def write_entry(root: Path, face: str, a, actor=None, dry_run=False):
     if lock:
         lock.__enter__()
     try:
-        placeholder = f"{_series_name(series)}-?" if series else None
+        given = check_new_id(root, face, a)                      # inside the lock: no other write lands in between
+        placeholder = given or (f"{_series_name(series)}-?" if series else None)
         edits = _build(root, face, a, day, placeholder)          # every error surfaces before an ID is taken
         if isinstance(edits, str):
             result["skipped"] = edits
             return result
-        if series and not dry_run:
+        if given:
+            result["id"] = given
+        elif series and not dry_run:
             result["id"] = take_id(root, series, actor=actor, record=False)
             edits = _build(root, face, a, day, result["id"])
         elif series:
@@ -4786,7 +4875,7 @@ def cmd_write(args):
                 raise GovernanceError(f"batch line {n} ({face}): {e}; {len(results)} entry(ies) before it were written")
         _emit(results, args.json, [ln for r in results for ln in write_lines(r)] or ["Nothing to write."])
         return 0
-    keys = ("text", "source", "pointer", "match", "reason", "section", "file", "date", "take", "origin", "path", "update", "goal",
+    keys = ("text", "source", "pointer", "match", "reason", "section", "file", "date", "take", "id", "origin", "path", "update", "goal",
             "domain", "files",
             "entry", "form", "triggers", "state", "call", "job", "keywords", "details", "area", "kind", "trigger",
             "observed", "expected", "root_cause", "fix", "check")
@@ -6081,22 +6170,23 @@ def build_parser():
         return fp
 
     day, take = "YYYY-MM-DD; defaults to today", "take the next ID of this series and put it in front, e.g. D"
+    ident = "put an ID that id take returned in front, e.g. D-004; a new ID typed into the text is refused"
     goal = "the goal or value this serves, e.g. G1 (must be listed under Goals in MEMORY.md)"
     dom = "the domain this belongs to, e.g. growth; several: a,b; none of them: none (asked for only when the project has domains)"
     files = "the files the work changed, comma-separated; they also decide the domain when --domain is not given"
     face("log", "LOG.md: one dated line on top of its month", text="what happened",
          source='a pointer, or who says so; the user\'s exact words as user: "..." (add (answering "...") when they picked your option)',
-         date=day, take=take, goal=goal, domain=dom, files=files)
+         date=day, take=take, id=ident, goal=goal, domain=dom, files=files)
     face("now", "NOW.md: one dated line under In flight", text="the item that moved",
-         pointer="where the detail lives (required)", section="a heading other than In flight", date=day, take=take, goal=goal,
-         domain=dom, files=files)
+         pointer="where the detail lives (required)", section="a heading other than In flight", date=day, take=take, id=ident,
+         goal=goal, domain=dom, files=files)
     face("close", "finish tracked work in one action: the NOW.md line leaves, LOG.md gets the entry", text="what happened",
          match="words from the NOW.md line (required)",
          pointer="the evidence (required): a path, a commit, a link, an ID, or the user's words in quotes",
-         date=day, take=take, goal=goal, domain=dom, files=files)
+         date=day, take=take, id=ident, goal=goal, domain=dom, files=files)
     face("propose", "PROPOSALS.md: queue a fact for a person to approve", text="the fact",
          source='where it comes from (required); the user\'s exact words as user: "..."',
-         origin="the work that produced it, e.g. a task id, or harvest", date=day)
+         origin="the work that produced it, e.g. a task id, or harvest", date=day, take=take, id=ident)
     face("promote", "move one approved proposal from PROPOSALS.md into MEMORY.md",
          match="words from the proposal (required)", section="the MEMORY.md heading to put it under",
          file="a MEMORY/ topic file instead of MEMORY.md")
@@ -6106,7 +6196,7 @@ def build_parser():
          match="words from the line (required)", file="another file than PROFILE.md", source="the user's words", date=day)
     face("fact", "MEMORY.md: one dated, sourced line", text="the fact",
          source='where it comes from (required); the user\'s exact words as user: "..."',
-         section="the heading to put it under", file="a MEMORY/ topic file instead of MEMORY.md", date=day, take=take)
+         section="the heading to put it under", file="a MEMORY/ topic file instead of MEMORY.md", date=day, take=take, id=ident)
     face("index", "INDEX.md: register a file", text="what the file is, in a few words", path="the file (required)",
          section="the heading whose table gets the row", update="replace the note of a file that is already registered")
     face("capability", "CAPABILITIES.md: register a script, skill, template, or job", text="its name",

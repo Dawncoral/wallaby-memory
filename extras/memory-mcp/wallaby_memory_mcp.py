@@ -660,9 +660,9 @@ KNOWN_SCRIPT_HASHES = frozenset("""
 40d4a1acffa69c36 4170687e7cbe3bf1 4205cc1906d71f72 430fcdf6507114ab 4337160f6941d35d 493c5fece0628aa9
 52a3b81dffcb055c 53107b4cb8ccf4a9 550383e0a7a01fd6 574a4fb46239ff03 5e6c42d7974a1f49 5f7acc7d53fe6568
 6371ec1b4262f9af 64b634e19068c0b6 6ba3550ca1b3a0e6 6d387d824dddcdb4 6d726fe479ada601 6f1ebc0b01180f17
-79b8f4041aa2c167 7b232791aeb2ec2e 83074e2b8c10ca2e 840309163126de0e 855c515ac680110d 882185ab65fd1d3a
-894124a070c1badd 8c9f074c640fdde5 958d2459581bc40a 9ad3687433589900 9b20e560b9ba2f0e a38bca5772f3c70a
-a44bd134e8c7ebdd a7b6bec50c564132 a81c5c25685e7360 ae4092b5b577fff0 b00987b7c1a0824f b19d50153da2eea0
+79b8f4041aa2c167 7b232791aeb2ec2e 83074e2b8c10ca2e 840309163126de0e 855c515ac680110d 894124a070c1badd
+8c9f074c640fdde5 958d2459581bc40a 9ad3687433589900 9b20e560b9ba2f0e a38bca5772f3c70a a44bd134e8c7ebdd
+a63b44b1529fbc88 a7b6bec50c564132 a81c5c25685e7360 ae4092b5b577fff0 b00987b7c1a0824f b19d50153da2eea0
 c1383d78505b3ee6 c6e5ab87fdc4959c c78ffea5b2ea80e2 c9746205689e5213 cfbec45adf75522b d168e2c84af9ac49
 d2c684dc45994eb8 d7f8fc1908c87af7 daee09830ba4b3fd dfa7753db78c7d50 e0abeaf7accafaa0 e0e0e8b4d8ba1751
 e264dd11d597d1cb eb01f0ffa61a42dc ec3b6daea79a8feb ef9273b4fb5f7d6e f3b28145eead4302 fcb2ac9a26699aee
@@ -1630,6 +1630,24 @@ def t_section(mem, args):
     return head + "\n" + "\n".join(kept), False
 
 
+# 1.5.5: a new ID comes from the CLI, never from the agent's own count. take names a series (D for decisions); the CLI
+# takes the next free ID of it under a lock and puts it in front. A new ID typed into the text is refused by the CLI.
+TAKE_DOC = {"type": "string", "description": "a series, e.g. D: the next free ID goes in front"}
+
+
+def take_args(args):
+    """(["--take=D"], None), ([], None) without take, or (None, error)."""
+    take = str(args.get("take") or "").strip().upper()
+    if not take:
+        return [], None
+    if not re.fullmatch(r"[A-Z]{1,4}", take):
+        return None, "take is a series of one to four capital letters, for example D."
+    return ["--take=" + take], None
+
+
+NO_TAKE = "take needs the governance CLI and .memory/, which hand out IDs under a lock. Nothing was written."
+
+
 def t_propose(mem, args):
     fact = redact(one_line(args.get("fact")))
     source = redact(one_line(args.get("source"), 200))
@@ -1642,9 +1660,15 @@ def t_propose(mem, args):
         if any(low == x["text"].split(" — source:")[0].strip().lower() for x in mem.lines(key)):
             return f"Already in {FILES[key]}: nothing added.", False
     origin = re.sub(r"[^A-Za-z0-9_.:-]", "", ORIGIN)[:64]
-    res, err = cli_write(mem, ["propose", "--text=" + fact, "--source=" + source] + (["--origin=" + origin] if origin else []))
+    take, err = take_args(args)
     if err:
         return err, True
+    res, err = cli_write(mem, ["propose", "--text=" + fact, "--source=" + source] + (["--origin=" + origin] if origin else [])
+                         + take)
+    if err:
+        return err, True
+    if res is None and take:
+        return NO_TAKE, True
     if res is not None:
         if res.get("skipped"):
             return res["skipped"][:1].upper() + res["skipped"][1:] + ".", False
@@ -1662,9 +1686,14 @@ def t_note(mem, args):
     if not text:
         return "text is empty.", True
     who = redact(one_line(args.get("source") or "agent", 80))
-    res, err = cli_write(mem, ["log", "--text=" + text, "--source=" + who])
+    take, err = take_args(args)
     if err:
         return err, True
+    res, err = cli_write(mem, ["log", "--text=" + text, "--source=" + who] + take)
+    if err:
+        return err, True
+    if res is None and take:
+        return NO_TAKE, True
     if res is not None:
         return f"Logged in LOG.md:\n{written_line(res)}", False
     d, month = today()
@@ -1873,10 +1902,12 @@ TOOLS = {
                        "required": ["query"]}),
     "memory_propose": (t_propose, "Propose a new durable fact or rule. It is queued in PROPOSALS.md for a person to approve; it does not become memory by itself.",
                        {"type": "object", "properties": {"fact": {"type": "string", "description": "one line, the fact itself"},
-                                                         "source": {"type": "string", "description": "where it comes from: a path, a commit, the user's words"}},
+                                                         "source": {"type": "string", "description": "where it comes from: a path, a commit, the user's words"},
+                                                         "take": TAKE_DOC},
                         "required": ["fact", "source"]}),
     "memory_note": (t_note, "Note something that happened (\"note this\"): one dated line on top of this month in LOG.md.",
-                    {"type": "object", "properties": {"text": {"type": "string"}, "source": {"type": "string"}}, "required": ["text"]}),
+                    {"type": "object", "properties": {"text": {"type": "string"}, "source": {"type": "string"}, "take": TAKE_DOC},
+                     "required": ["text"]}),
     "memory_now": (t_now, "Tracked work moved: add one dated line under 'In flight' in NOW.md, with a pointer to the detail.",
                    {"type": "object", "properties": {"item": {"type": "string"}, "pointer": {"type": "string"}}, "required": ["item", "pointer"]}),
     "memory_close": (t_close, "Work in NOW.md finished: its line leaves NOW.md and LOG.md gets the entry, in one action.",

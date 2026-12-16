@@ -402,7 +402,7 @@ Every form works the same way:
 - Before it writes, it checks that every existing line is still there, byte for byte and in order. The only lines that leave are the ones `close`, `promote`, `reject`, and `index --update` are asked to move or replace.
 - It keeps the file's line endings.
 - `--dry-run` prints the line and where it would go. `--json` prints the result for tools.
-- `--take D` puts the next ID of a series in front of the line, as in `- [2026-11-10] D-001 · Keep prices in USD`.
+- `--take D` puts the next ID of a series in front of the line, as in `- [2026-11-10] D-001 · Keep prices in USD`. `--id D-004` puts an ID that `id take` returned there instead. A new ID typed at the start of the text is refused; see [Take an ID](#take-an-id).
 
 `write batch --file entries.jsonl` writes several entries. Each line is a JSON object with a `"face"` key that names the form, plus that form's options. It stops at the first entry that fails and says how many were written.
 
@@ -441,7 +441,9 @@ A series is one to four capital letters. Five are built in: `R` for receipts, `C
 
 `take` returns the next free ID and records it. The number is above the counter in `.memory/ids.json`. It is also above every number of that series already written in MEMORY.md, NOW.md, LOG.md and its volumes, PROPOSALS.md, FAILURES.md, and the pack's own records. Examples inside comments and code blocks do not count. Two agents that ask at the same moment get different numbers: a lock file makes them take turns, and a lock left by a run that died is removed after two minutes.
 
-`audit` exits 1 when a contradiction, premise, or failure ID is defined twice. It also notes receipt IDs that 1.4.0 to 1.4.2 issued more than once, and IDs taken more than seven days ago that no file mentions.
+New in 1.5.5: `write` refuses a new ID typed at the start of the text. If two agents each count for themselves, both write the same next number. An agent can also type a number someone else has taken and not yet written. The forms that take text (`log`, `now`, `close`, `propose`, `fact`) therefore accept a new ID only two ways. `--take D` takes it and writes it in one step. `--id D-004` writes one that `id take` returned and nobody has written yet. An ID the files already hold is a reference and goes through. The check reads only the start of the text, and only for the five built-in series and the ones in `.memory/ids.json`. A project without `.memory/` has no IDs to check.
+
+`audit` exits 1 when a contradiction, premise, or failure ID is defined twice. It also notes receipt IDs that 1.4.0 to 1.4.2 issued more than once, and IDs taken more than seven days ago that no file mentions. From 1.5.5 it also names the highest ID written above its series' counter. Nobody took that number, so someone typed it by hand.
 
 ## Harvest the user's own words
 

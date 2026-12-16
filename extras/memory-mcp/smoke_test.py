@@ -735,6 +735,9 @@ def chinese_checks():
               and "[REDACTED]" in log, log)
         text, err = s.tool("memory_close", match="定价页", text="定价页改版上线", pointer="docs/p.md")
         check("close: without .memory/ it says what to do instead", err and "memory_note" in text, text)
+        text, err = s.tool("memory_note", text="Use Postgres", take="D")
+        check("note: take without .memory/ writes nothing and says why", err and "lock" in text
+              and "Use Postgres" not in open(os.path.join(proj, "LOG.md"), encoding="utf-8").read(), text)
         text, _ = s.tool("memory_locate", query="导出 PDF")
         check("locate: no widening unless asked", "[fewer words]" not in text, text[:300])
         s.close()
@@ -771,6 +774,19 @@ def chinese_checks():
               not err and text.startswith("Closed:") and "定价页改版" not in now.split("## 最近")[0]
               and "定价页改版上线 → LOG.md" in now.split("## 最近")[1] and "定价页改版上线" in log
               and "docs/p.md" in log, (text, now, log[-300:]))
+        # 1.5.5: a new ID comes from the CLI's counter, never from the agent's own count
+        text, err = s.tool("memory_note", text="Use Postgres for orders", take="D")
+        check("note: take puts the next free ID in front", not err and "D-001 · Use Postgres" in text, text)
+        text, err = s.tool("memory_note", text="D-002 · Use Redis for sessions")
+        log = open(os.path.join(gp, "LOG.md"), encoding="utf-8").read()
+        check("note: a new ID typed into the text is refused and nothing is written",
+              err and "never taken" in text and "take" in text and "Use Redis" not in log, text)
+        text, err = s.tool("memory_note", text="D-001 · still on Postgres")
+        check("note: an ID already written is a reference and goes through", not err and "D-001 · still" in text, text)
+        text, err = s.tool("memory_propose", fact="Orders stay in Postgres", source="docs/p.md", take="D")
+        check("propose: take works there too", not err and "D-002 · Orders stay" in text, text)
+        text, err = s.tool("memory_note", text="x", take="d1")
+        check("note: a take that is not a series is refused", err and "capital letters" in text, text)
         s.close()
     finally:
         shutil.rmtree(base, ignore_errors=True)
@@ -1008,8 +1024,9 @@ def main():
             s4 = Server(st)
             s4.call("initialize", {"protocolVersion": "2024-11-05"})
             raw = json.dumps(s4.call("tools/list")["result"])
-            # 1.5.5 raised it from 4,274 for memory_close (446 bytes) and the query wording in memory_locate (82)
-            check("tool descriptions stay within 4,820 bytes", len(raw.encode()) <= 4820, len(raw.encode()))
+            # 1.5.5 raised it from 4,274 for memory_close (446 bytes), the query wording in memory_locate (82), and take
+            # on memory_note and memory_propose (190)
+            check("tool descriptions stay within 5,010 bytes", len(raw.encode()) <= 5010, len(raw.encode()))
             text, err = s4.tool("memory_locate", query="pricing")
             state = text.split("Latest state", 1)[-1]
             check("locate: index row and latest state by source",

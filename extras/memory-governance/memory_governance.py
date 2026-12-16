@@ -3688,6 +3688,58 @@ def resolve_actor(value=None):
     return _ACTOR_BAD.sub("", raw)[:64] or "cli"
 
 
+# Who is who. One agent reaches the memory through more than one door: its MCP client sends one name
+# in `initialize`, a script passes another with --actor. The log keeps one name per agent and the name
+# that came in as `via`. The names below are the ones these clients sent in our own logs; add a line
+# for a client you use (a pull request is welcome), or name your own in .memory/agents.json.
+AGENTS_NAME = "agents.json"
+KNOWN_AGENT_NAMES = OrderedDict([
+    ("claude-code", "claude"),
+    ("codex-mcp-client", "codex"),
+    ("kimi-code", "kimi"),
+    ("dsh-mcp-client", "dsh"),
+    ("antigravity-client", "antigravity"),
+])
+AGENTS_EXAMPLE = '{"version": 1, "agents": {"claude": ["claude-code", "claude-desktop"]}}'
+
+
+def agent_aliases(root=None):
+    """Lower-case name -> agent name: the names above, then .memory/agents.json, which wins."""
+    table = OrderedDict((k.lower(), v) for k, v in KNOWN_AGENT_NAMES.items())
+    path = config_path(root, AGENTS_NAME) if root is not None else None
+    if path is None or not path.is_file():
+        return table
+    data = load_json(path)
+    agents = data.get("agents") if isinstance(data, dict) and data.get("version") == 1 else None
+    if not isinstance(agents, dict):
+        raise GovernanceError(f".memory/{AGENTS_NAME} needs version=1 and an agents object, e.g. {AGENTS_EXAMPLE}")
+    for name, names in agents.items():
+        agent = _ACTOR_BAD.sub("", str(name))[:64]
+        if not agent or not isinstance(names, list):
+            raise GovernanceError(f".memory/{AGENTS_NAME}: {name!r} needs a list of the other names it goes by, e.g. {AGENTS_EXAMPLE}")
+        table[agent.lower()] = agent
+        for other in names:
+            other = _ACTOR_BAD.sub("", str(other))[:64].lower()
+            if other:
+                table[other] = agent
+    return table
+
+
+def agent_name(name, table):
+    return table.get(str(name).lower(), name) if name else name
+
+
+def _agent_table_for_write(root):
+    """A broken agents.json must not stop a write: fall back to the built-in names and say so once."""
+    try:
+        return agent_aliases(root)
+    except GovernanceError as e:
+        if not getattr(_agent_table_for_write, "warned", False):
+            print(f"WARNING {e}; using the built-in names", file=sys.stderr)
+            _agent_table_for_write.warned = True
+        return agent_aliases(None)
+
+
 def events_path(root: Path):
     return config_path(root, EVENTS_NAME)
 
@@ -3729,7 +3781,11 @@ def record_event(root: Path, event: str, actor=None, file=None, summary="", ref=
             except (KeyError, TypeError, ValueError):
                 raise GovernanceError(".memory/events.jsonl does not end with a valid event; run events verify")
             prev = sha256_text(last)[:16]
-        row = OrderedDict(seq=seq, ts=now_iso(), actor=resolve_actor(actor), event=event)
+        came_as = resolve_actor(actor)
+        who = agent_name(came_as, _agent_table_for_write(root))
+        row = OrderedDict(seq=seq, ts=now_iso(), actor=who, event=event)
+        if who != came_as:
+            row["via"] = came_as
         if file:
             row["file"] = norm_path(file)
             try:
@@ -3829,6 +3885,36 @@ def events_lines(status):
     return out
 
 
+def events_who(root: Path, as_json=False):
+    """Each agent in the log under one name: how many events, first and last seen, the names it came in as.
+    Events written before agents.json named an alias count under the agent too; the log itself is not rewritten."""
+    table = agent_aliases(root)
+    seen = OrderedDict()
+    for r in read_events(root):
+        if r.get("_bad") or not r.get("actor"):
+            continue
+        came_as = r.get("via") or r["actor"]
+        who = agent_name(r["actor"], table)
+        a = seen.setdefault(who, OrderedDict(agent=who, events=0, first=r.get("ts", ""), last="", came_as=OrderedDict()))
+        a["events"] += 1
+        a["last"] = r.get("ts", "")
+        a["came_as"][came_as] = a["came_as"].get(came_as, 0) + 1
+    agents = sorted(seen.values(), key=lambda a: -a["events"])
+    for a in agents:
+        a["came_as"] = dict(a["came_as"])
+    known = set(table) | {v.lower() for v in table.values()} | {"cli", "mcp"}
+    unknown = [a["agent"] for a in agents if a["agent"].lower() not in known]
+    lines = []
+    for a in agents:
+        names = ", ".join(f"{n} {c}" for n, c in a["came_as"].items() if n != a["agent"])
+        lines.append(f"{a['agent']}  {a['events']} events  {a['first'][:10]} .. {a['last'][:10]}" + (f"  came as: {names}" if names else ""))
+    if unknown:
+        lines.append(f"NOTE no alias names these: {', '.join(unknown)}. If one is another agent's second door, "
+                     f"add it to .memory/{AGENTS_NAME}, e.g. {AGENTS_EXAMPLE}")
+    _emit(OrderedDict(agents=agents, unknown=unknown), as_json, lines or ["No events yet."])
+    return 0
+
+
 def cmd_events(args):
     root = Path(args.target).resolve()
     if args.action == "verify":
@@ -3853,11 +3939,15 @@ def cmd_events(args):
         _emit([{"seq": r["seq"], "file": r["file"]} for r in rows], args.json,
               [f"ADOPTED seq={r['seq']} {r['file']}" for r in rows] or ["Nothing to adopt: every logged file matches its last event."])
         return 0
+    if args.action == "who":
+        return events_who(root, args.json)
     rows = [r for r in read_events(root) if not r.get("_bad")]
     if args.since is not None:
         rows = [r for r in rows if r["seq"] > args.since]
     if args.actor:
-        rows = [r for r in rows if r.get("actor") == args.actor]
+        table = agent_aliases(root)
+        wanted = agent_name(_ACTOR_BAD.sub("", args.actor), table)
+        rows = [r for r in rows if agent_name(r.get("actor"), table) == wanted]
     if args.file:
         rows = [r for r in rows if r.get("file") == norm_path(args.file)]
     total, limit = len(rows), max(1, args.limit)
@@ -6107,7 +6197,7 @@ HELP_EXAMPLES = {
     "map": f"{_RUN} map sync",
     "rules": f"{_RUN} rules sync --check",
     "split": f"{_RUN} split volume plan --file LOG.md",
-    "events": f"{_RUN} events list",
+    "events": f"{_RUN} events list   |   {_RUN} events who",
     "domain": f"{_RUN} domain of --paths apps/web/app.js --recent   |   {_RUN} split domain propose",
     "id": f"{_RUN} id take D",
     "key": f'{_RUN} key run openai.txt --env OPENAI_API_KEY --purpose "price check" -- python3 check.py',
@@ -6270,10 +6360,10 @@ def build_parser():
     dom_p.add_argument("--limit", type=int, help="recent: how many lines; default from the registry (15)")
     dom_p.add_argument("--today", help="YYYY-MM-DD; defaults to today")
     dom_p.add_argument("--json", action="store_true")
-    events = sub.add_parser("events", help="the log of what the CLI wrote: list, verify, adopt")
-    events.add_argument("action", choices=["list", "verify", "adopt"], nargs="?", default="list")
+    events = sub.add_parser("events", help="the log of what the CLI wrote: list, verify, adopt, who")
+    events.add_argument("action", choices=["list", "verify", "adopt", "who"], nargs="?", default="list")
     events.add_argument("--since", type=int, help="list events after this seq, oldest first")
-    events.add_argument("--actor", help="list: only this actor; adopt: who records the change")
+    events.add_argument("--actor", help="list: only this agent, under any name it came in as; adopt: who records the change")
     events.add_argument("--file", help="list: only events for this file")
     events.add_argument("--limit", type=int, default=20)
     events.add_argument("--note", help="adopt: why the file changed outside the write command")

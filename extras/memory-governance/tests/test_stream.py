@@ -103,7 +103,8 @@ class EventTests(Base):
         self.cli("write", "log", "third", "--date", DAY)
         rows = self.events()
         self.assertEqual([r["seq"] for r in rows], [1, 2, 3])
-        self.assertEqual([r["actor"] for r in rows], ["claude-code", "kimirm-rf", "cli"])
+        self.assertEqual([r["actor"] for r in rows], ["claude", "kimirm-rf", "cli"])
+        self.assertEqual([r.get("via") for r in rows], ["claude-code", None, None])
         self.assertEqual(rows[2]["sha256"], sha(self.root / "LOG.md"))
         self.assertEqual(rows[0]["prev"], "")
         lines = (self.root / ".memory/events.jsonl").read_text(encoding="utf-8").splitlines()
@@ -158,6 +159,52 @@ class EventTests(Base):
         self.assertEqual(self.js("events", "verify")["outside"], [])
         kinds = {r["event"] for r in self.events()}
         self.assertTrue({"write.log", "map.sync", "split.volume", "split.volume.rollback"} <= kinds, kinds)
+
+
+class AgentTests(Base):
+    """One agent, one name: client names map to the agent, the name it came in as stays in via."""
+
+    def test_a_client_name_is_logged_under_its_agent(self):
+        self.project()
+        self.cli("write", "log", "by mcp", "--date", DAY, "--actor", "Claude-Code")
+        self.cli("write", "log", "by script", "--date", DAY, "--actor", "claude")
+        self.cli("write", "log", "someone new", "--date", DAY, "--actor", "my-bot")
+        rows = self.events()
+        self.assertEqual([(r["actor"], r.get("via")) for r in rows],
+                         [("claude", "Claude-Code"), ("claude", None), ("my-bot", None)])
+        who = self.js("events", "who")
+        self.assertEqual([(a["agent"], a["events"]) for a in who["agents"]], [("claude", 2), ("my-bot", 1)])
+        self.assertEqual(who["agents"][0]["came_as"], {"Claude-Code": 1, "claude": 1})
+        self.assertEqual(who["unknown"], ["my-bot"])
+        self.assertIn("NOTE no alias names these: my-bot", self.cli("events", "who").stdout)
+        self.assertEqual(self.cli("events", "verify").stdout.strip().splitlines()[-1], "EVENTS OK")
+
+    def test_agents_json_names_more_doors_and_covers_older_events(self):
+        self.project()
+        self.cli("write", "log", "before the alias", "--date", DAY, "--actor", "my-bot")
+        log_before = (self.root / ".memory/events.jsonl").read_bytes()
+        self.write(".memory/agents.json", json.dumps({"version": 1, "agents": {"claude": ["my-bot"], "ops": ["claude-code"]}}))
+        self.cli("write", "log", "after the alias", "--date", DAY, "--actor", "my-bot")
+        self.cli("write", "log", "renamed door", "--date", DAY, "--actor", "claude-code")
+        rows = self.events()
+        self.assertEqual([(r["actor"], r.get("via")) for r in rows],
+                         [("my-bot", None), ("claude", "my-bot"), ("ops", "claude-code")])
+        self.assertTrue((self.root / ".memory/events.jsonl").read_bytes().startswith(log_before))
+        who = self.js("events", "who")
+        self.assertEqual([(a["agent"], a["events"]) for a in who["agents"]], [("claude", 2), ("ops", 1)])
+        self.assertEqual(who["unknown"], [])
+        listed = self.js("events", "list", "--actor", "my-bot")["events"]
+        self.assertEqual([e["seq"] for e in listed], [1, 2])
+
+    def test_a_broken_agents_json_never_stops_a_write(self):
+        self.project()
+        self.write(".memory/agents.json", '{"version": 1, "agents": {"claude": "claude-code"}}')
+        r = self.cli("write", "log", "still written", "--date", DAY, "--actor", "claude-code")
+        self.assertIn("needs a list of the other names", r.stderr)
+        self.assertEqual((self.events()[-1]["actor"], self.events()[-1]["via"]), ("claude", "claude-code"))
+        self.assertIn("needs a list of the other names", self.cli("events", "who", ok=2).stderr)
+        self.write(".memory/agents.json", "[1]")
+        self.assertIn("needs version=1", self.cli("events", "who", ok=2).stderr)
 
 
 class IdTests(Base):
@@ -669,7 +716,7 @@ class LoopTests(Base):
         self.assertIn("already verified", self.cli("verify", "--receipt", rid).stdout)
         self.assertEqual(self.cli("verify").stdout.strip(), "No pending receipts.")
         kinds = [(e["event"], e.get("ref"), e["actor"]) for e in self.events() if e["event"].startswith("receipt")]
-        self.assertEqual(kinds, [("receipt.open", rid, "claude-code"), ("receipt.verify", rid, "claude-code")])
+        self.assertEqual(kinds, [("receipt.open", rid, "claude"), ("receipt.verify", rid, "claude")])
         doctor = self.cli("doctor", ok=1).stdout       # red only for P-002, which this change never touched
         self.assertIn("RECEIPTS pending=0", doctor)
         self.assertIn("P-002 P1 FAILING", doctor)

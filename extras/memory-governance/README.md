@@ -414,15 +414,18 @@ In a project without `.memory/`, `write` still edits the file and skips the even
 python3 scripts/memory_governance.py events
 python3 scripts/memory_governance.py events list --since 41
 python3 scripts/memory_governance.py events verify
+python3 scripts/memory_governance.py events who
 ```
 
 `.memory/events.jsonl` gets one line for each write, receipt, contradiction, split, map sync, rules sync, and ID:
 
 ```json
-{"seq": 42, "ts": "2026-11-10T13:38:25+00:00", "actor": "claude-code", "event": "write.log", "file": "LOG.md", "sha256": "9d1c…", "summary": "- [2026-11-10] Shipped the pricing page — docs/pricing.md", "prev": "3f6c1d0a9b2e4c57"}
+{"seq": 42, "ts": "2026-11-10T13:38:25+00:00", "actor": "claude", "event": "write.log", "via": "claude-code", "file": "LOG.md", "sha256": "9d1c…", "summary": "- [2026-11-10] Shipped the pricing page — docs/pricing.md", "prev": "3f6c1d0a9b2e4c57"}
 ```
 
 - `actor` is `--actor`, else the `WALLABY_MEMORY_ACTOR` environment variable, else `cli`. Set the variable once for each agent. The operating-system user name is never recorded.
+- One agent often comes in by two doors: its MCP client sends one name, a script passes another. The log keeps one name per agent and puts the name it came in as in `via`. A few client names are built in (`claude-code`, `codex-mcp-client`, `kimi-code`, `dsh-mcp-client`, `antigravity-client`). Name the rest in `.memory/agents.json`: `{"version": 1, "agents": {"claude": ["claude-code", "claude-desktop"]}}`. Your file wins over the built-in names.
+- `events who` lists each agent with its event count, the dates it was first and last seen, and the names it came in as. It flags names no alias covers, so a second door shows up. `events list --actor claude` finds the agent under any of its names, older events included. The log itself is never rewritten.
 - `seq` counts up by one. `events list --since <seq>` shows what happened after a point you noted, oldest first, so an agent can ask what changed while it worked.
 - `prev` ties each line to the one before it. `events verify` exits 1 when a line was edited, removed, or merged in from another copy.
 - `sha256` is the file's hash after the write. When a logged file changes without the CLI, `events verify` and `doctor` say so in one line and keep their exit codes. `events adopt` records the current state; add `--note` to say why.

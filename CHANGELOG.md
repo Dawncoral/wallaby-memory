@@ -3,6 +3,14 @@
 
 All notable changes to wallaby-memory, called wallaby-agent-rules before 1.5.0. This project versions by marker comment: every user-facing file carries a first-line `<!-- wallaby-agent-rules vX -->`, and the marker keeps the old name.
 
+## Unreleased
+
+- **One agent, one name in the event log.** An agent often reaches the memory by two doors: its MCP client sends one name, a script passes another with `--actor`. The log now keeps one name per agent and records the name it came in as under `via`. A few client names are built in (`claude-code`, `codex-mcp-client`, `kimi-code`, `dsh-mcp-client`, `antigravity-client`). Name the rest in `.memory/agents.json`; your file wins. A broken file never stops a write: the write uses the built-in names and prints a warning.
+- **`events who`** lists each agent with its event count, the dates it was first and last seen, and the names it came in as. It flags names no alias covers. `events list --actor` finds an agent under any of its names, older events included. The log is never rewritten.
+- If you know the name your MCP client sends, a one-line pull request to `KNOWN_AGENT_NAMES` in `extras/memory-governance/memory_governance.py` adds it for everyone.
+
+Migration: events written from now on say `claude` where they said `claude-code`, and likewise for the other built-in names. A script that filters `events.jsonl` by the old name should read `via`, or use `events list --actor`.
+
 ## 1.5.5 — 2026-12-16
 
 **Chinese text works through the memory tools, tracked work closes with checked evidence, NOW.md lets old lines go, new IDs come only from the tool, a key reaches a command without being printed, and `memory_read` brings PROFILE.md.** The Memory MCP server is now 0.5.8. These changes come from an outside test in Chinese and from comparing this repository with the memory system we use ourselves. The memory files that `init` writes are the same as in 1.5.4. The one exception is a sentence in the entry file's Closeout section.

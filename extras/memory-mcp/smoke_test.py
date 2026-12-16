@@ -722,6 +722,21 @@ def chinese_checks():
               not err and "=== PROFILE.md" in text and text.index("Ask before any deploy") < text.index("Judge line 0")
               and "commented example" not in text and "more line(s) in PROFILE.md" in text
               and text.index("=== PROFILE.md") < text.index("[status]"), text[-1800:])
+        # 1.5.5: NOW.md lines idle past 30 days leave the read and are counted; locate still finds them
+        import datetime as _dt
+        d = lambda n: (_dt.date.today() - _dt.timedelta(days=n)).isoformat()
+        _write(proj, {"NOW.md": f"# NOW.md\n\n## 进行中\n\n- [{d(2)}] Fresh work; details: a.md\n"
+                                f"- [{d(45)}] Forgotten migration; details: b.md\n\n## 最近\n\n"
+                                f"<!-- - [{d(400)}] commented example -->\n- [{d(40)}] Old pointer → LOG.md\n"})
+        text, err = s.tool("memory_read")
+        block = text.split("=== NOW.md ===")[1].split("===")[0]
+        check("read: NOW.md lines idle 30+ days are left out, counted, and the In flight one named",
+              not err and "Fresh work" in block and "Old pointer" not in block and "commented example" in block
+              and "[idle] 2 dated line(s)" in block and "In flight among them: [" + d(45) + "] Forgotten migration" in block,
+              block)
+        text, _ = s.tool("memory_locate", query="forgotten migration")
+        check("locate: an idle NOW.md line is still found", "Forgotten migration" in text, text[:400])
+        _write(proj, {"NOW.md": "# NOW.md\n\n## 进行中\n\n## 最近\n"})
         text, _ = s.tool("memory_locate", query="csv 规范")
         check("locate: full-width letters match their ASCII form", "导出规范" in text, text[:400])
         s.tool("memory_now", item="定价页改版", pointer="docs/p.md")

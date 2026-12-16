@@ -189,7 +189,7 @@ python3 scripts/memory_governance.py doctor
 
 - [`templates/`](templates/)——NOW / INDEX / LOG 模板、可选 MAP / CAPABILITIES / FAILURES / PROFILE 模板，以及健康检查与对账脚本，可直接复制。
 - [`templates/integrations/`](templates/integrations/)——每工具一张卡：入口文件、坑、30 秒自检。
-- [`extras/memory-governance/`](extras/memory-governance/)——通过一个零依赖 CLI 提供传导、前提检查、矛盾历史、验收回执、改动路由、登记审计与收敛、地图同步、记忆分裂与领域分裂、受检写入、事件日志与编号计数器。
+- [`extras/memory-governance/`](extras/memory-governance/)——通过一个零依赖 CLI 提供传导、前提检查、矛盾历史、验收回执、改动路由、登记审计与收敛、地图同步、记忆分裂与领域分裂、受检写入、事件日志、编号计数器，以及不打印密钥、把密钥交给一条命令的取用方式。
 - [`extras/memory-cli/`](extras/memory-cli/)——`uvx wallaby-memory` 和 `npx wallaby-memory` 背后的一条命令安装：记忆文件、治理 CLI、Memory MCP 服务器和项目级客户端配置一步到位，带握手自检和 `restore` 撤回。
 - [`extras/memory-mcp/`](extras/memory-mcp/)——把同一套记忆文件做成 MCP 服务器：读取、查找、提议、记日志、查能力表、为改动出路由卡；写入先脱敏，提议不进 MEMORY.md。
 - [`examples/growing-project/`](examples/growing-project/)——两个 agent 共用一个项目的记忆一个月。命令行把其中一个 agent 一直在内部改动的目录提名出来，`apply --confirm` 把它升格成领域；之后下一个要改它的 agent 调 `memory_read`，会拿到领域文档和近况。离线，一条命令。

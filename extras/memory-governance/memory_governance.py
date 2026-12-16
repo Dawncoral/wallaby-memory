@@ -5,7 +5,7 @@
 
 Zero dependencies. Python 3.9+. The scanner is read-only; only explicit init,
 impact --record, route --record, verify, contradiction mutations, map sync,
-rules sync, split, write, id take, events adopt, and doctor --record write
+rules sync, split, write, id take, key run, events adopt, and doctor --record write
 (.memory/findings.json: the findings and the day each was first seen).
 
 1.4.3 closes the loop between the registries and the memory files:
@@ -4146,6 +4146,112 @@ def cmd_id(args):
 
 
 # ---------------------------------------------------------------------------
+# 1.5.5 · key: hand a key to one command without printing it, and record each use
+# ---------------------------------------------------------------------------
+# From the authors' own memory system, where a key is taken only through one command that records which key, who, and
+# what for. A key read by hand lands in the agent's transcript and from there in summaries and memory files. `key run`
+# puts it in one command's environment and records the use in .memory/events.jsonl, the purpose but never the value.
+# It is a record and a habit, not a lock: an agent that can read files can still open the folder. A lock is the agent's
+# own permission setting that denies reads of the folder.
+
+KEYS_DIR = ".credentials"      # the folder the scanners already skip and the health check keeps out of git
+KEYS_ENV = "WALLABY_MEMORY_KEYS"
+KEY_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def keys_dir(root: Path, given=None):
+    p = Path(str(given or os.environ.get(KEYS_ENV) or KEYS_DIR)).expanduser()
+    return p if p.is_absolute() else root / p
+
+
+def _shown(root: Path, path: Path):
+    try:
+        return path.resolve().relative_to(root.resolve()).as_posix()
+    except ValueError:
+        return redact(str(path))
+
+
+def key_env_name(name: str):
+    """openai.txt -> OPENAI, stripe-live.key -> STRIPE_LIVE."""
+    stem = name.rsplit(".", 1)[0] if "." in name.strip(".") else name
+    env = re.sub(r"[^A-Z0-9]+", "_", stem.upper()).strip("_") or "KEY"
+    return env if not env[0].isdigit() else "KEY_" + env
+
+
+def _would_commit(root: Path, path: Path):
+    """Why git would carry this file, or None: tracked already, or not ignored. None too where git cannot tell."""
+    rel = _shown(root, path)
+    if rel.startswith(("~", "/")) or re.match(r"^[A-Za-z]:", rel):
+        return None   # outside the project
+    try:
+        tracked = subprocess.run(["git", "-C", str(root), "ls-files", "--error-unmatch", "--", rel], capture_output=True)
+        ignored = subprocess.run(["git", "-C", str(root), "check-ignore", "-q", "--", rel], capture_output=True)
+    except OSError:
+        return None
+    if tracked.returncode == 0:
+        return f"{rel} is tracked by git: remove it with git rm --cached, ignore the folder, and replace the key"
+    if ignored.returncode == 1:
+        return f"{rel} is not ignored by git, so a commit could carry it: add {rel.split('/')[0]}/ to .gitignore first"
+    return None
+
+
+def cmd_key(args):
+    root = Path(args.target).resolve()
+    folder = keys_dir(root, args.dir)
+    if args.action == "list":
+        names = sorted(p.name for p in folder.iterdir() if p.is_file() and not p.name.startswith(".")) \
+            if folder.is_dir() else []
+        _emit(OrderedDict(folder=_shown(root, folder), names=names), args.json,
+              names or [f"No keys in {_shown(root, folder)}."])
+        return 0
+    if args.action == "log":
+        rows = [r for r in read_events(root) if r.get("event") == "key.use"][-max(1, args.limit):]
+        _emit(rows, args.json, [f"{r.get('ts')}  {r.get('ref')}  by {r.get('actor')}  for: {r.get('summary', '')}"
+                                + (f"  est: {r['est']}" if r.get("est") else "") for r in rows]
+              or ["No key has been used through key run yet."])
+        return 0
+    name = str(args.name or "")
+    command = list(getattr(args, "key_command", None) or [])
+    if not memory_dir(root).is_dir():
+        raise GovernanceError("key run needs .memory/ (run init): each use is recorded there before the command starts")
+    if not KEY_NAME_RE.match(name):
+        raise GovernanceError("key run needs the key's file name, for example: key run openai.txt --purpose \"price check\" "
+                              "-- python3 check.py")
+    purpose = redact(one_line(args.purpose, 200))
+    if not purpose:
+        raise GovernanceError("key run needs --purpose: what the key is for this time; the purpose is recorded, the key is not")
+    if not command:
+        raise GovernanceError("key run needs the command after --, for example: key run openai.txt --purpose \"price check\" "
+                              "-- python3 check.py")
+    var = args.env or key_env_name(name)
+    if not ENV_NAME_RE.match(var):
+        raise GovernanceError(f"--env {var!r} is not an environment variable name")
+    path = folder / name
+    if not path.is_file():
+        raise GovernanceError(f"no key named {name} in {_shown(root, folder)}; key list shows the names")
+    problem = _would_commit(root, path)
+    if problem:
+        raise GovernanceError(problem)
+    try:
+        value = path.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError) as e:
+        raise GovernanceError(f"cannot read {name}: {e.__class__.__name__}")
+    if not value:
+        raise GovernanceError(f"{name} is empty")
+    extra = OrderedDict(env=var, command=Path(command[0]).name)
+    est = redact(one_line(args.est, 40))
+    if est:
+        extra["est"] = est
+    record_event(root, "key.use", actor=args.actor, ref=name, summary=purpose, extra=extra)
+    try:
+        done = subprocess.run(command, env=dict(os.environ, **{var: value}))
+    except OSError as e:
+        raise GovernanceError(f"could not start {command[0]}: {e.strerror or e}")
+    return done.returncode if done.returncode >= 0 else 128 - done.returncode
+
+
+# ---------------------------------------------------------------------------
 # 1.4.3 · write: one checked way to add a line to a memory file
 # ---------------------------------------------------------------------------
 
@@ -4467,6 +4573,30 @@ def close_evidence(root: Path, pointer: str):
 # (进行中 / 正在做: in flight; 最近: recently). Without this, a translated NOW.md got a second "## In flight" at the bottom.
 NOW_IN_FLIGHT = ("in flight", "进行中", "正在做")
 NOW_RECENT = ("recently", "最近")
+# 1.5.5: NOW.md's header has always said that anything idle for 30 days leaves at the next update. Until now that was
+# left to the agent at closeout, so Recently touched only grew. `write now` and `write close` now drop its lines dated
+# more than NOW_IDLE_DAYS ago in the same write. Each is a signpost: close wrote its LOG.md entry, and git keeps the
+# rest. In flight is never trimmed: an open item leaves only by close, with evidence.
+NOW_IDLE_DAYS = 30
+
+
+def _drop_idle_recent(ed: "Edit", day: str):
+    """Remove Recently touched lines dated more than NOW_IDLE_DAYS before day, the date of the entry being written."""
+    twos = [h for h in _headings(ed.lines) if h[1] == 2 and h[2].lower().startswith(NOW_RECENT)]
+    if not twos:
+        return
+    head = twos[0][0]
+    cutoff = (datetime.strptime(day, "%Y-%m-%d") - timedelta(days=NOW_IDLE_DAYS)).strftime("%Y-%m-%d")
+    hidden = _hidden_lines(ed.lines)
+    idle = []
+    for i in range(head + 1, _section_span(ed.lines, head, 2)):
+        m = i not in hidden and ed.origin[i] is not None and DATED_LINE.match(ed.lines[i].strip())
+        if m and m.group(1) < cutoff:
+            idle.append(i)
+    for i in reversed(idle):   # bottom up, so the indices above stay put
+        ed.remove(i)
+    if idle:
+        ed.removed[-len(idle):] = ed.removed[-len(idle):][::-1]   # reported in file order
 
 
 def _now_title(root: Path, names, default):
@@ -4574,8 +4704,10 @@ def _build(root: Path, face: str, a, day: str, ident):
             raise GovernanceError("now needs the item that moved")
         if not pointer:
             raise GovernanceError("now needs --pointer: where the detail lives (a path or a link)")
-        return [_section_edit(root, "NOW.md", f"- [{day}] {tag}{text}; details: {pointer}", a.get("section"),
-                              default_section=_now_title(root, NOW_IN_FLIGHT, "In flight"), create_section=True)]
+        ed = _section_edit(root, "NOW.md", f"- [{day}] {tag}{text}; details: {pointer}", a.get("section"),
+                           default_section=_now_title(root, NOW_IN_FLIGHT, "In flight"), create_section=True)
+        _drop_idle_recent(ed, day)
+        return [ed]
     if face == "close":
         match = one_line(a.get("match"), 200).lower()
         if not match or not text:
@@ -4595,6 +4727,7 @@ def _build(root: Path, face: str, a, day: str, ident):
         if twos:
             h2 = twos[0][0]
             _add_entry(now, _content_start(now.lines, h2, _section_span(now.lines, h2, 2)), [f"- [{day}] {text} → LOG.md"])
+        _drop_idle_recent(now, day)
         return [_log_edit(root, f"- [{day}] {tag}{text}" + (f" — {pointer}" if pointer else ""), day), now]
     if face == "propose":
         source = redact(one_line(a.get("source"), 200))
@@ -5952,7 +6085,7 @@ def cmd_harvest(args):
 # Help that an agent can act on without reading this file: three groups, and one copyable example per command.
 _RUN = "python3 scripts/memory_governance.py"
 HELP_GROUPS = """commands by how often you need them:
-  daily       write, id, route, verify, lookup, hints, doctor
+  daily       write, id, key, route, verify, lookup, hints, doctor
   now & then  profile, split, domain, map, rules, upgrade, init, events, audit, converge
   advanced    premise, contradict, impact (older form of route --terms --record)
 every command takes --help, which ends with an example you can copy."""
@@ -5977,6 +6110,7 @@ HELP_EXAMPLES = {
     "events": f"{_RUN} events list",
     "domain": f"{_RUN} domain of --paths apps/web/app.js --recent   |   {_RUN} split domain propose",
     "id": f"{_RUN} id take D",
+    "key": f'{_RUN} key run openai.txt --env OPENAI_API_KEY --purpose "price check" -- python3 check.py',
     "write": f'{_RUN} write log "Shipped the pricing page" --source \'user: "ship it"\'',
 }
 WRITE_EXAMPLES = {
@@ -6150,6 +6284,16 @@ def build_parser():
     ids.add_argument("--note", help="take: what the ID is for")
     ids.add_argument("--actor", help=f"who is asking; defaults to ${ACTOR_ENV}, then cli")
     ids.add_argument("--json", action="store_true")
+    key = sub.add_parser("key", help="hand a key to one command without printing it; each use is recorded")
+    key.add_argument("action", choices=["run", "list", "log"])
+    key.add_argument("name", nargs="?", help=f"run: the key's file name in {KEYS_DIR}/")
+    key.add_argument("--purpose", help="run: what the key is for this time (required); recorded, the key is not")
+    key.add_argument("--env", help="run: the variable that carries the key; default: the file name, e.g. OPENAI for openai.txt")
+    key.add_argument("--est", help="run: the expected cost, e.g. $0.01; recorded with the use")
+    key.add_argument("--dir", help=f"where the keys are; default: ${KEYS_ENV}, then {KEYS_DIR}/ in the project")
+    key.add_argument("--limit", type=int, default=10, help="log: how many recent uses")
+    key.add_argument("--actor", help=f"who is asking; defaults to ${ACTOR_ENV}, then cli")
+    key.add_argument("--json", action="store_true")
     write = sub.add_parser("write", help="add one checked line to a memory file; existing lines are never rewritten")
     faces = write.add_subparsers(dest="face", required=True)
 
@@ -6225,9 +6369,22 @@ def build_parser():
     return p
 
 
+def _split_key_command(argv):
+    """(arguments for argparse, the command after --) for key run; argparse cannot take a free command after options."""
+    i = 0
+    while i < len(argv) and argv[i].startswith("-") and argv[i] != "--":
+        i += 2 if argv[i] == "--target" else 1
+    if i < len(argv) and argv[i] == "key" and "--" in argv[i:]:
+        cut = argv.index("--", i)
+        return argv[:cut], argv[cut + 1:]
+    return argv, None
+
+
 def main(argv=None):
     global _WRITE_ROOT
+    argv, key_command = _split_key_command(list(sys.argv[1:] if argv is None else argv))
     args = build_parser().parse_args(argv)
+    args.key_command = key_command
     target = getattr(args, "target", None)
     _WRITE_ROOT = Path(target).resolve() if target else None
     try:
@@ -6286,6 +6443,8 @@ def _dispatch(args):
         return cmd_domain(args)
     if args.command == "id":
         return cmd_id(args)
+    if args.command == "key":
+        return cmd_key(args)
     if args.command == "write":
         return cmd_write(args)
     return 2

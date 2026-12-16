@@ -399,7 +399,7 @@ Every form works the same way:
 
 - It redacts API keys, bearer tokens, `token=` and `password=` values, email addresses, IPv4 addresses, and home-directory user names.
 - It finds its place by heading or table header. When it cannot, it stops, lists the headings it found, and writes nothing.
-- Before it writes, it checks that every existing line is still there, byte for byte and in order. The only lines that leave are the ones `close`, `promote`, `reject`, and `index --update` are asked to move or replace.
+- Before it writes, it checks that every existing line is still there, byte for byte and in order. The only lines that leave are the ones `close`, `promote`, `reject`, and `index --update` are asked to move or replace. From 1.5.5, `now` and `close` also drop Recently touched lines in NOW.md dated more than 30 days before the entry. NOW.md's header has always promised that; the agent used to do it by hand. Each such line is a signpost: `close` wrote its LOG.md entry, and git keeps the rest. In flight lines are never dropped; they leave through `close`, with evidence.
 - It keeps the file's line endings.
 - `--dry-run` prints the line and where it would go. `--json` prints the result for tools.
 - `--take D` puts the next ID of a series in front of the line, as in `- [2026-11-10] D-001 · Keep prices in USD`. `--id D-004` puts an ID that `id take` returned there instead. A new ID typed at the start of the text is refused; see [Take an ID](#take-an-id).
@@ -444,6 +444,24 @@ A series is one to four capital letters. Five are built in: `R` for receipts, `C
 New in 1.5.5: `write` refuses a new ID typed at the start of the text. If two agents each count for themselves, both write the same next number. An agent can also type a number someone else has taken and not yet written. The forms that take text (`log`, `now`, `close`, `propose`, `fact`) therefore accept a new ID only two ways. `--take D` takes it and writes it in one step. `--id D-004` writes one that `id take` returned and nobody has written yet. An ID the files already hold is a reference and goes through. The check reads only the start of the text, and only for the five built-in series and the ones in `.memory/ids.json`. A project without `.memory/` has no IDs to check.
 
 `audit` exits 1 when a contradiction, premise, or failure ID is defined twice. It also notes receipt IDs that 1.4.0 to 1.4.2 issued more than once, and IDs taken more than seven days ago that no file mentions. From 1.5.5 it also names the highest ID written above its series' counter. Nobody took that number, so someone typed it by hand.
+
+### Hand a key to a command
+
+New in 1.5.5.
+
+```bash
+python3 scripts/memory_governance.py key run openai.txt --env OPENAI_API_KEY --purpose "price check" -- python3 check.py
+python3 scripts/memory_governance.py key list
+python3 scripts/memory_governance.py key log
+```
+
+A key an agent reads by hand ends up in its transcript, and from there in summaries and memory files. `key run` reads the key from `.credentials/<name>` and passes it to one command in an environment variable. It never prints the key. The variable is `--env`, or else the file name in capitals, so `openai.txt` becomes `OPENAI`. The command's exit code is `key run`'s exit code.
+
+Every use is recorded in `.memory/events.jsonl` before the command starts. The record holds the key's name, `--purpose`, the variable, the command's name, `--est` when given, and the actor, never the value. `--purpose` is required. `key log` lists recent uses and `key list` lists the names.
+
+`key run` refuses when the project has no `.memory/` to record in, and when git would commit the key. A tracked key file is refused, and so is one git does not ignore, so add `.credentials/` to `.gitignore`. `--dir` or `WALLABY_MEMORY_KEYS` points to a folder outside the project instead. The health check and these scans already skip `.credentials/`.
+
+This is a record and a habit, not a lock. An agent that can read files can still open the folder. A lock comes from the agent's own permissions or sandbox. In Claude Code, for example, `Read(./.credentials/**)` under `permissions.deny` in `.claude/settings.json` keeps its file tools out of the folder. The Memory MCP server has no key tool on purpose: it reads and writes memory and runs no commands.
 
 ## Harvest the user's own words
 

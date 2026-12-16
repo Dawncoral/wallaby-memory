@@ -405,9 +405,41 @@ def t_read(mem, args):
         return brief_text(mem, args, head, blocks), False
     core, label = (memory.strip(), "MEMORY.md") if _flag(args.get("full")) else memory_core(mem, memory)
     profile = profile_block(mem)
-    text = ("\n".join(head) + f"\n\n=== {label} ===\n" + core + "\n\n=== NOW.md ===\n" + now.strip()
+    text = ("\n".join(head) + f"\n\n=== {label} ===\n" + core + "\n\n=== NOW.md ===\n" + now_view(now)
             + (f"\n\n{profile}" if profile else "") + "\n\n" + status_block(mem))
     return text + "".join("\n\n" + b for b in blocks), False
+
+
+NOW_IDLE_DAYS = 30
+NOW_IDLE_SHOWN = 3
+
+
+def now_view(text):
+    """1.5.5, from the authors' own memory system, where a status line with no new event for 30 days goes dormant: it
+    stays in the file and leaves the read. memory_read leaves out NOW.md's dated lines older than NOW_IDLE_DAYS and
+    ends the block with how many there are, the first few In flight ones named. memory_locate and memory_section still
+    read the whole file. The governance CLI's `write now` and `write close` drop old Recently touched lines from the
+    file itself; In flight lines leave only through memory_close."""
+    lines = (text or "").strip().splitlines()
+    d, _ = today()
+    cutoff = (datetime.date.fromisoformat(d) - datetime.timedelta(days=NOW_IDLE_DAYS)).isoformat()
+    plain, section, drop, named = set(_plain_lines(lines)), "", set(), []
+    for i, ln in enumerate(lines):
+        if ln.startswith("## "):
+            section = ln[3:].strip().lower()
+            continue
+        m = i in plain and LINE_RE.match(ln.strip())
+        if m and m.group(1) < cutoff:
+            drop.add(i)
+            if any(n in section for n in NOW_IN_FLIGHT):
+                named.append(f"[{m.group(1)}] {m.group(2)[:60]}")
+    if not drop:
+        return "\n".join(lines)
+    note = (f"[idle] {len(drop)} dated line(s) older than {NOW_IDLE_DAYS} days are not shown; memory_locate finds them.")
+    if named:
+        note += (f" In flight among them: " + "; ".join(named[:NOW_IDLE_SHOWN]) + ("; …" if len(named) > NOW_IDLE_SHOWN else "")
+                 + ". Close finished work with memory_close, or note it again with memory_now if it still moves.")
+    return "\n".join(ln for i, ln in enumerate(lines) if i not in drop) + "\n" + note
 
 
 PROFILE_BUDGET = 1200   # bytes of PROFILE.md lines that memory_read carries; what does not fit is counted, not dropped
@@ -662,10 +694,10 @@ KNOWN_SCRIPT_HASHES = frozenset("""
 6371ec1b4262f9af 64b634e19068c0b6 6ba3550ca1b3a0e6 6d387d824dddcdb4 6d726fe479ada601 6f1ebc0b01180f17
 79b8f4041aa2c167 7b232791aeb2ec2e 83074e2b8c10ca2e 840309163126de0e 855c515ac680110d 894124a070c1badd
 8c9f074c640fdde5 958d2459581bc40a 9ad3687433589900 9b20e560b9ba2f0e a38bca5772f3c70a a44bd134e8c7ebdd
-a63b44b1529fbc88 a7b6bec50c564132 a81c5c25685e7360 ae4092b5b577fff0 b00987b7c1a0824f b19d50153da2eea0
-c1383d78505b3ee6 c6e5ab87fdc4959c c78ffea5b2ea80e2 c9746205689e5213 cfbec45adf75522b d168e2c84af9ac49
-d2c684dc45994eb8 d7f8fc1908c87af7 daee09830ba4b3fd dfa7753db78c7d50 e0abeaf7accafaa0 e0e0e8b4d8ba1751
-e264dd11d597d1cb eb01f0ffa61a42dc ec3b6daea79a8feb ef9273b4fb5f7d6e f3b28145eead4302 fcb2ac9a26699aee
+a7b6bec50c564132 a81c5c25685e7360 ae4092b5b577fff0 b00987b7c1a0824f b19d50153da2eea0 c1383d78505b3ee6
+c6e5ab87fdc4959c c78ffea5b2ea80e2 c9746205689e5213 cfbec45adf75522b d168e2c84af9ac49 d2c684dc45994eb8
+d7f8fc1908c87af7 daee09830ba4b3fd dfa7753db78c7d50 e0abeaf7accafaa0 e0e0e8b4d8ba1751 e264dd11d597d1cb
+eb01f0ffa61a42dc ec3b6daea79a8feb ef9273b4fb5f7d6e efc241ba914d25f9 f3b28145eead4302 fcb2ac9a26699aee
 """.split())
 
 

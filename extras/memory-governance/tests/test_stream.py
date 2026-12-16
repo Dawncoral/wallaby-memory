@@ -276,6 +276,72 @@ class IdTests(Base):
         self.assertIn("IDS duplicate C-001", self.cli("doctor", ok=1).stdout)
 
 
+class KeyTests(Base):
+    """1.5.5: key run hands a key to one command in its environment, never prints it, and records the use first."""
+    SECRET = "sk-test-" + "A1b2C3d4E5f6G7h8I9j0"
+    SHOW = "import os, sys; v = os.environ.get(sys.argv[1], ''); print('length', len(v)); sys.exit(int(sys.argv[2]))"
+
+    def setUp(self):
+        super().setUp()
+        self.project()
+        self.write(".credentials/openai.txt", self.SECRET + "\n")
+
+    def git(self, *args):
+        if not shutil.which("git"):
+            self.skipTest("git is not installed")
+        subprocess.run(["git", "-C", str(self.root), *args], check=True, capture_output=True)
+
+    def test_run_hands_the_key_to_the_command_and_records_the_use(self):
+        self.git("init", "-q")
+        self.write(".gitignore", ".credentials/\n")
+        r = self.cli("key", "run", "openai.txt", "--env", "OPENAI_API_KEY", "--purpose", "price check", "--est", "$0.01",
+                     "--actor", "codex", "--", sys.executable, "-c", self.SHOW, "OPENAI_API_KEY", "3", ok=3)
+        self.assertIn("length 28", r.stdout)
+        self.assertNotIn(self.SECRET, r.stdout + r.stderr)
+        use = [e for e in self.events() if e["event"] == "key.use"]
+        self.assertEqual([(e["ref"], e["summary"], e["actor"], e["env"], e["est"]) for e in use],
+                         [("openai.txt", "price check", "codex", "OPENAI_API_KEY", "$0.01")])
+        self.assertNotIn(self.SECRET, self.read(".memory/events.jsonl"))
+        self.assertIn("openai.txt  by codex  for: price check  est: $0.01", self.cli("key", "log").stdout)
+        r = self.cli("key", "run", "openai.txt", "--purpose", "default name", "--", sys.executable, "-c", self.SHOW,
+                     "OPENAI", "0")
+        self.assertIn("length 28", r.stdout)
+        self.assertEqual(self.js("key", "list")["names"], ["openai.txt"])
+        self.assertNotIn(self.SECRET, self.cli("key", "list").stdout)
+        self.assertEqual(self.js("events", "verify")["outside"], [])
+
+    def test_run_refuses_before_anything_is_recorded(self):
+        self.git("init", "-q")
+        before = len(self.events())
+        cmd = ["--", sys.executable, "-c", "print('ran')"]
+        self.assertIn("not ignored by git", self.cli("key", "run", "openai.txt", "--purpose", "x", *cmd, ok=2).stderr)
+        self.write(".gitignore", ".credentials/\n")
+        self.assertIn("--purpose", self.cli("key", "run", "openai.txt", *cmd, ok=2).stderr)
+        self.assertIn("command after --", self.cli("key", "run", "openai.txt", "--purpose", "x", ok=2).stderr)
+        self.assertIn("no key named", self.cli("key", "run", "missing.txt", "--purpose", "x", *cmd, ok=2).stderr)
+        self.assertIn("file name", self.cli("key", "run", "../NOW.md", "--purpose", "x", *cmd, ok=2).stderr)
+        self.assertIn("environment variable", self.cli("key", "run", "openai.txt", "--env", "1X", "--purpose", "x", *cmd,
+                                                       ok=2).stderr)
+        self.write(".credentials/empty.txt", "\n")
+        self.assertIn("is empty", self.cli("key", "run", "empty.txt", "--purpose", "x", *cmd, ok=2).stderr)
+        self.assertEqual(len(self.events()), before)
+        self.git("add", "-f", ".credentials/openai.txt")
+        self.assertIn("tracked by git", self.cli("key", "run", "openai.txt", "--purpose", "x", *cmd, ok=2).stderr)
+        shutil.rmtree(self.root / ".memory")
+        self.assertIn("needs .memory/", self.cli("key", "run", "openai.txt", "--purpose", "x", *cmd, ok=2).stderr)
+
+    def test_a_folder_outside_the_project_and_the_default_names(self):
+        import memory_governance as mg_
+        self.assertEqual([mg_.key_env_name(n) for n in ("openai.txt", "stripe-live.key", "1password", ".env")],
+                         ["OPENAI", "STRIPE_LIVE", "KEY_1PASSWORD", "ENV"])
+        outside = tempfile.TemporaryDirectory(prefix="memory-keys-")
+        self.addCleanup(outside.cleanup)
+        Path(outside.name, "deepseek").write_text(self.SECRET, encoding="utf-8")
+        r = self.cli("key", "run", "deepseek", "--purpose", "eval", "--", sys.executable, "-c", self.SHOW, "DEEPSEEK", "0",
+                     env={"WALLABY_MEMORY_KEYS": outside.name})
+        self.assertIn("length 28", r.stdout)
+
+
 class LockTests(unittest.TestCase):
     """FileLock on Windows: creating a lock file that another writer is still deleting fails with PermissionError."""
 
@@ -392,6 +458,28 @@ class WriteTests(Base):
         now = self.read("NOW.md")
         self.assertNotIn("定价页改版", now.split("## 最近")[0])
         self.assertIn(f"- [{DAY}] 定价页上线 → LOG.md", now.split("## 最近")[1])
+
+    def test_now_and_close_drop_recently_touched_lines_idle_past_30_days(self):
+        """1.5.5: NOW.md's header says anything idle for 30 days leaves at the next update; the write now does it.
+        In flight is never trimmed, and examples inside comments stay."""
+        self.project()
+        self.write("docs/a.md", "# A\n")
+        self.write("NOW.md", "# NOW.md\n\n## In flight\n\n- [2026-09-01] Old open item; details: docs/a.md\n\n"
+                             "## Recently touched\n\n<!-- - [2026-01-05] Example → ops/README.md -->\n"
+                             "- [2026-11-01] Fresh → LOG.md\n- [2026-10-11] Exactly 30 days → LOG.md\n"
+                             "- [2026-10-10] Stale → LOG.md\n- [2026-09-20] Hand-written pointer; details: docs/a.md\n")
+        out = self.js("write", "now", "New item", "--pointer", "docs/a.md", "--date", DAY)
+        self.assertEqual(out["files"][0]["removed"], ["- [2026-10-10] Stale → LOG.md",
+                                                      "- [2026-09-20] Hand-written pointer; details: docs/a.md"])
+        now = self.read("NOW.md")
+        for kept in ("Old open item", "Example → ops", "Fresh → LOG.md", "Exactly 30 days"):
+            self.assertIn(kept, now)
+        self.cli("write", "close", "Old item done", "--match", "Old open item", "--pointer", "docs/a.md", "--date", "2026-11-20")
+        now = self.read("NOW.md")
+        self.assertNotIn("Exactly 30 days", now)
+        self.assertIn("- [2026-11-20] Old item done → LOG.md", now)
+        self.assertIn("Fresh → LOG.md", now)
+        self.assertEqual(self.js("events", "verify")["outside"], [])
 
     def test_now_adds_the_section_when_the_file_has_none(self):
         self.project()

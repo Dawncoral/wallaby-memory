@@ -22,6 +22,8 @@ CLI = "extras/memory-cli/wallaby_memory.py"
 FORGE = "extras/skill-forge/mcp/wallaby_skill_forge_mcp.py"
 TARGETS = {
     "paths": (GOV, MCP, CLI, FORGE),
+    "secret_patterns": (GOV, MCP, FORGE, "templates/health_check.py",
+                        "skills/agent-memory-rules/scripts/health_check.py"),
     "redaction": (GOV, MCP, FORGE),
     "memory_text": (GOV, MCP),
     "index_parts": (GOV, MCP, "templates/health_check.py", "skills/agent-memory-rules/scripts/health_check.py"),

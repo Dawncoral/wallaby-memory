@@ -415,42 +415,56 @@ def version_tuple(version: str):
         raise GovernanceError(f"invalid version {version!r}; expected x.y.z")
 
 
+def _upgrade_path(root, path):
+    """Reject links before inspecting a version, making a backup or replacing a file."""
+    current = root
+    for part in path.relative_to(root).parts:
+        current = current / part
+        try:
+            st = current.lstat()
+        except FileNotFoundError:
+            break
+        if (stat.S_ISLNK(st.st_mode) or getattr(st, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+                or (current == path and (not stat.S_ISREG(st.st_mode) or st.st_nlink != 1))):
+            raise GovernanceError(f"upgrade refuses a link or special file: {current}")
+    return require_inside_root(root, path)
+
+
 def cmd_upgrade(args):
     root = Path(args.target).resolve()
-    target = root / "scripts" / "memory_governance.py"
-    source = Path(args.source).resolve() if args.source else Path(__file__).resolve()
+    target = _upgrade_path(root, root / "scripts" / "memory_governance.py")
+    source = Path(args.source).absolute() if args.source else Path(__file__).resolve()
+    if source.is_symlink() or not source.is_file():
+        raise GovernanceError("upgrade needs a regular source file, not a link")
     target_version = script_version(target)
     source_version = script_version(source)
     print(f"CURRENT {target_version} {target}")
     print(f"AVAILABLE {source_version} {source}")
-    if source.resolve() == target.resolve() or source.read_bytes() == target.read_bytes():
+    old, new = target.read_bytes(), source.read_bytes()
+    if source.resolve() == target.resolve() or new == old:
         print("Already current; no files changed.")
         return 0
     if version_tuple(source_version) < version_tuple(target_version):
         raise GovernanceError(f"refusing downgrade {target_version} -> {source_version}")
-    backup = memory_dir(root) / "backups" / f"memory_governance_{target_version}.py"
+    backup = _upgrade_path(root, memory_dir(root) / "backups" / f"memory_governance_{target_version}.py")
     print(f"BACKUP {backup}")
     if not args.apply:
         print(f"DRY RUN would replace only the CLI {target} -> {source_version}; memory data and all other files stay untouched.")
         print("Run with --apply to back up and replace the CLI, then verify it starts.")
         return 0
     with FileLock(memory_dir(root) / "upgrade.lock"):
-        backup.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(target, backup)
-        fd, tmp_name = tempfile.mkstemp(prefix="memory_governance.upgrade.", dir=str(target.parent))
+        if _upgrade_path(root, target).read_bytes() != old:
+            raise GovernanceError("the installed CLI changed during upgrade")
+        mode = target.stat().st_mode & 0o777
+        write_bytes_atomic(_upgrade_path(root, backup), old, mode)
+        write_text_atomic(_upgrade_path(root, target), new.decode("utf-8"), mode)
         try:
-            with os.fdopen(fd, "wb") as tmp:
-                tmp.write(source.read_bytes())
-            os.replace(tmp_name, target)
-        finally:
-            if os.path.exists(tmp_name):
-                os.unlink(tmp_name)
-        try:
-            result = subprocess.run([sys.executable, str(target), "--version"], text=True, capture_output=True)
+            result = subprocess.run([sys.executable, "-I", str(_upgrade_path(root, target)), "--version"],
+                                    text=True, capture_output=True, timeout=30)
             if result.returncode != 0 or result.stdout.strip() != source_version:
                 raise GovernanceError("new CLI failed the version check")
         except Exception as e:
-            shutil.copy2(backup, target)
+            write_bytes_atomic(_upgrade_path(root, target), old, mode)
             raise GovernanceError(f"upgrade failed; original CLI restored: {e}")
     print(f"UPGRADED {target_version} -> {source_version}; backup={backup}")
     print("Memory data, configs, receipts, and all other project files were not modified.")

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import importlib.util
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -231,6 +232,49 @@ class GovernanceTests(unittest.TestCase):
         self.assertEqual(after[".memory/impact.json"], before[".memory/impact.json"])
         self.assertEqual(after[".memory/premises.json"], before[".memory/premises.json"])
         self.assertEqual(after[".memory/contradictions.json"], before[".memory/contradictions.json"])
+
+    @unittest.skipIf(os.name == "nt", "POSIX modes")
+    def test_upgrade_keeps_executable_bits_on_success_and_rollback(self):
+        self.init()
+        target = self.root / "scripts/memory_governance.py"
+        target.chmod(0o751)
+        for invalid in (True, False):
+            source = self.make_source("9.9.9", invalid=invalid)
+            result = self.run_cli("upgrade", "--source", str(source), "--apply")
+            self.assertEqual(result.returncode, 2 if invalid else 0, result.stderr)
+            self.assertEqual(target.stat().st_mode & 0o777, 0o751)
+            if not invalid:
+                self.assertEqual(target.read_bytes(), source.read_bytes())
+
+    @unittest.skipIf(os.name == "nt", "POSIX link setup")
+    def test_upgrade_refuses_linked_server_and_backup_before_reading_or_writing(self):
+        self.init()
+        target = self.root / "scripts/memory_governance.py"
+        self.set_cli_version(target, "1.0.0")
+        source = self.make_source("1.5.5")
+        original = target.read_bytes()
+        with tempfile.TemporaryDirectory() as folder:
+            outside = Path(folder) / "unrelated.py"
+            target.rename(outside)
+            target.symlink_to(outside)
+            for flags in ([], ["--apply"]):
+                result = self.run_cli("upgrade", "--source", str(source), *flags)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("link", result.stderr)
+                self.assertTrue(target.is_symlink())
+                self.assertEqual(outside.read_bytes(), original)
+                self.assertFalse((self.root / ".memory/backups").exists())
+            target.unlink()
+            target.write_bytes(original)
+            backup = self.root / ".memory/backups/memory_governance_1.0.0.py"
+            backup.parent.mkdir()
+            backup.symlink_to(outside)
+            outside.write_bytes(b"untouched")
+            result = self.run_cli("upgrade", "--source", str(source), "--apply")
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("link", result.stderr)
+            self.assertEqual(outside.read_bytes(), b"untouched")
+            self.assertEqual(target.read_bytes(), original)
 
     def test_upgrade_refuses_downgrade_without_touching_cli(self):
         self.init()

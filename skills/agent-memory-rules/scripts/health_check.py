@@ -156,6 +156,9 @@ SECRET_NAME_RE = re.compile(
 SECRET_PLACEHOLDER_RX = re.compile(
     r"(?:\[REDACTED(?:_\w+)?\]|\$\{[A-Za-z_]\w*\}|\$[A-Za-z_]\w*|required|"
     r"your[-_ ].*|example.*|placeholder.*|dummy.*|sample.*|<[^>]*>|\.{3,}|x{3,})", re.I)
+# This scan reads code as well as notes. A value written out counts only when it looks like a literal secret: a letter,
+# a digit and nothing a code expression needs, so "token = m.group(0)" and "password: hunter" are left alone.
+SECRET_LITERAL_RX = re.compile(r"(?=[^0-9]*[0-9])(?=[^A-Za-z]*[A-Za-z])[A-Za-z0-9!@#$%^&*_+\-.?~/=]+")
 
 
 def _secret_on_line(line):
@@ -166,7 +169,8 @@ def _secret_on_line(line):
                 if re.match(r"""re\.compile\([rubf]*["']""", line[hit.start(2):], re.I):
                     continue
                 value = hit.group(2).strip("\"'“”")
-                if not value or SECRET_PLACEHOLDER_RX.fullmatch(value):
+                if (not value or SECRET_PLACEHOLDER_RX.fullmatch(value)
+                        or not SECRET_LITERAL_RX.fullmatch(value)):
                     continue
             elif hit.group().lower().startswith("sk-example"):
                 continue

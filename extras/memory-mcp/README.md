@@ -36,7 +36,7 @@ Claude Code: `claude mcp add wallaby-memory -- python3 /abs/path/wallaby_memory_
 | `memory_read` | session start | Returns `MEMORY.md` (only its core sections once it passes 6 KB; see [Reading in tiers](#reading-in-tiers)) and `NOW.md`, the file version, and the conflict rule: files beat memory, memory beats inference. It ends with a status block of at most 600 bytes: work in flight and the oldest item's age, proposals waiting, the memory budget, whether an upgrade is due, and the fingerprints for `memory_changes`. No `memory_status` call is needed at the start. Pass `task` (the user's words) and, optionally, `paths` (files the task points to) to add a block of `CAPABILITIES.md` rows that may already cover the task: `Already there` when the task or one of the files names a row's entry file, `Maybe` when a row's name or trigger word appears in the task as a whole word. It is a hint from rows a person wrote and never stops the call. No match does not mean the capability is missing. In a project with domains (`.memory/domains.json`), `paths` also adds the domains those paths are in, each with its doc and its lines of the last 14 days, at most 2 KB. `brief: true` skips the two files; `full: true` gives all of `MEMORY.md`. When `PROFILE.md` has dated lines, a full read adds them after `NOW.md`: the lines under "Always ask me first" first, at most 1,200 bytes, and a count of the rest. Dated `NOW.md` lines older than 30 days are left out of the read and counted, with the first three In flight ones named; `memory_locate` still finds them. |
 | `memory_locate` | check INDEX.md first; before you say done | Returns the `INDEX.md` rows that match, including rows in the `INDEX/` parts it points to, and the topic's latest state: the newest lines from `NOW.md`, `MEMORY.md`, `LOG.md` with its volumes, and `PROPOSALS.md`, at most five per file and about 1.5 KB in all. It marks lines that say done and warns when NOW.md and LOG.md disagree. Then come the lines of `NOW.md` and `MEMORY.md` that hold every word but carry no date, such as a glossary entry or a goal, at most five per file. Sections that `split topic apply` moved to topic files are read through their pointer lines, and their lines show up under the topic file's name. If a project has entry files, it first lists the entries that hold every word, even when the words sit on different lines of one entry, then the lines that hold them all; see [Entries](#entries). If a whole query finds nothing, it says so instead of widening the search; `WALLABY_MEMORY_RELAX=1` turns widening on for entry files. INDEX.md rows still need every word. A word shaped like an ID matches that ID only: `D-12` does not find `D-123`. When the same file of 25 KB or less comes first in two answers in a row, the answer says reading it whole costs less than more lookups. It never guesses a path. |
 | `memory_propose` | trust-building | Queues a dated fact in `PROPOSALS.md`. A source is required. It never writes `MEMORY.md`; a person promotes it. |
-| `memory_note` | "note this" | Adds one dated line at the top of this month in `LOG.md`. Include `files` when you deliver an indexed document. |
+| `memory_note` | "note this" | Adds one dated line at the top of this month in `LOG.md`. Include `files` when you deliver an indexed document; `memory_close` takes them too. |
 | `memory_now` | tracked work moved | Adds one dated line under `## In flight` in `NOW.md`. A pointer is required. A Chinese heading for in flight counts too. |
 | `memory_close` | tracked work finished | Takes the matching line out of In flight, adds a pointer under Recently touched, and writes the `LOG.md` entry, in one action. The evidence is required and checked when it is written: a path in the project that exists, a commit in its repository, a link, an ID from `FAILURES.md` or `MEMORY.md`, or the user's words in quotes. It needs the governance CLI and `.memory/`; without them it says what to do instead. |
 | `memory_check` | weekly checks | Runs `doctor` when the governance CLI and `.memory/` are there; otherwise runs `scripts/health_check.py` and `scripts/reconcile.py` when they exist. Those are the project's own scripts, so this tool runs code. It runs one only when this server is the copy in that project's `scripts/` and the script is a copy some wallaby-memory release shipped, or when `WALLABY_MEMORY_TRUST_SCRIPTS=1` is set: approving the server in a client approves that file, not what a repository put next to it. Otherwise `doctor` comes from the CLI shipped with this server, and the answer names each script it did not run and why. It writes nothing. |
@@ -54,13 +54,13 @@ In a project with a `.memory/` directory, `memory_propose`, `memory_note`, `memo
 
 ## Look up a draft
 
-Pass the paths you changed to `memory_note`. In a project with `.memory/` and the 1.5.5 governance CLI, the server can attach the model and reasoning setting to that revision.
+Pass the paths you changed to `memory_note` or `memory_close`. In a project with `.memory/` and the 1.5.5 governance CLI, the server can attach the model and reasoning setting to that revision.
 
 ```json
 {"text":"Drafted the plan","files":["docs/plan.md"]}
 ```
 
-The client can supply `model` and `reasoning_effort` in `tools/call` metadata under `_meta`. These optional fields take precedence over the same arguments to `memory_note`. Each call stands alone. The server never fills a missing setting from a previous call or from the defaults it inherited at startup.
+The client can supply `model` and `reasoning_effort` in `tools/call` metadata under `_meta`. These optional fields take precedence over the same arguments to `memory_note` and `memory_close`. Each call stands alone. The server never fills a missing setting from a previous call or from the defaults it inherited at startup.
 
 Use `memory_lookup` with these arguments to see the [document history](../memory-governance/README.md#document-history).
 
@@ -104,17 +104,24 @@ Agents bind to the tool names, not to the file layout. If the files change shape
 
 ## Updating
 
-The MCP server in 1.5.5 and later checks GitHub for the latest stable release on `memory_read`. Automatic checks are on by default. They run at most once every six hours across projects for the same OS user. The server asks the agent to pass on a new version and a link once. A slow reply can wait until the next read. No update installs itself. A release notice appears as one `[update]` line. `memory_status` reports `release_checks` from disk.
+The MCP server in 1.5.5 and later checks GitHub for the latest stable release in the background, when it starts and again while it runs. Automatic checks are on by default. They run at most once every six hours across projects for the same OS user. On `memory_read` the server asks the agent to pass on a new version and a link once. A read never waits for GitHub. No update installs itself. A release notice appears as one `[update]` line. `memory_status` reports `release_checks` from disk.
 
 The request sends no project data, memory, or user ID. GitHub sees your IP address. The server saves the setting, versions and times in `~/.wallaby-memory/updates.json`. Run `uvx wallaby-memory updates off` before the first read to opt out, or `uvx wallaby-memory updates on` to resume. Set `WALLABY_MEMORY_NO_NETWORK=1` in the server and CLI environment to block automatic and manual release checks. See the [CLI guide](../memory-cli/README.md#release-checks).
 
 ### After you replace the server file
 
-On macOS and Linux the server picks up a new version of its own file. No reconnect is needed. When the file on disk
-changes, the next request is answered by the new code, in the same process and over the same pipes, and the reply
-carries one line saying so. Code that does not start is left alone and reported in the reply. On Windows, and with
-`WALLABY_MEMORY_MCP_HOT_RELOAD=0`, the server only says that a reconnect is needed. New tool parameters may still need a
-reconnect, because some clients do not refresh their tool list.
+On macOS and Linux the server picks up a new version of its own file that the installer approved. No reconnect is
+needed. Run `uvx wallaby-memory upgrade` in the project to see whether `scripts/wallaby_memory_mcp.py` can be replaced,
+and `upgrade --apply` to replace it. The installer refuses a server you edited, and records the new file's SHA-256 in
+`~/.wallaby-memory/reload/`, outside the project. The next request is then answered by the new code, in the same process
+and over the same pipes, and the reply carries one line saying so. The server tries the new code first and runs only the
+bytes it checked. Code that does not start is left alone and reported in the reply.
+
+Any other change to the file, from `git pull` or from an agent, gets a note to reconnect instead. To reload code you are
+editing, start the server with `WALLABY_MEMORY_MCP_HOT_RELOAD_DEV=1`. Your client still runs the file on disk when it
+starts, so review changes to `scripts/` before you reconnect. On Windows, and with `WALLABY_MEMORY_MCP_HOT_RELOAD=0`, the
+server only says that a reconnect is needed. New tool parameters may still need a reconnect, because some clients do not
+refresh their tool list.
 
 ```sh
 python3 ../hot_reload_test.py   # both servers, started from a temporary copy (macOS and Linux)

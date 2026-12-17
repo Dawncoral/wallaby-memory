@@ -1870,61 +1870,29 @@ def _history_reports(handle, paths):
                                      **generation_fields(model, source, effort))
 
 
-class _RevisionSet:
-    """Exact deduplication after eviction. Only temporary numeric IDs and digests go to disk."""
-
-    def __init__(self):
-        self.db = None
-
-    def replace(self, number, digest, old):
-        import sqlite3
-        try:
-            if self.db is None:
-                self.db = sqlite3.connect("")  # private temporary database, removed on close
-                self.db.execute("PRAGMA cache_size=-256")
-                self.db.execute("PRAGMA journal_mode=OFF")
-                self.db.execute("CREATE TABLE seen (doc INTEGER, sha BLOB, PRIMARY KEY(doc,sha)) WITHOUT ROWID")
-            if self.db.execute("SELECT 1 FROM seen WHERE doc=? AND sha=?",
-                               (number, bytes.fromhex(digest))).fetchone():
-                return False
-            self.db.execute("INSERT INTO seen VALUES (?,?)", (number, bytes.fromhex(old)))
-            return True
-        except sqlite3.Error as exc:
-            raise GovernanceError("Event history unavailable. Check temporary storage.") from exc
-
-    def close(self):
-        if self.db is not None:
-            self.db.close()
-
-
 def _document_history(root, paths):
     """Keep the current revision and five others per requested document, even on a dense event stream."""
     history = {p: {} for p in paths}
     if not memory_dir(root).is_symlink() and not os.path.lexists(events_path(root)):
         return history, None
-    numbers = {p: n for n, p in enumerate(history)}
-    pinned, evicted = {}, _RevisionSet()
+    pinned, evicted = {}, {p: set() for p in history}
     try:
         with _checked_document(root, ".memory/events.jsonl") as handle:
             for path, digest, report in _history_reports(handle, history):
                 versions = history[path]
-                if digest in versions:
-                    continue  # first report wins, even if the document was later reverted
+                if digest in versions or digest in evicted[path]:
+                    continue  # first report wins; a retry of an evicted revision is not a new one
                 if len(versions) == 6:
-                    # A retry of an evicted revision must not reappear as a *new* revision.
                     if path not in pinned:
                         pinned[path] = _doc_digest(root, path)
                     old = next(h for h in versions if h != pinned[path])
-                    if not evicted.replace(numbers[path], digest, old):
-                        continue
+                    evicted[path].add(old)
                     del versions[old]
                 versions[digest] = report
     except GovernanceError as exc:
         return {}, str(exc)
-    except (OSError, ValueError, ImportError):
-        return {}, "Event history unavailable. Check links, permissions and temporary storage."
-    finally:
-        evicted.close()
+    except (OSError, ValueError):
+        return {}, "Event history unavailable. Check links and permissions."
     return history, None
 
 

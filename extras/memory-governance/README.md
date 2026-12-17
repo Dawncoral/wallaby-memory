@@ -48,7 +48,7 @@ python3 scripts/memory_governance.py upgrade \
   --source /path/to/newer/memory_governance.py
 ```
 
-The preview shows the current and available versions and the backup path. If you approve it, run the same command with `--apply`. Only the CLI is replaced, after a backup is written to `.memory/backups/`. The new CLI must start and report the expected version, or the original is restored automatically. `MEMORY.md`, `NOW.md`, `.memory/` configs, receipts, and all other project files stay untouched. Downgrades are refused.
+The preview shows the current and available versions and the backup path. If you approve it, run the same command with `--apply`. Only the CLI is replaced, after a backup is written to `.memory/backups/`. It keeps the old file's permissions and refuses a CLI or backup path that is a link. The new CLI must start and report the expected version, or the original is restored automatically. `MEMORY.md`, `NOW.md`, `.memory/` configs, receipts, and all other project files stay untouched. Downgrades are refused.
 
 The 1.4.3 commands create their own files under `.memory/` when you first use them, and they never rewrite an existing one. The test suite installs the published 1.4.0 and 1.4.2 CLIs, upgrades each, and compares every file.
 
@@ -426,7 +426,7 @@ Each write takes the model and optional effort setting from one source. Explicit
 
 The report adds a `doc_generation` field to the existing event in `.memory/events.jsonl`. The CLI hashes up to ten indexed documents per write, each at most 8 MiB. It skips links, hidden paths and names that suggest secrets. The report contains no document text. Anyone who can read the event log can see the reports. Set `WALLABY_MEMORY_PROVENANCE=0` to stop adding them.
 
-Document lookup reads up to 8 MiB across `INDEX.md` and its parts. It returns `history_warning` if the event log exceeds 8 MiB or the chain breaks. You can still look up index rows.
+Document lookup reads up to 8 MiB across `INDEX.md` and its parts. It reads the event log one line at a time, so the log's size sets no limit. It returns `history_warning` if the chain breaks or one event is over 1 MiB. You can still look up index rows.
 
 ### See what was written, and by whom
 

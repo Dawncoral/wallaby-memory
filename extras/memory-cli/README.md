@@ -60,11 +60,14 @@ wallaby-memory doctor   [--target DIR] [--trust-scripts]          # the checks, 
 wallaby-memory restore  [--target DIR]                             # undo what connect wrote
 wallaby-memory serve    [--root DIR] [server options]              # the Memory MCP server, over stdio
 wallaby-memory updates [status|on|off|check] [--target DIR]       # release checks for this OS user
+wallaby-memory upgrade  [--target DIR] [--apply]                  # replace the project's Memory MCP server
 ```
 
 `doctor` ends with `Doctor: PASS` when the setup works. When the weekly checks found something to tidy, it lists those lines first and says so on the PASS line, and still exits 0: it checks that the setup works. To gate CI on the weekly checks, run `scripts/health_check.py` and `scripts/reconcile.py` themselves; they exit nonzero when they find something.
 
 An entry written by another Python, say `init` under 3.12 and `doctor` under 3.9, passes when that Python can still start the server; `doctor` starts it to check.
+
+`upgrade` replaces `scripts/wallaby_memory_mcp.py` with the copy in this package. Without `--apply` it only says whether it can. It stops when the installed server differs from every release, since that may be your own edit. It records the new file's SHA-256 in `~/.wallaby-memory/reload/`, outside the project. On macOS and Linux the running server checks that record and loads the new code on the next request. The other scripts in `scripts/` are not touched; the [migration steps](https://github.com/Dawncoral/wallaby-memory/blob/main/CHANGELOG.md) say how to replace them.
 
 `serve` runs the Memory MCP server from the package itself. Clients that install servers from the [MCP Registry](https://registry.modelcontextprotocol.io), where this one is listed as `io.github.Dawncoral/wallaby-memory`, start it as `uvx wallaby-memory serve` or `npx wallaby-memory serve`. It serves `--root`, else `WALLABY_MEMORY_ROOT`, else the folder the client starts it in. It creates no project files, so run `init` in the project first. Started this way, it never runs the project's `scripts/`; it uses the governance CLI shipped with it.
 
@@ -74,7 +77,7 @@ The client config starts the server with a Python that stays installed. Under `u
 
 ## Release checks
 
-The MCP server in 1.5.5 and later checks GitHub for the latest stable release on `memory_read`. Automatic checks are on by default. They run at most once every six hours across projects for the same OS user. The server asks the agent to pass on a new version and a link once. A slow reply can wait until the next read. No update installs itself.
+The MCP server in 1.5.5 and later checks GitHub for the latest stable release in the background, when it starts and again while it runs. Automatic checks are on by default. They run at most once every six hours across projects for the same OS user. On `memory_read` the server asks the agent to pass on a new version and a link once. A read never waits for GitHub. No update installs itself.
 
 - `wallaby-memory updates status` shows the local setting and the last successful automatic check.
 - `wallaby-memory updates off` turns automatic checks off. Run it before the first read to skip all automatic requests. Use `updates on` to resume.

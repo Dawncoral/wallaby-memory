@@ -39,6 +39,11 @@ class Patterns(unittest.TestCase):
         self.assertIsNone(health["_secret_on_line"]("sk-example" + "z" * 16))
         self.assertTrue(health["_secret_on_line"]("password: required, password=" + "cB38!"))
         self.assertTrue(health["_secret_on_line"]("github_pat_" + "x" * 50))
+        # The scan reads code too: an expression or a word is not a secret written out.
+        for line in ("token = m.group(0)", "token = os.environ[\"API_TOKEN\"]", "password = get_password()",
+                     "token: per-request", "see `password=` in the README", "password: hunter"):
+            self.assertIsNone(health["_secret_on_line"](line), line)
+        self.assertTrue(health["_secret_on_line"]("token = \"" + "aB32" * 3 + "\""))
 
     def test_unmodified_quickstart_scripts_have_no_findings(self):
         with tempfile.TemporaryDirectory() as folder:

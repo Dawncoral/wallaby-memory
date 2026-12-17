@@ -83,7 +83,7 @@ An earlier run with Kimi K3.1 Pro as the reader is [written up on our blog](http
 - **Redaction is a backstop.** Before a line is saved, the write tools blank keys, tokens, emails, IP addresses, and passwords written after `password=` or its Chinese equivalent. They do not catch phone, ID card or bank card numbers, or a secret written any other way. Keep secrets out of memory files. The weekly health check looks for common key patterns in tracked files.
 - **The rules are instructions; the checks come after.** The entry file tells the agent when to read and write memory, and nothing forces it to. `doctor`, the health check and the weekly reconcile are deterministic and catch the drift afterwards.
 - **One project on one machine.** Several agents can share a project. IDs and the event log do not coordinate across machines.
-- **The optional layers are big.** The core is an entry file and a few Markdown files. The governance CLI is one file of about 6,800 lines and the MCP server one of about 2,500, both standard library only, and both can be skipped.
+- **The optional layers are big.** The core is an entry file and a few Markdown files. The governance CLI is one file of about 7,000 lines and the MCP server one of about 3,000, both standard library only, and both can be skipped.
 - **Made by an inference provider.** Wallaby sells LLM inference. The memory tools keep your files on your machine and work without a Wallaby account. The [release check](#updating) contacts GitHub by default. Only the benchmark kit calls a model, the one you point it at.
 
 ## The 30-second version

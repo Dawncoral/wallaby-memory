@@ -40,7 +40,8 @@ Keep the feedback instruction as one unnumbered footer. Move it to a numbered st
 ## Files
 
 - Failure ledger: `~/.skill-forge/ledger.jsonl` (append-only; schema in `../schema/ledger.md`)
-- Skill search paths: `$SKILL_FORGE_DIRS` (os.pathsep-separated) takes priority, then the current directory, `~/.hermes/skills`, `~/.claude/skills`, `~/.config/hermes/skills`
+- Ledger lock: `~/.skill-forge/ledger.jsonl.lock`, an empty file that stays; agents writing at the same time take turns
+- Skill search paths: `$SKILL_FORGE_DIRS` (os.pathsep-separated) takes priority, then the current directory, `~/.hermes/skills`, `~/.claude/skills`, `~/.config/hermes/skills`. `skill_optimize` reads only a file named `SKILL.md` inside these folders, after following links, so a skill folder linked in from elsewhere needs its real folder in `SKILL_FORGE_DIRS`. Pasted `content` works anywhere.
 
 ## Evaluation evidence
 
@@ -48,11 +49,11 @@ See [Evidence](../README.md#evidence) for the existing experiment assets and the
 
 ## Updating
 
-On macOS and Linux the server picks up a new version of its own file. No reconnect is needed. When the file on disk
-changes, the next request is answered by the new code, in the same process and over the same pipes, and the reply
-carries one line saying so. Code that does not start is left alone and reported in the reply. On Windows, and with
-`SKILL_FORGE_MCP_HOT_RELOAD=0`, the server only says that a reconnect is needed. New tool parameters may still need a
-reconnect, because some clients do not refresh their tool list.
+When its file on disk changes, the server says that a reconnect is needed. It reloads itself only when you start it
+with `SKILL_FORGE_MCP_HOT_RELOAD_DEV=1`, for code you are editing, and only on macOS and Linux. Then the next request is
+answered by the new code, in the same process and over the same pipes, and the reply carries one line saying so. Code
+that does not start is left alone and reported in the reply. `SKILL_FORGE_MCP_HOT_RELOAD=0` turns reloading off. New
+tool parameters may still need a reconnect, because some clients do not refresh their tool list.
 
 ```sh
 python3 ../../hot_reload_test.py   # both servers, started from a temporary copy (macOS and Linux)

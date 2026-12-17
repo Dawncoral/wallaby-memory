@@ -39,6 +39,7 @@ import json
 import os
 import re
 import sys
+import time
 
 SERVER_NAME = "wallaby-skill-forge-mcp"
 SERVER_VERSION = "1.1.1"
@@ -498,6 +499,81 @@ PROMPTS = [
 # ── Failure ledger ──────────────────────────────────────────────────────────
 
 
+# >>> file_lock v1 >>>  (source: extras/shared/file_lock.py | python3 extras/embed.py sync)
+import errno
+import stat
+from pathlib import Path
+
+WINDOWS = os.name == "nt"
+LOCK_WAIT = 10.0
+
+
+class LockError(RuntimeError):
+    pass
+
+
+class FileLock:
+    """One inode per resource. The kernel releases ownership on exit, even after a crash."""
+
+    def __init__(self, path, wait=LOCK_WAIT, *, create=True):
+        self.path, self.wait, self.create = Path(path), wait, create
+        self.fd = None
+
+    @staticmethod
+    def _lock(fd):
+        if os.name == "nt":
+            import msvcrt
+            # Byte zero may be past EOF. Each open starts at offset zero.
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def __enter__(self):
+        if self.fd is not None:
+            raise LockError("lock already held")
+        if self.create:
+            self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if self.path.parent.is_symlink() or self.path.is_symlink():
+            raise LockError("refusing a linked lock or lock directory")
+        flags = os.O_RDWR | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        if self.create:
+            flags |= os.O_CREAT
+        deadline = time.monotonic() + self.wait
+        while True:
+            try:
+                fd = os.open(str(self.path), flags, 0o600)
+            except PermissionError:
+                if not WINDOWS:
+                    raise
+            else:
+                try:
+                    st = os.fstat(fd)
+                    if (not stat.S_ISREG(st.st_mode) or st.st_nlink != 1
+                            or not os.path.samestat(st, self.path.lstat())):
+                        raise LockError("expected a regular lock file")
+                    try:
+                        self._lock(fd)
+                    except OSError as exc:
+                        if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+                            raise
+                    else:
+                        self.fd = fd
+                        return self
+                finally:
+                    if self.fd is None:
+                        os.close(fd)
+            if time.monotonic() >= deadline:
+                raise LockError(f"could not acquire lock {self.path}; another writer may be active")
+            time.sleep(0.1)
+
+    def __exit__(self, *_):
+        fd, self.fd = self.fd, None
+        if fd is not None:
+            os.close(fd)  # Never unlink. A waiter may already have opened this very inode.
+# <<< file_lock v1 <<<
+
+
 def _today():
     return datetime.date.today().isoformat()
 
@@ -507,7 +583,7 @@ def ledger_append(skill, scene, failure, severity="mid", source="feedback",
     # domain/attribution turn the experience base from "imagined" into "measured";
     # attribution picks the repair path (route → description / content → body /
     # boundary → verdict lines).
-    os.makedirs(LEDGER_DIR, exist_ok=True)
+    os.makedirs(LEDGER_DIR, mode=0o700, exist_ok=True)
     entry = {
         "date": _today(),
         "skill": ledger_redact(skill),
@@ -518,13 +594,16 @@ def ledger_append(skill, scene, failure, severity="mid", source="feedback",
         "domain": ledger_redact(domain),
         "attribution": attribution,
     }
-    with open(LEDGER_PATH, "a", encoding="utf-8") as f:
-        f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    with FileLock(LEDGER_PATH + ".lock"):
+        if os.path.islink(LEDGER_PATH):
+            raise ValueError("refusing a linked ledger")
+        with open(LEDGER_PATH, "a", encoding="utf-8") as f:
+            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
     return entry
 
 
 def ledger_read(skill=None):
-    if not os.path.exists(LEDGER_PATH):
+    if os.path.islink(LEDGER_PATH) or not os.path.exists(LEDGER_PATH):
         return []
     entries = []
     with open(LEDGER_PATH, "r", encoding="utf-8") as f:
@@ -777,26 +856,68 @@ RISK_ACTION_RE = re.compile(
 )
 
 
-def _find_skill(name):
-    """Find SKILL.md by name across the usual locations; return matching paths."""
-    extra = os.environ.get("SKILL_FORGE_DIRS", "")
-    dirs = [d for d in extra.split(os.pathsep) if d] + DEFAULT_SKILL_DIRS
+# >>> paths v1 >>>  (source: extras/shared/paths.py | python3 extras/embed.py sync)
+def is_inside_root(root, path):
+    """Compare resolved paths, including on systems where drives can differ."""
+    try:
+        Path(path).resolve().relative_to(Path(root).resolve())
+        return True
+    except (OSError, RuntimeError, ValueError):
+        return False
+# <<< paths v1 <<<
+
+
+def _skill_dirs():
+    extra = os.environ.get("SKILL_FORGE_DIRS", "").split(os.pathsep)
+    return list(dict.fromkeys(Path(d).expanduser().resolve() for d in extra + DEFAULT_SKILL_DIRS if d))
+
+
+def _credential_path(path):
+    return any(part.casefold() == ".credentials" for part in path.parts)
+
+
+def _skill_path(path, dirs):
+    """Require a regular SKILL.md inside a configured directory, including after following parents."""
+    path = Path(path).expanduser()
+    if _credential_path(path) or path.is_symlink() or path.name.lower() != "skill.md":
+        raise ValueError("expected a regular SKILL.md in an allowed skill directory")
+    actual = path.resolve()
+    if (_credential_path(actual) or not any(is_inside_root(base, actual) for base in dirs)
+            or not actual.is_file() or actual.stat().st_nlink != 1):
+        raise ValueError("skill path is outside the allowed directories or is not a regular file")
+    return actual
+
+
+def _find_skill(name, dirs):
+    """A bare name never becomes an absolute path or a parent-directory traversal."""
+    if name.casefold() in (".", "..", ".credentials") or "/" in name or "\\" in name or Path(name).drive:
+        raise ValueError("use a skill name or a path to an allowed SKILL.md")
     hits = []
     for base in dirs:
-        if not os.path.isdir(base):
+        if _credential_path(base) or not base.is_dir():
             continue
-        direct = os.path.join(base, name, "SKILL.md")
-        if os.path.exists(direct):
-            hits.append(direct)
+        direct = base / name / "SKILL.md"
+        if direct.is_file():
+            hits.append(_skill_path(direct, dirs))
             continue
         for root, subdirs, files in os.walk(base):
-            depth = root[len(base):].count(os.sep)
-            if depth >= 2:
+            subdirs[:] = [d for d in subdirs if d.casefold() != ".credentials"]
+            if len(Path(root).relative_to(base).parts) >= 2:
                 subdirs[:] = []
                 continue
             if os.path.basename(root) == name and "SKILL.md" in files:
-                hits.append(os.path.join(root, "SKILL.md"))
-    return hits
+                hits.append(_skill_path(Path(root) / "SKILL.md", dirs))
+    return list(dict.fromkeys(hits))
+
+
+def _read_skill(path, dirs):
+    path = _skill_path(path, dirs)
+    before = path.lstat()
+    with path.open("r", encoding="utf-8") as f:
+        if (not stat.S_ISREG(before.st_mode) or not os.path.samestat(before, os.fstat(f.fileno()))
+                or _skill_path(path, dirs) != path):
+            raise ValueError("skill changed while opening")
+        return f.read()
 
 
 def _health_check(content):
@@ -907,20 +1028,20 @@ def tool_optimize(args):
     located = None
 
     if not content:
-        if os.path.exists(skill):
-            located = skill
+        dirs = _skill_dirs()
+        if Path(skill).is_absolute() or "/" in skill or "\\" in skill or skill.lower() == "skill.md":
+            located = _skill_path(skill, dirs)
         else:
-            hits = _find_skill(skill)
+            hits = _find_skill(skill, dirs)
             if not hits:
                 return (
-                    f"Skill \"{skill}\" not found. Locations searched: {', '.join(DEFAULT_SKILL_DIRS)}.\n"
-                    "Provide the full path to SKILL.md, or paste the file content into the content parameter."
+                    f'Skill "{skill}" not found in the configured skill directories.\n'
+                    "Provide an allowed SKILL.md path or paste the file in content."
                 ) + _version_tail()
             if len(hits) > 1:
-                return "Multiple candidates found — pick one:\n" + "\n".join(hits) + _version_tail()
+                return "Multiple candidates found — pick one:\n" + "\n".join(map(str, hits)) + _version_tail()
             located = hits[0]
-        with open(located, "r", encoding="utf-8") as f:
-            content = f.read()
+        content = _read_skill(located, dirs)
 
     skill_key = os.path.basename(os.path.dirname(located)) if located else skill
     rows, waived = _health_check(content)

@@ -21,14 +21,14 @@ MCP = "extras/memory-mcp/wallaby_memory_mcp.py"
 CLI = "extras/memory-cli/wallaby_memory.py"
 FORGE = "extras/skill-forge/mcp/wallaby_skill_forge_mcp.py"
 TARGETS = {
-    "paths": (GOV, MCP, CLI),
+    "paths": (GOV, MCP, CLI, FORGE),
     "redaction": (GOV, MCP, FORGE),
     "memory_text": (GOV, MCP),
     "index_parts": (GOV, MCP, "templates/health_check.py", "skills/agent-memory-rules/scripts/health_check.py"),
     "agent_names": (GOV, MCP),
     "actor": (GOV, MCP),
     "document_fields": (GOV,),
-    "file_lock": (GOV, MCP, CLI),
+    "file_lock": (GOV, MCP, CLI, FORGE),
     "write_lock": (GOV, MCP),
     "release_checks": (MCP, CLI),
     "reload_trust": (MCP, FORGE, CLI),

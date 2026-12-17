@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 
+os.environ["WALLABY_MEMORY_NO_NETWORK"] = "1"
 HERE = os.path.dirname(os.path.abspath(__file__))
 SERVER = os.path.join(HERE, "wallaby_memory_mcp.py")
 PASS = FAIL = 0

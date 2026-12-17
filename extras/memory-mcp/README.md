@@ -1,7 +1,7 @@
 <!-- wallaby-agent-rules 1.5.5 -->
 # Memory MCP
 
-**A second door to the same files.** Your memory stays in `MEMORY.md`, `NOW.md`, `INDEX.md`, and `LOG.md`, read through the entry file. This optional server opens those files to agents that never load the entry file, such as an agent started by a workbench or a remote runner. It keeps no store, cache, or index of its own.
+**A second door to the same files.** Your memory stays in `MEMORY.md`, `NOW.md`, `INDEX.md`, and `LOG.md`, read through the entry file. This optional server opens those files to agents that never load the entry file, such as an agent started by a workbench or a remote runner. It keeps no separate copy or index of your memory.
 
 One Python file, standard library only, MCP over stdio. Server version 0.5.8.
 
@@ -82,11 +82,17 @@ With entry files, `memory_locate` answers in this order. The INDEX.md rows, the 
 
 ## Versions
 
-Each core file carries a first-line marker such as `<!-- wallaby-agent-rules 1.0.1 -->`, and the marker changes only when that file changes. The marker keeps the project's old name, so installs from before the rename are still recognized. In 1.4.3 the newest core-file marker is still 1.0.1. `memory_status` compares your files against that format, not against the release number. A current install gets no upgrade hint. An install with a pre-1.0 marker (`v1` to `v4.1`) is sent to the L2 upgrade check in [PROMPT.md](../../PROMPT.md), which never overwrites your content.
+Each core file carries a first-line marker such as `<!-- wallaby-agent-rules 1.0.1 -->`, and the marker changes only when that file changes. The marker keeps the project's old name, so installs from before the rename are still recognized. In 1.5.5 the newest core-file marker is still 1.0.1. `memory_status` compares your files against that format, not against the release number. Release notifications are separate. An install with a pre-1.0 marker (`v1` to `v4.1`) is sent to the L2 upgrade check in [PROMPT.md](../../PROMPT.md), which never overwrites your content.
 
 Agents bind to the tool names, not to the file layout. If the files change shape in a later release, you update this server and leave agent configs alone.
 
 ## Updating
+
+The MCP server in 1.5.5 and later checks GitHub for the latest stable release on `memory_read`. Automatic checks are on by default. They run at most once every six hours across projects for the same OS user. The server asks the agent to pass on a new version and a link once. A slow reply can wait until the next read. No update installs itself. A release notice appears as one `[update]` line. `memory_status` reports `release_checks` from disk.
+
+The request sends no project data, memory, or user ID. GitHub sees your IP address. The server saves the setting, versions and times in `~/.wallaby-memory/updates.json`. Run `uvx wallaby-memory updates off` before the first read to opt out, or `uvx wallaby-memory updates on` to resume. Set `WALLABY_MEMORY_NO_NETWORK=1` in the server and CLI environment to block automatic and manual release checks. See the [CLI guide](../memory-cli/README.md#release-checks).
+
+### After you replace the server file
 
 On macOS and Linux the server picks up a new version of its own file. No reconnect is needed. When the file on disk
 changes, the next request is answered by the new code, in the same process and over the same pipes, and the reply

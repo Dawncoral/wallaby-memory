@@ -47,7 +47,7 @@ A client counts as used when its folder or file is in the project (`.claude/`, `
 - It never writes a user-wide client config.
 - It never overwrites a file or an entry that is already there. If the existing `wallaby-memory` entry differs, or it cannot parse a config, it prints the entry and leaves the file alone. An entry that starts the same server for the same project with another Python counts as there. A Codex config that writes `mcp_servers` as an inline table gets the entry printed in inline form, because TOML lets no table join an inline one.
 - Before it first changes an existing config, it keeps a copy named `*.wallaby-backup` next to it, with the same permissions. `wallaby-memory restore` puts the copies back and removes the files it created. It puts a copy back only while the config is still that copy plus the `wallaby-memory` entry, and removes a file only while it holds nothing else. The copies and the manifest sit in the project, where a repository could ship forged ones; this way they can only take our entry out. A config you changed after `connect` is left alone, with a note to remove the entry by hand.
-- It needs no model, API key or network. Running it twice changes nothing.
+- Once installed, `init`, `doctor`, `connect` and `restore` run locally without a model, API key or network connection.
 - It never writes through a link that leads out of the project, and `restore` touches only the files this tool writes, whatever the manifest says.
 - It never runs or wires a script in `scripts/` that differs from every copy a wallaby-memory release shipped: `wallaby_memory_mcp.py`, `memory_governance.py`, `health_check.py` and `reconcile.py`. The client config runs the server, the server runs the governance CLI, and `doctor` runs all four, so a changed copy may be your own edit or code that came with someone else's repository. It lists the files and stops. Read them, then run again with `--trust-scripts`. The approval covers that run only and is not stored in the project, where a repository could ship a forged one.
 
@@ -59,17 +59,29 @@ wallaby-memory connect  [--target DIR] [--hosts ...] [--dry-run] [--trust-script
 wallaby-memory doctor   [--target DIR] [--trust-scripts]          # the checks, including a handshake with the server
 wallaby-memory restore  [--target DIR]                             # undo what connect wrote
 wallaby-memory serve    [--root DIR] [server options]              # the Memory MCP server, over stdio
+wallaby-memory updates [status|on|off|check] [--target DIR]       # release checks for this OS user
 ```
 
 `doctor` ends with `Doctor: PASS` when the setup works. When the weekly checks found something to tidy, it lists those lines first and says so on the PASS line, and still exits 0: it checks that the setup works. To gate CI on the weekly checks, run `scripts/health_check.py` and `scripts/reconcile.py` themselves; they exit nonzero when they find something.
 
 An entry written by another Python, say `init` under 3.12 and `doctor` under 3.9, passes when that Python can still start the server; `doctor` starts it to check.
 
-`serve` runs the Memory MCP server from the package itself. Clients that install servers from the [MCP Registry](https://registry.modelcontextprotocol.io), where this one is listed as `io.github.Dawncoral/wallaby-memory`, start it as `uvx wallaby-memory serve` or `npx wallaby-memory serve`. It serves `--root`, else `WALLABY_MEMORY_ROOT`, else the folder the client starts it in. It writes nothing, so run `init` in the project first. Started this way, it never runs the project's `scripts/`; it uses the governance CLI shipped with it.
+`serve` runs the Memory MCP server from the package itself. Clients that install servers from the [MCP Registry](https://registry.modelcontextprotocol.io), where this one is listed as `io.github.Dawncoral/wallaby-memory`, start it as `uvx wallaby-memory serve` or `npx wallaby-memory serve`. It serves `--root`, else `WALLABY_MEMORY_ROOT`, else the folder the client starts it in. It creates no project files, so run `init` in the project first. Started this way, it never runs the project's `scripts/`; it uses the governance CLI shipped with it.
 
 Codex configs on Python 3.9 and 3.10, which have no TOML reader of their own, are read by a small reader that follows the forms Codex accepts: arrays over several lines, inline tables, dotted keys. If it still cannot follow a file, `connect` leaves the file alone and `doctor` says the entry was not checked, instead of calling it different.
 
 The client config starts the server with a Python that stays installed. Under `uvx` that is the interpreter its temporary environment was made from, so clearing the uv cache does not break the config.
+
+## Release checks
+
+The MCP server in 1.5.5 and later checks GitHub for the latest stable release on `memory_read`. Automatic checks are on by default. They run at most once every six hours across projects for the same OS user. The server asks the agent to pass on a new version and a link once. A slow reply can wait until the next read. No update installs itself.
+
+- `wallaby-memory updates status` shows the local setting and the last successful automatic check.
+- `wallaby-memory updates off` turns automatic checks off. Run it before the first read to skip all automatic requests. Use `updates on` to resume.
+- `wallaby-memory updates check` asks GitHub now, even if automatic checks are off. Run it in your project to compare local scripts with this installer. It leaves the files alone. `doctor` also shows differences, without contacting GitHub.
+- Set `WALLABY_MEMORY_NO_NETWORK=1` for the server and CLI to block both kinds of release check. Package managers have their own network settings.
+
+The request sends no project data, memory, or user ID. GitHub sees your IP address. The server saves the setting, versions and times in `~/.wallaby-memory/updates.json`. Older copies under `scripts/` need a manual update. Check [the migration steps](https://github.com/Dawncoral/wallaby-memory/blob/main/CHANGELOG.md) before replacing a script.
 
 ## DeepSeek Harness
 

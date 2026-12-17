@@ -7,6 +7,7 @@
   wallaby-memory init      [--target DIR] [--hosts auto|none|claude,cursor,...] [--dry-run] [--trust-scripts]
   wallaby-memory connect   [--target DIR] [--hosts ...] [--dry-run] [--trust-scripts]   # only the MCP part of init
   wallaby-memory doctor    [--target DIR] [--trust-scripts]
+  wallaby-memory updates   [check|on|off|status] [--target DIR]         # optional GitHub release checks
   wallaby-memory restore   [--target DIR]                               # undo what connect wrote
   wallaby-memory serve     [--root DIR] [server options]                # the Memory MCP server over stdio
 
@@ -17,7 +18,7 @@ checks, including a handshake with the server. It ends with `Doctor: PASS` or `D
 each client still asks of you (most clients ask you to approve a project's servers once).
 
 What it will not do:
-- It never touches a user-global client config. Only files inside the target project are written.
+- It never touches a user-global client config. Setup writes only inside the target project.
 - It never overwrites an existing `wallaby-memory` entry that differs, and never rewrites a config it cannot parse;
   in both cases it prints the snippet and the path and leaves the file alone.
 - Before the first change to an existing config it keeps one backup next to it (`<name>.wallaby-backup`); `restore`
@@ -30,9 +31,11 @@ What it will not do:
   `--trust-scripts` lets that one run go ahead after you have read them; the approval is not stored.
 
 `serve` runs the Memory MCP server this package carries, for a client that starts servers with `uvx` or `npx`
-(the MCP Registry entry does). It writes nothing; run `init` in the project first.
+(the MCP Registry entry does). Run `init` in the project first. Release checks keep their settings,
+versions and times in ~/.wallaby-memory/updates.json.
 
-Running it twice changes nothing the second time. Standard library only; no model, API key, or network.
+Running setup twice changes nothing the second time. Standard library only. Setup works offline.
+The MCP server checks GitHub for releases by default on memory_read. Run `updates off` to opt out.
 The same file runs from a repository checkout, from the wheel (`uvx wallaby-memory`) and from the npm package
 (`npx wallaby-memory`): it finds the files it installs relative to its own location.
 """
@@ -50,6 +53,7 @@ import tempfile
 from pathlib import Path
 
 VERSION = "1.5.5"
+RELEASE_URL = "https://github.com/Dawncoral/wallaby-memory/releases"
 HERE = Path(__file__).resolve().parent
 REPO_ROOT = HERE.parents[1]
 QUICKSTART_DIR = REPO_ROOT / "extras" / "memory-governance"
@@ -101,8 +105,8 @@ KNOWN_SCRIPT_HASHES = frozenset("""
 a44bd134e8c7ebdd a6de7f3a0de897b9 a7b6bec50c564132 a81c5c25685e7360 ae4092b5b577fff0 b00987b7c1a0824f
 b19d50153da2eea0 c1383d78505b3ee6 c6e5ab87fdc4959c c78ffea5b2ea80e2 c9746205689e5213 cfbec45adf75522b
 d168e2c84af9ac49 d2c684dc45994eb8 d7f8fc1908c87af7 daee09830ba4b3fd dfa7753db78c7d50 e0abeaf7accafaa0
-e0e0e8b4d8ba1751 e264dd11d597d1cb eb01f0ffa61a42dc ec3b6daea79a8feb ef9273b4fb5f7d6e efc241ba914d25f9
-f3b28145eead4302 f98ea03b02b61e55 fcb2ac9a26699aee
+e0e0e8b4d8ba1751 e264dd11d597d1cb e608a348bf17d14f eb01f0ffa61a42dc ec3b6daea79a8feb ef9273b4fb5f7d6e
+efc241ba914d25f9 f3b28145eead4302 f98ea03b02b61e55 fcb2ac9a26699aee
 """.split())
 
 # host -> (project-level config path, format, markers that show the project uses this host)
@@ -942,6 +946,83 @@ def handshake(root: Path, entry: dict) -> tuple[bool, str]:
     return True, "answers as %s %s with %d tools" % (info.get("name", "?"), info.get("version", "?"), len(tools))
 
 
+def project_versions(root: Path) -> None:
+    """Compare the project's actual scripts with this installer, without running them."""
+    different = []
+    for rel, src in PROJECT_SCRIPTS.items():
+        path = root / rel
+        if not (path.exists() or path.is_symlink()):
+            continue
+        if path.is_symlink() or not path.is_file() or not _inside(root, path):
+            different.append(f"{rel} (cannot verify)")
+            continue
+        try:
+            with path.open("rb") as f:
+                raw = f.read(2 * 1024 * 1024 + 1)
+            if len(raw) > 2 * 1024 * 1024:
+                different.append(f"{rel} (too large to verify)")
+                continue
+            h = hashlib.sha256(raw.replace(b"\r\n", b"\n")).hexdigest()[:16]
+            if src.is_file() and h == _script_hash(src):
+                continue
+        except OSError:
+            different.append(f"{rel} (cannot verify)")
+            continue
+        label = "local or unknown copy"
+        if h in KNOWN_SCRIPT_HASHES:
+            match = re.search(rb'^(?:RULES_VERSION|VERSION) = "([0-9]+\.[0-9]+\.[0-9]+)"',
+                              raw, re.M)
+            label = "shipped with " + match[1].decode("ascii") if match else "other release"
+        different.append(f"{rel} ({label})")
+    if different:
+        print(f"Project scripts differ from wallaby-memory {VERSION}. A passing check only confirms setup.")
+        for note in different:
+            print("  " + note)
+        print("Review the migration steps before replacing any files: " + RELEASE_URL)
+
+
+def updates(action: str, root: Path) -> int:
+    # The server also ships as a single file. Use its checker, always from this package.
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("_wallaby_release", str(MCP_SERVER_SRC))
+    server = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(server)
+    if action in ("on", "check"):
+        project_versions(root)
+    if action == "check":
+        if os.environ.get("WALLABY_MEMORY_NO_NETWORK") == "1":
+            print("Release check skipped. WALLABY_MEMORY_NO_NETWORK=1.")
+            return 1
+        latest = server.latest_release(timeout=10.0)
+        if not latest:
+            print("Could not check GitHub Releases. Try again later or visit " + RELEASE_URL)
+            return 1
+        print(f"wallaby-memory CLI {VERSION}. Latest GitHub release: {latest}.")
+        if server._vkey(latest) > server._vkey(VERSION):
+            print("Update available. See " + RELEASE_URL + "/tag/v" + latest)
+        return 0
+    if action in ("on", "off"):
+        try:
+            server.set_updates(action == "on")
+        except (OSError, RuntimeError, ValueError, RecursionError) as exc:
+            raise CliError("could not save update settings for this user") from exc
+    state = server.update_status()
+    if state.get("error"):
+        raise CliError(state["error"])
+    print("Automatic release checks: " + ("on" if state["enabled"] else "off") + " for this user.")
+    if state["enabled"]:
+        print("Servers from wallaby-memory 1.5.5 or later check GitHub on memory_read at most once every six hours.")
+        if state.get("latest") and state.get("checked"):
+            import datetime
+            checked = datetime.datetime.fromtimestamp(state["checked"], datetime.timezone.utc).isoformat()
+            print(f"Last successful check: {state['latest']} at {checked}.")
+        if state.get("attempt") != state.get("checked"):
+            print("The last check did not finish. Run wallaby-memory updates check to try again.")
+    if state.get("offline"):
+        print("WALLABY_MEMORY_NO_NETWORK=1 blocks release checks.")
+    return 0
+
+
 def doctor(root: Path, trust: bool = False) -> int:
     ok = True
     if not check_scripts(root, trust):
@@ -1014,6 +1095,7 @@ def doctor(root: Path, trust: bool = False) -> int:
             same = same if started[python] else None
         print("[%s] %s: %s" % (host, rel.as_posix(), detail))
         ok = ok and bool(same)
+    project_versions(root)
     if ok and notes:
         print("Doctor: PASS (the setup works; the weekly checks above found things to tidy)")
     else:
@@ -1044,6 +1126,8 @@ def init(root: Path, hosts_spec: str, dry_run: bool, trust: bool = False) -> int
         return rc
     rc = doctor(root, trust)
     if rc == 0:
+        print("New releases: " + RELEASE_URL + " (Watch > Custom > Releases).")
+        print("Servers from wallaby-memory 1.5.5 or later check GitHub on memory_read. To opt out: wallaby-memory updates off")
         next_steps(root, wired)
     return rc
 
@@ -1081,6 +1165,10 @@ def build_parser() -> argparse.ArgumentParser:
         if name == "init":
             p.add_argument("--connect-wallaby", action="store_true",
                            help="print the sign-up link for a Wallaby API key; nothing is registered for you")
+    p = sub.add_parser("updates", help="check GitHub for a release or change automatic notices (on by default)")
+    p.add_argument("action", choices=("check", "on", "off", "status"), nargs="?", default="status",
+                   help="check once, enable or disable checks on memory_read, or show local settings")
+    p.add_argument("--target", default=".", help="compare this project with the CLI on a one-time check")
     # main() hands everything after `serve` to the server before argparse sees it; this entry is for --help.
     sub.add_parser("serve", help="run the Memory MCP server over stdio: --root DIR, then the server's own options",
                    add_help=False)
@@ -1096,6 +1184,8 @@ def main(argv=None) -> int:
     try:
         if not root.is_dir():
             raise CliError("the target is not a directory: %s" % root)
+        if args.command == "updates":
+            return updates(args.action, root)
         if args.command == "init":
             rc = init(root, args.hosts, args.dry_run, args.trust_scripts)
             if getattr(args, "connect_wallaby", False):

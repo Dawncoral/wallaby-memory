@@ -81,8 +81,8 @@ LongMemEval-S 有 500 道题，每道题配一段和同一个用户的长聊天�
 - **脱敏只是兜底。** 写入工具在保存一行之前，会把密钥、令牌、邮箱、IP 地址，以及写在 `password=`、`密码：`、`密码是` 后面的密码换掉。手机号、身份证号、银行卡号不在其列，换个写法的秘密也拦不住。秘密不要写进记忆文件；每周的健康检查会在纳入版本库的文件里查常见的密钥格式。
 - **规则靠指令，检查在事后。** 入口文件告诉 agent 什么时候读写记忆，没有任何东西强制它照做。`doctor`、健康检查和每周对账都是确定性的，在事后抓漂移。
 - **一台机器上的一个项目。** 多个 agent 可以共用一个项目；编号和事件日志不跨机器协调。
-- **可选的几层不小。** 核心只是一个入口文件加几个 Markdown 文件。治理命令行是一个约 6,200 行的文件，MCP 服务器约 2,200 行，都只用标准库，也都可以不装。
-- **出自一家推理服务商。** Wallaby 提供大模型推理服务。这些记忆工具不需要 Wallaby 账号，也不联网；用什么模型都行。只有基准测试包会调用模型，调用的是你指定的那个。
+- **可选的几层不小。** 核心只是一个入口文件加几个 Markdown 文件。治理命令行是一个约 6,500 行的文件，MCP 服务器约 2,500 行，都只用标准库，也都可以不装。
+- **出自一家推理服务商。** Wallaby 提供大模型推理服务。记忆文件保存在本机，使用工具无需 Wallaby 账号。默认开启的[新版提醒](#已在用升级)会访问 GitHub。只有基准测试包会调用你指定的模型。
 
 ## 30 秒看懂
 
@@ -179,7 +179,13 @@ python3 scripts/memory_governance.py doctor
 
 ## 已在用？升级
 
-把 [PROMPT.zh-CN.md](PROMPT.zh-CN.md) 里的 **L2 —— 升级检查** 提示词粘给你的 AI。它会识别你的版本（靠首行标记注释或文件指纹），给出增量升级清单——你逐项批准。**你的内容永远不会被覆盖。** 每个版本都发 GitHub Release（含迁移说明），watch 这个仓库即可收到通知。版本历史与迁移步骤：[CHANGELOG.md](CHANGELOG.md)；从早期版本迁移的一页卡：[upgrade/pre-1.0.md](upgrade/pre-1.0.md)。
+从 1.5.5 起，MCP 服务器在读取记忆时默认向 [GitHub Releases](https://github.com/Dawncoral/wallaby-memory/releases) 查询最新正式版。同一台机器、同一系统用户每 6 小时最多自动查一次。发现新版，服务器会给 AI 一条带版本号和链接的提醒，请它转告你。查新请求不含记忆、项目路径或用户标识，GitHub 会看到连接的 IP 地址。断网也能读记忆，工具不会自动安装新版。
+
+第一次读取前就能用 `uvx wallaby-memory updates off` 或 `npx wallaby-memory updates off` 关掉自动查新。把 `off` 换成 `on` 重新开启。给服务器和命令行设置 `WALLABY_MEMORY_NO_NETWORK=1` 还能停用手动查新。uv 和 npm 的联网设置另算。
+
+**还在用旧版？** 新安装器会保留旧项目里的脚本。用新版在项目目录运行 `uvx wallaby-memory updates check` 或 `npx wallaby-memory updates check`，对照[迁移步骤](CHANGELOG.md)查看哪些脚本有变化。提醒由客户端实际启动的那份服务器发出。
+
+只用 Markdown 也能收到通知。在 GitHub 仓库选 **Watch → Custom → Releases**，或订阅[版本动态](https://github.com/Dawncoral/wallaby-memory/releases.atom)。把 [PROMPT.zh-CN.md](PROMPT.zh-CN.md) 里的 **L2 升级检查** 交给 AI，逐项看过差异再决定。
 
 ## 路线图
 

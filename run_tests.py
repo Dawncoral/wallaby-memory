@@ -28,7 +28,7 @@ SUITES = [
 def main():
     verbose = "-v" in sys.argv[1:]
     # Bytecode stays out of the repository, and out of $HOME on macOS's own Python, which some tests watch.
-    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", PYTHONIOENCODING="utf-8")
+    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", PYTHONIOENCODING="utf-8", WALLABY_MEMORY_NO_NETWORK="1")
     failed = []
     for name, cmd in SUITES:
         start = time.time()

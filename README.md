@@ -81,8 +81,8 @@ An earlier run with Kimi K3.1 Pro as the reader is [written up on our blog](http
 - **Redaction is a backstop.** Before a line is saved, the write tools blank keys, tokens, emails, IP addresses, and passwords written after `password=` or its Chinese equivalent. They do not catch phone, ID card or bank card numbers, or a secret written any other way. Keep secrets out of memory files. The weekly health check looks for common key patterns in tracked files.
 - **The rules are instructions; the checks come after.** The entry file tells the agent when to read and write memory, and nothing forces it to. `doctor`, the health check and the weekly reconcile are deterministic and catch the drift afterwards.
 - **One project on one machine.** Several agents can share a project. IDs and the event log do not coordinate across machines.
-- **The optional layers are big.** The core is an entry file and a few Markdown files. The governance CLI is one file of about 6,200 lines and the MCP server one of about 2,200, both standard library only, and both can be skipped.
-- **Made by an inference provider.** Wallaby sells LLM inference. The memory tools need no Wallaby account and make no network calls; they work with any model. Only the benchmark kit calls a model, the one you point it at.
+- **The optional layers are big.** The core is an entry file and a few Markdown files. The governance CLI is one file of about 6,500 lines and the MCP server one of about 2,500, both standard library only, and both can be skipped.
+- **Made by an inference provider.** Wallaby sells LLM inference. The memory tools keep your files on your machine and work without a Wallaby account. The [release check](#updating) contacts GitHub by default. Only the benchmark kit calls a model, the one you point it at.
 
 ## The 30-second version
 
@@ -184,7 +184,13 @@ The worked example, on Kimi K3 at Moonshot's list prices of 2026-11-05. A health
 
 ## Updating
 
-Already using this? Paste the **L2 — Upgrade check** prompt from [PROMPT.md](PROMPT.md) to your AI. It detects your version (via the first-line marker comment or file fingerprints), then proposes an incremental upgrade list — you approve item by item. **Your content is never overwritten.** Every version ships as a GitHub Release with migration notes — watch the repo to get notified. Version history and migration steps: [CHANGELOG.md](CHANGELOG.md); the one-page card for moving from pre-1.0 versions: [upgrade/pre-1.0.md](upgrade/pre-1.0.md).
+From wallaby-memory 1.5.5, `memory_read` checks [GitHub Releases](https://github.com/Dawncoral/wallaby-memory/releases) at most once every six hours when you use it. It asks your agent to show you each new version once per OS user on that machine. The request contains no memory, project path or user ID. GitHub sees the connection's IP address. Nothing installs automatically.
+
+To disable automatic checks before the first read, run `uvx wallaby-memory updates off` or `npx wallaby-memory updates off`. Run `updates on` to resume. To block even manual checks, set `WALLABY_MEMORY_NO_NETWORK=1` in the environment of the server and CLI. Package managers have their own network settings.
+
+**Already using an older copy?** Running a new installer leaves your existing scripts in place. Run `uvx wallaby-memory updates check` or `npx wallaby-memory updates check` in your project. Compare the script list with the [migration steps](CHANGELOG.md). The automatic notice comes from the server that your client actually starts.
+
+If you use only Markdown, choose **Watch → Custom → Releases** on GitHub or subscribe to the [release feed](https://github.com/Dawncoral/wallaby-memory/releases.atom). Paste the **L2 upgrade check** from [PROMPT.md](PROMPT.md) into your assistant to review each change. See [upgrading from pre-1.0](upgrade/pre-1.0.md) for older layouts.
 
 ## Roadmap
 

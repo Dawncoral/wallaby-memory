@@ -155,7 +155,7 @@ L0 不是另一套系统：它就是每题都按默认作答的 L1。两者跑�
 
 - 首行注释直接写明版本：1.0.0 起为语义化 `<!-- wallaby-agent-rules 1.0.0 -->`；早期安装为 `<!-- wallaby-agent-rules vX -->`（v1–v4.1）。
 - 无标记 → 按指纹推断：
-  - **1.5.5**：MCP 版本为 0.5.8，多了 memory_close 工具；scripts/health_check.py 和 scripts/reconcile.py 是 1.5.5 标记。MEMORY.md、NOW.md、INDEX.md、LOG.md 与 1.5.4 相同。治理命令行的 `write close` 必须用 `--pointer` 给出依据。
+  - **1.5.5**：MCP 版本为 0.5.8，多了 memory_close 工具和新版提醒；scripts/health_check.py 和 scripts/reconcile.py 是 1.5.5 标记。MEMORY.md、NOW.md、INDEX.md、LOG.md 与 1.5.4 相同。治理命令行的 `write close` 必须用 `--pointer` 给出依据。命令行工具已升级时，客户端仍可能在用旧服务器，所以要核对安装器和项目里的脚本并列出差异。收到提醒后等我确认再更新。
   - **1.5.4**：MCP 版本为 0.5.7；scripts/health_check.py 和 scripts/reconcile.py 仍是 1.5.3 标记。无需迁移；MEMORY.md、NOW.md、INDEX.md、LOG.md 与 1.5.3 相同。
   - **1.5.3**：MCP 版本为 0.5.6；scripts/health_check.py 和 scripts/reconcile.py 是 1.5.3 标记，开头多了 Apache-2.0 许可证声明，1.5.1 的副本照样能用。无需迁移；MEMORY.md、NOW.md、INDEX.md、LOG.md 与 1.5.2 相同。
   - **1.5.2**：MCP 版本为 0.5.5；scripts/health_check.py 和 scripts/reconcile.py 仍是 1.5.1 标记。无需迁移；MEMORY.md、NOW.md、INDEX.md、LOG.md 与 1.5.1 相同。

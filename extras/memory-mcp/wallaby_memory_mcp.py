@@ -6,7 +6,7 @@
 The memory stays what it is: MEMORY.md, NOW.md, INDEX.md, LOG.md (and PROPOSALS.md for the trust-
 building queue) as plain Markdown in the project. This server is an optional second door to the same
 files, for agents that do not read the entry file or that run somewhere the entry file is not loaded.
-It adds no store of its own: the files are the single source; nothing here is cached or indexed.
+It keeps no copy of your memory. Release checks store only settings, versions and times in your home directory.
 
 The tools follow the protocol, not a free search:
   memory_read     — the session-start read: MEMORY.md + NOW.md, with versions and the conflict rule,
@@ -209,12 +209,12 @@ class Memory:
                 os.unlink(tmp)
 
     @contextlib.contextmanager
-    def locked(self):
+    def locked(self, wait=LOCK_WAIT, directory=None):
         """One writer at a time for this root, across processes. Without .memory/ the project gets no new file:
-        the lock lives in the system temp directory, named after the root."""
+        the lock normally lives in the system temp directory, named after the root."""
         name = "wallaby-memory-" + hashlib.sha256(os.path.realpath(self.root).encode("utf-8")).hexdigest()[:16] + ".lock"
-        lock = os.path.join(tempfile.gettempdir(), name)
-        deadline = time.time() + LOCK_WAIT
+        lock = os.path.join(directory or tempfile.gettempdir(), name)
+        deadline = time.time() + wait
         while True:
             try:
                 fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
@@ -228,7 +228,7 @@ class Memory:
                     pass
             except PermissionError:
                 pass   # Windows: the file is still being deleted by the last writer
-            if time.time() > deadline:
+            if time.time() >= deadline:
                 raise RuntimeError("another write to this memory is still running; try again")
             time.sleep(0.02)
         try:
@@ -290,6 +290,192 @@ def _vkey(v):
     legacy = v.startswith("v")
     nums = tuple(int(x) for x in v.lstrip("v").split("."))
     return (0,) + nums if legacy else (1,) + nums
+
+
+# Keep the checker in this file: init installs a standalone server. The installer
+# loads this same code from its own distribution, never from a project's scripts/.
+RELEASE_URL = "https://github.com/Dawncoral/wallaby-memory/releases"
+CHECK_SECONDS = 6 * 3600
+CHECK_TIMEOUT = 4.0
+AUTO_WAIT = 0.15  # a slow network must not hold up a local read
+TAG_PART = r"(?:0|[1-9][0-9]{0,8})"
+RELEASE_NUMBER = re.compile(TAG_PART + r"\." + TAG_PART + r"\." + TAG_PART)
+
+
+def _update_file():
+    home = os.path.expanduser("~")
+    if not os.path.isabs(home):
+        raise OSError("no home directory")
+    folder = os.path.join(home, ".wallaby-memory")
+    path = os.path.join(folder, "updates.json")
+    if os.path.islink(folder) or os.path.islink(path):
+        raise OSError("update settings must not be links")
+    return path
+
+
+def _update_state():
+    path = _update_file()
+    if not os.path.lexists(path):
+        return {"enabled": True}
+    if not os.path.isfile(path):
+        raise OSError("not a settings file")
+    with open(path, "rb") as f:
+        raw = f.read(4097)
+    if len(raw) > 4096:
+        raise ValueError("invalid update settings")
+    data = json.loads(raw)
+    if not isinstance(data, dict) or type(data.get("enabled")) is not bool:
+        raise ValueError("invalid update settings")
+    if not data["enabled"]:
+        return {}
+    state = {"enabled": True}
+    for key in ("latest", "notified"):
+        if isinstance(data.get(key), str) and RELEASE_NUMBER.fullmatch(data[key]):
+            state[key] = data[key]
+    for key in ("attempt", "checked"):
+        if type(data.get(key)) is int and 0 < data[key] < 10**11:
+            state[key] = data[key]
+    return state
+
+
+def _save_updates(data):
+    path = _update_file()
+    folder = os.path.dirname(path)
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=folder)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
+def _update_lock(wait=LOCK_WAIT):
+    # Different MCP clients may set different TMPDIRs. Share the lock beside the setting.
+    path = _update_file()
+    folder = os.path.dirname(path)
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    return Memory(path).locked(wait=wait, directory=folder)
+
+
+def set_updates(enabled):
+    with _update_lock():
+        if not enabled:
+            _save_updates({"enabled": False})
+        elif not _update_state():
+            _save_updates({"enabled": True})
+
+
+def _github_release(timeout):
+    """One fixed public request. No redirect, project input, release text or remote link."""
+    import http.client
+    conn = http.client.HTTPSConnection("api.github.com", timeout=timeout)
+    try:
+        conn.request("GET", "/repos/Dawncoral/wallaby-memory/releases/latest",
+                     headers={"User-Agent": "wallaby-memory", "Accept": "application/vnd.github+json"})
+        response = conn.getresponse()
+        if response.status != 200:
+            return None
+        body = response.read(131073)
+        if len(body) > 131072:
+            return None
+        release = json.loads(body)
+        if not isinstance(release, dict) or release.get("draft") is not False or release.get("prerelease") is not False:
+            return None
+        tag = release.get("tag_name")
+        if isinstance(tag, str) and tag.startswith("v") and RELEASE_NUMBER.fullmatch(tag[1:]):
+            return tag[1:]
+    finally:
+        conn.close()
+    return None
+
+
+def latest_release(timeout=CHECK_TIMEOUT):
+    # Socket timeouts alone do not bound DNS or a response arriving one byte at a time.
+    if os.environ.get("WALLABY_MEMORY_NO_NETWORK") == "1":
+        return None
+    import threading
+    result = []
+
+    def fetch():
+        try:
+            result.append(_github_release(timeout))
+        except Exception:  # malformed reply, offline, TLS error: never interfere with reading memory
+            pass
+
+    worker = threading.Thread(target=fetch, daemon=True)
+    worker.start()
+    worker.join(timeout)
+    return result[0] if result else None
+
+
+def update_status():
+    try:
+        state = _update_state()
+    except (OSError, ValueError, RecursionError):
+        return {"enabled": False, "error": "Cannot read update settings."}
+    return dict(state, enabled=bool(state), offline=os.environ.get("WALLABY_MEMORY_NO_NETWORK") == "1")
+
+
+def _check_due(state):
+    return bool(state) and ("attempt" not in state or not 0 <= time.time() - state["attempt"] < CHECK_SECONDS)
+
+
+def _pending_notice(state):
+    latest = state.get("latest")
+    return (latest and state.get("checked") and state.get("checked") == state.get("attempt")
+            and _vkey(latest) > _vkey(RULES_VERSION)
+            and _vkey(latest) > _vkey(state.get("notified", "0.0.0")))
+
+
+def _refresh_release(attempt):
+    try:
+        latest = _github_release(CHECK_TIMEOUT)
+        if latest:
+            with _update_lock():
+                state = _update_state()
+                if state.get("attempt") == attempt:  # the user may have turned checks off in the meantime
+                    state.update(latest=latest, checked=attempt)
+                    _save_updates(state)
+    except Exception:  # a failed check leaves the reservation in place for six hours
+        pass
+
+
+def update_notice():
+    """Announce a new release once per OS user. A slow answer waits for the next memory_read."""
+    if os.environ.get("WALLABY_MEMORY_NO_NETWORK") == "1":
+        return ""
+    try:
+        state = _update_state()
+        if _check_due(state):
+            import threading
+            with _update_lock(wait=0):
+                state = _update_state()  # another client might have checked or opted out
+                if not _check_due(state):
+                    return ""
+                state["attempt"] = int(time.time())
+                _save_updates(state)
+            worker = threading.Thread(target=_refresh_release, args=(state["attempt"],), daemon=True)
+            worker.start()
+            worker.join(AUTO_WAIT)
+            if worker.is_alive():
+                return ""
+            state = _update_state()
+        if not _pending_notice(state):
+            return ""
+        with _update_lock(wait=0):
+            state = _update_state()
+            if not _pending_notice(state):
+                return ""
+            latest = state["latest"]
+            state["notified"] = latest
+            _save_updates(state)
+            return (f"[update] wallaby-memory {latest} is available. This server uses {RULES_VERSION}. "
+                    f"See {RELEASE_URL}/tag/v{latest}")
+    except Exception:  # read-only home, lock held, broken cache: the memory call still works
+        return ""
 
 
 def est_tokens(text):
@@ -374,7 +560,7 @@ def status_block(mem):
         return f"MEMORY.md: ~{tokens} estimated tokens of a ~8k soft wall" + (" (over: split or retire lines)" if tokens > 8000 else "")
 
     def upgrade():
-        return "upgrade: " + (upgrade_hint(mem.installed_version()) or "none due")
+        return "file format upgrade: " + (upgrade_hint(mem.installed_version()) or "none due")
 
     def prints():
         fp = [f"{FILES[k]}={fingerprint(mem.path(k))}" for k in ("MEMORY", "NOW") if os.path.isfile(mem.path(k))]
@@ -400,6 +586,9 @@ def t_read(mem, args):
                 f"that folder first.", True)
     head = [f"[wallaby memory · files {mem.installed_version() or 'unmarked'} · server {SERVER_VERSION}]",
             CONFLICT_RULE]
+    notice = update_notice()
+    if notice:
+        head.append(notice)
     blocks = [b for b in (hints_block(mem, args), domain_block(mem, args)) if b]
     if _flag(args.get("brief")):
         return brief_text(mem, args, head, blocks), False
@@ -1872,6 +2061,7 @@ def t_status(mem, args):
     facts = mem.lines("MEMORY")
     st = {"root": mem.root, "files_version": installed, "server_version": SERVER_VERSION,
           "rules_release": RULES_VERSION, "writes_format": CORE_FORMAT, "facts": len(facts),
+          "release_checks": update_status(),
           "facts_by_section": {s: sum(1 for f in facts if f["section"] == s) for s in sorted({f["section"] for f in facts})},
           "pending_proposals": len(mem.lines("PROPOSALS")),
           "in_flight": sum(1 for x in mem.lines("NOW") if x["section"].lower().startswith("in flight")),
@@ -2199,7 +2389,8 @@ def serve(mem, allowed):
                 "capabilities": {"tools": {"listChanged": True}},
                 "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
                 "instructions": "Project memory in wallaby-memory files. Call memory_read before taking work; "
-                                "propose new durable facts with memory_propose instead of asserting them."}})
+                                "propose new durable facts with memory_propose instead of asserting them. "
+                                "Show the user any [update] line in the memory_read header. Never install an update automatically."}})
         elif method == "ping":
             send({"jsonrpc": "2.0", "id": rid, "result": {}})
         elif method == "tools/list":

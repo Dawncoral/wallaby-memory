@@ -103,7 +103,6 @@ KNOWN_SCRIPT_HASHES = frozenset("""
 280d89e5f293dcc01d22f0d72338f83798698a22a2351c38bc6cb0713843a6c3
 2895507f0b1df166184a907e86e46c4acfd7a898c959e3e103770145e242f57a
 2979ba80ca12561f565104f55208ebcd7475b435012b06106e69835d5aa8aa82
-30e18e2974d234cadf1ff17916dc1185540297d198d00c357fa3349b62c39fe8
 333c57b07cb0054503ac14d682dc35b2dad876a14ef440c6fdaaae4f5f743698
 37944e521500b1fee81c8f85d51484fae26a024b900cfcd1495eb25e56155425
 3b1b7d1b76eec15afe1bbcc0ea2deb75ebc5a4000b06e3633194bc138b6eb505
@@ -130,7 +129,6 @@ KNOWN_SCRIPT_HASHES = frozenset("""
 6ba3550ca1b3a0e603522312b61d4f58b96b71eacfaa2725fdb9e295389aa5de
 6d387d824dddcdb41c074c2a87dae94ec0145c65d78300e3f224a8be070533f6
 6d726fe479ada601fd606b419c6297e98dc074fba3f8fb3e7b6e8921d1448c8b
-6e51f276b9c5537fed86fb4d8950a2d223df4fe6d134f5f39c466b465f781e84
 6f1ebc0b01180f1732682e375ea59e8728233ecb5f74244b98612a372fe617bc
 79b8f4041aa2c167a178dcd1d450d482849dd4e7f03bdae4c385752d32acef8e
 7b232791aeb2ec2e092c034e7cec1ff83f4ea665da3c818911a43b2782add323
@@ -149,8 +147,10 @@ a44bd134e8c7ebdd0f01d6d48adce1d950a4de634f574c81f7720c39ad9c2ca2
 a6de7f3a0de897b9477ca317023123333645f16a4cf2158cf0e1f4916effc5a7
 a7b6bec50c5641328a288ac09795130366478fd360098bba4822bc4ccbfa84ff
 a81c5c25685e73605550d3a5ea1c0d44ed57ab2f3b8834d63eaf70e80a90d846
+aba5d2df2d1f05054a8184a1914f079f33d977106a4c5fa7d8c39212ab5cae22
 ae4092b5b577fff0965aaa4e21e6c50078ec71d240d318ee74c50730c21233e0
 b00987b7c1a0824facda9abdeed1e7f8ebf2293ce8e6bcb8ab92e9703deae2f5
+b06968249b6932f2c0c100fc5617a645eb618865b97c034c6622903aaf914eb7
 b19d50153da2eea097b5930babc8cd868c6a09cfec30e5913cc90d89f1b1cd27
 c1383d78505b3ee6aceec9c8732fe4c3ad862bb9774c2ee08d95f56c5848606e
 c6e5ab87fdc4959cc01549fffc88a54307117c843efaf48e6e96b4c15cb5317a
@@ -1238,14 +1238,30 @@ def _update_file():
     return path
 
 
+def _windows_retry(op):
+    """Windows refuses to replace or open a file while another thread has it open. Without a retry, a reader on
+    one server could make the worker of another drop the release it fetched, and no notice came for six hours."""
+    for attempt in range(20):
+        try:
+            return op()
+        except PermissionError:
+            if os.name != "nt" or attempt == 19:
+                raise
+            time.sleep(0.05)
+
+
+def _read_settings(path):
+    with open(path, "rb") as f:
+        return f.read(4097)
+
+
 def _update_state():
     path = _update_file()
     if not os.path.lexists(path):
         return {"enabled": True}
     if not os.path.isfile(path):
         raise OSError("not a settings file")
-    with open(path, "rb") as f:
-        raw = f.read(4097)
+    raw = _windows_retry(lambda: _read_settings(path))
     if len(raw) > 4096:
         raise ValueError("invalid update settings")
     data = json.loads(raw)
@@ -1271,7 +1287,7 @@ def _save_updates(data):
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(data, f)
-        os.replace(tmp, path)
+        _windows_retry(lambda: os.replace(tmp, path))
     finally:
         if os.path.exists(tmp):
             os.unlink(tmp)

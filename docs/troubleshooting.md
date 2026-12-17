@@ -58,9 +58,10 @@ quickstart: FAILED
 ## `init` says `KEEP` for a file I expected it to change
 
 That is the contract. `init` never overwrites, merges, or repairs an existing
-file. If an existing `INDEX.md` is missing a new file, add the row by hand; if
-an existing `LOG.md` has no initialization line, that is fine. The command's job
-is to add what is missing, not to rewrite history.
+file; it only fills a file with zero bytes. If an existing `INDEX.md` is missing
+a new file, add the row by hand; if an existing `LOG.md` has no initialization
+line, that is fine. The command's job is to add what is missing, not to rewrite
+history.
 
 ## `demo` fails at a step
 

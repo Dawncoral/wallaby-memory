@@ -909,6 +909,24 @@ class ReleaseChecks(unittest.TestCase):
         self.assertEqual(sum("[update]" in text for text in texts), 1)
         self.assertTrue(all("A private note" in text for text in texts))
 
+    def test_a_settings_file_held_open_on_windows_is_retried(self):
+        # Windows refuses to replace a file another thread has open. The save waits a moment instead of failing,
+        # which dropped the fetched release, so two servers starting together showed no notice for six hours.
+        from unittest import mock
+        real, calls = os.replace, []
+
+        def busy(src, dst):
+            calls.append(dst)
+            if len(calls) < 3:
+                raise PermissionError(13, "in use")
+            return real(src, dst)
+
+        with mock.patch.object(self.s.os, "name", "nt"), mock.patch.object(self.s.os, "replace", busy), \
+                mock.patch.object(self.s.time, "sleep"):
+            self.s._save_updates({"enabled": True, "latest": "1.5.10"})
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(self.s._update_state().get("latest"), "1.5.10")
+
     def test_project_differences_report_large_and_linked_scripts_without_running_them(self):
         scripts = self.project / "scripts"
         scripts.mkdir()

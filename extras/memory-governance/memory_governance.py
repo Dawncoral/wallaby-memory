@@ -2661,8 +2661,8 @@ def converge_apply(root: Path, plan, actor=None):
         keep = guard_write(config_path(root, f"{CONVERGE_DIR}/{cid}.md"))
         write_text_atomic(keep, old)
         write_text_atomic(path, new)
-    record_files(root, "converge", [CAPS_NAME], actor=actor, ref=cid, summary="; ".join(reasons),
-                 extra={"old_sha256": sha256_text(old), "kept": f".memory/{CONVERGE_DIR}/{cid}.md"})
+        record_files(root, "converge", [CAPS_NAME], actor=actor, ref=cid, summary="; ".join(reasons),
+                     extra={"old_sha256": sha256_text(old), "kept": f".memory/{CONVERGE_DIR}/{cid}.md"})
     return cid, reasons
 
 
@@ -2679,7 +2679,7 @@ def converge_undo(root: Path, cid: str, actor=None):
             raise GovernanceError(f"{CAPS_NAME} changed after {cid}, so undo would lose that change. "
                                   f"The text from before {cid} is in .memory/{CONVERGE_DIR}/{cid}.md")
         write_text_atomic(path, read_text(keep))
-    record_files(root, "converge_undo", [CAPS_NAME], actor=actor, ref=cid)
+        record_files(root, "converge_undo", [CAPS_NAME], actor=actor, ref=cid)
 
 
 def _load_plan(arg):
@@ -3144,7 +3144,8 @@ def shared_lines(result):
 
 def cmd_rules(args):
     root = Path(args.target).resolve()
-    res = shared_sync(root, check=args.check, actor=getattr(args, "actor", None))
+    with contextlib.nullcontext() if args.check else write_lock(root):
+        res = shared_sync(root, check=args.check, actor=getattr(args, "actor", None))
     if args.json:
         print(json.dumps(res, ensure_ascii=False))
     else:
@@ -3331,7 +3332,8 @@ def refresh_map(root: Path):
 
 def cmd_map(args):
     root = Path(args.target).resolve()
-    result = map_sync(root, check=args.check)
+    with contextlib.nullcontext() if args.check else write_lock(root):
+        result = map_sync(root, check=args.check)
     sugg = map_suggestions(root, result.get("missing", [])) if result["status"] != "skipped" else {}
     if args.json:
         print(json.dumps(OrderedDict(status=result["status"], reason=result.get("reason"),
@@ -3640,7 +3642,7 @@ def restore(root: Path, manifest):
 def volume_apply(root: Path, rel: str, plan_sha=None, auto=False, today=None, threshold=None):
     rel = norm_path(rel)
     path = root / rel
-    with FileLock(memory_dir(root) / "split.lock"):
+    with write_lock(root), FileLock(memory_dir(root) / "split.lock"):
         plan = volume_plan(root, rel, today, threshold)
         if not auto and plan_sha != plan["plan_sha"]:
             raise GovernanceError(f"plan changed (now {plan['plan_sha']}, given {plan_sha}); run split volume plan again")
@@ -3696,7 +3698,7 @@ def volume_rollback(root: Path, tx: str):
         raise GovernanceError(f"{tx} is not an applied volume split (status={manifest.get('status')})")
     rel, order = manifest["file"], manifest["order"]
     path = root / rel
-    with FileLock(memory_dir(root) / "split.lock"):
+    with write_lock(root), FileLock(memory_dir(root) / "split.lock"):
         before = full_view(path)
         vols = {relp(root, p): read_text(p) for p in volume_files(path)}
         back = OrderedDict()
@@ -3981,7 +3983,7 @@ def topic_apply(root: Path, plan_sha: str, confirm=False, file=None, section=Non
     if not confirm:
         raise GovernanceError("a topic split changes what agents read at session start; review the nomination, "
                               "then repeat with --confirm")
-    with FileLock(memory_dir(root) / "split.lock"):
+    with write_lock(root), FileLock(memory_dir(root) / "split.lock"):
         nom = next((n for n in topic_nominations(root, file, section, today) if n["plan_sha"] == plan_sha), None)
         if not nom:
             raise GovernanceError(f"no current nomination has plan_sha {plan_sha}; the file changed or the day rolled over; "
@@ -4044,7 +4046,7 @@ def topic_rollback(root: Path, tx: str):
     if manifest.get("kind") != "topic" or manifest.get("status") != "applied":
         raise GovernanceError(f"{tx} is not an applied topic split (status={manifest.get('status')})")
     rel, target, stub, kind = manifest["file"], manifest["target"], manifest["stub"], manifest["piece"]
-    with FileLock(memory_dir(root) / "split.lock"):
+    with write_lock(root), FileLock(memory_dir(root) / "split.lock"):
         src = read_text(root / rel)
         if src.count(stub) != 1:
             raise GovernanceError(f"the pointer in {rel} was edited; restore it or merge by hand "
@@ -5303,7 +5305,10 @@ def _build(root: Path, face: str, a, day: str, ident):
         fact = re.sub(r"\s*\(proposed[^)]*\)\s*$", "", m.group(2))
         queue.remove(idx)
         if face == "promote":
-            return [_section_edit(root, a.get("file") or MEMORY_NAME, f"- [{m.group(1)}] {fact}", a.get("section")), queue]
+            rel = a.get("file") or MEMORY_NAME
+            if any(fact.strip().lower() == t.strip().lower() for t in _dated_texts(root, rel)):
+                return [queue]   # a retry after an interrupted promote: the fact is in, only the queue is left
+            return [_section_edit(root, rel, f"- [{m.group(1)}] {fact}", a.get("section")), queue]
         reason = redact(one_line(a.get("reason"), 200))
         return [_log_edit(root, f"- [{day}] Rejected proposal: {fact}" + (f" — {reason}" if reason else ""), day), queue]
     if face == "fact":
@@ -5479,31 +5484,36 @@ def write_entry(root: Path, face: str, a, actor=None, dry_run=False):
         done = []
         try:
             for ed in edits:
+                done.append(ed)   # before the write: an interrupt right after it must still undo this file
                 write_text_atomic(ed.path, ed.text())
-                done.append(ed)
-        except OSError as e:
+        except BaseException as e:   # an interrupt too, or a promote leaves the fact in and the proposal queued
             for ed in done:   # put back what this entry already wrote
                 if ed.existed:
                     write_text_atomic(ed.path, ed.old_text)
                 else:
-                    ed.path.unlink()
-            raise GovernanceError(f"write failed and was undone: {e}")
+                    ed.path.unlink(missing_ok=True)
+            if isinstance(e, OSError):
+                raise GovernanceError(f"write failed and was undone: {e}")
+            raise
+        # Still inside the lock: the events follow the writes in the order they happened, and each records the
+        # file as this write left it.
+        extra = OrderedDict()
+        doms = entry_domains(root, face, a)
+        if doms is not None:
+            extra["domains"] = doms
+            result["domains"] = doms
+        if face in ("log", "now", "close") and files_arg(a):
+            extra["files"] = files_arg(a)
+            if reports:
+                extra[_DOC_EVENT] = reports
+        for i, ed in enumerate(edits):
+            summary = ed.added[0]["text"] if ed.added else "removed: " + (ed.removed[0] if ed.removed else "")
+            result["events"] += [r["seq"] for r in record_files(root, f"write.{face}", [ed.rel], actor=actor,
+                                                                ref=result["id"], summary=summary,
+                                                                extra=extra if i == 0 else None)]
     finally:
         if lock:
             lock.__exit__(None, None, None)
-    extra = OrderedDict()
-    doms = entry_domains(root, face, a)
-    if doms is not None:
-        extra["domains"] = doms
-        result["domains"] = doms
-    if face in ("log", "now", "close") and files_arg(a):
-        extra["files"] = files_arg(a)
-        if reports:
-            extra[_DOC_EVENT] = reports
-    for i, ed in enumerate(edits):
-        summary = ed.added[0]["text"] if ed.added else "removed: " + (ed.removed[0] if ed.removed else "")
-        result["events"] += [r["seq"] for r in record_files(root, f"write.{face}", [ed.rel], actor=actor, ref=result["id"],
-                                                            summary=summary, extra=extra if i == 0 else None)]
     if not memory_dir(root).is_dir():
         result["note"] = "event log off: this project has no .memory/ directory (init turns it on)"
     elif face in ("fact", "promote"):
@@ -6089,7 +6099,7 @@ def domain_apply(root: Path, plan_sha: str, unit: str, did: str, brief="", confi
                               "for; review the plan, then repeat with --confirm")
     if not memory_dir(root).is_dir():
         raise GovernanceError("domains live in .memory/domains.json; run init first")
-    with FileLock(memory_dir(root) / "split.lock"):
+    with write_lock(root), FileLock(memory_dir(root) / "split.lock"):
         plan = domain_plan(root, unit, did, brief)
         if plan["plan_sha"] != plan_sha:
             raise GovernanceError(f"no current plan has plan_sha {plan_sha}; the registry or the directory changed; "
@@ -6133,7 +6143,7 @@ def domain_rollback(root: Path, tx: str):
     manifest = load_manifest(root, tx)
     if manifest.get("kind") != "domain" or manifest.get("status") != "applied":
         raise GovernanceError(f"{tx} is not an applied domain split (status={manifest.get('status')})")
-    with FileLock(memory_dir(root) / "split.lock"):
+    with write_lock(root), FileLock(memory_dir(root) / "split.lock"):
         reg_path = domains_path(root)
         reg = json.loads(read_text(reg_path), object_pairs_hook=OrderedDict) if reg_path.is_file() else None
         if not reg or not any(d.get("id") == manifest["id"] for d in reg.get("domains", [])):
@@ -6455,7 +6465,8 @@ def cmd_profile(args):
     if args.action == "export":
         res = profile_export(root, Path(args.path).expanduser().resolve())
     else:
-        res = profile_import(root, Path(args.path).expanduser().resolve(), args.replace, resolve_actor(args.actor))
+        with write_lock(root):
+            res = profile_import(root, Path(args.path).expanduser().resolve(), args.replace, resolve_actor(args.actor))
     print(json.dumps(res, ensure_ascii=False) if args.json else
           "\n".join(f"{k}: {v}" for k, v in res.items() if v not in (None, "")))
     return 0

@@ -2184,7 +2184,7 @@ def t_section(mem, args):
 
 # 1.5.5: a new ID comes from the CLI, never from the agent's own count. take names a series (D for decisions); the CLI
 # takes the next free ID of it under a lock and puts it in front. A new ID typed into the text is refused by the CLI.
-TAKE_DOC = {"type": "string", "description": "a series, e.g. D: the next free ID goes in front"}
+TAKE_DOC = {"type": "string", "description": "series, e.g. D, to prepend a new ID"}
 
 
 def take_args(args):
@@ -2233,6 +2233,34 @@ def t_propose(mem, args):
     return f"Proposed (not a fact until a person approves it):\n{line}", False
 
 
+def document_entry(args, meta, **entry):
+    """Validate once for both log and close. Only copy fields from this call."""
+    files = args.get("files", [])
+    if not isinstance(files, list) or len(files) > 10:
+        return None, "files must be a list of up to 10 project paths."
+    if not files:
+        return None, None
+    for path in files:
+        if (not isinstance(path, str) or not path or path != one_line(path, 300) or path != redact(path)
+                or re.search(r'[\\:*?<>|#]', path) or off_limits(path)
+                or any(not p or p.startswith(".") for p in path.split("/"))):
+            return None, "Use relative file paths without hidden or sensitive names."
+    entry["files"] = files
+    fields = ("model", "modelId", "reasoning_effort", "reasoningEffort", "reasoning")
+    from_meta = isinstance(meta, dict) and any(k in meta for k in fields)
+    report = meta if from_meta else args
+    # A long-lived server cannot use its startup environment as evidence about a later call.
+    if meta is not None or any(k in args for k in fields):
+        model = report.get("model", report.get("modelId"))
+        effort = report.get("reasoning_effort", report.get("reasoningEffort"))
+        if effort is None and isinstance(report.get("reasoning"), dict):
+            effort = report["reasoning"].get("effort")
+        entry.update(model=model if isinstance(model, str) and len(model) <= 80 else None,
+                     reasoning_effort=effort if isinstance(effort, str) and len(effort) <= 24 else None,
+                     _mcp_meta=from_meta)
+    return entry, None
+
+
 def t_note(mem, args, meta=None):
     text = redact(one_line(args.get("text")))
     if not text:
@@ -2241,31 +2269,11 @@ def t_note(mem, args, meta=None):
     take, err = take_args(args)
     if err:
         return err, True
-    files = args.get("files", [])
-    if not isinstance(files, list) or len(files) > 10:
-        return "files must be a list of up to 10 project paths.", True
-    entry = None
-    if files:
-        for path in files:
-            if (not isinstance(path, str) or not path or path != one_line(path, 300) or path != redact(path)
-                    or re.search(r'[\\:*?<>|#]', path) or off_limits(path)
-                    or any(not p or p.startswith(".") for p in path.split("/"))):
-                return "Use relative file paths without hidden or sensitive names.", True
-        entry = dict(face="log", text=text, source=who, files=files)
-        if take:
-            entry["take"] = take[0].split("=", 1)[1]
-        fields = ("model", "modelId", "reasoning_effort", "reasoningEffort", "reasoning")
-        from_meta = isinstance(meta, dict) and any(k in meta for k in fields)
-        report = meta if from_meta else args
-        # A long-lived server cannot use its startup environment as evidence about a later call.
-        if meta is not None or any(k in args for k in fields):
-            model = report.get("model", report.get("modelId"))
-            effort = report.get("reasoning_effort", report.get("reasoningEffort"))
-            if effort is None and isinstance(report.get("reasoning"), dict):
-                effort = report["reasoning"].get("effort")
-            entry.update(model=model if isinstance(model, str) and len(model) <= 80 else None,
-                         reasoning_effort=effort if isinstance(effort, str) and len(effort) <= 24 else None,
-                         _mcp_meta=from_meta)
+    entry, err = document_entry(args, meta, face="log", text=text, source=who)
+    if err:
+        return err, True
+    if entry and take:
+        entry["take"] = take[0].split("=", 1)[1]
     res, err = cli_write(mem, ["log", "--text=" + text, "--source=" + who] + take, entry)
     if err:
         return err, True
@@ -2307,7 +2315,7 @@ def now_heading(mem):
     return "## In flight"
 
 
-def t_close(mem, args):
+def t_close(mem, args, meta=None):
     """1.5.5: tracked work finished, in one action: its line leaves NOW.md and LOG.md gets the entry with the evidence.
     The evidence is checked when it is written (a path that exists, a commit, a link, an ID, the user's quoted words),
     so a weekly scan of the wording is no longer the only thing that notices a NOW.md left behind."""
@@ -2315,11 +2323,14 @@ def t_close(mem, args):
     text = redact(one_line(args.get("text")))
     pointer = redact(one_line(args.get("pointer"), 200))
     if not match or not text:
-        return "match (words from the NOW.md line) and text (what happened) are both needed.", True
+        return "match (words in NOW.md) and text (what happened) are both needed.", True
     if not pointer:
         return ("pointer is required: evidence a person can check, such as a path in this project, a commit, a link, "
                 "an ID, or the user's words in quotes."), True
-    res, err = cli_write(mem, ["close", "--match=" + match, "--text=" + text, "--pointer=" + pointer])
+    entry, err = document_entry(args, meta, face="close", match=match, text=text, pointer=pointer)
+    if err:
+        return err, True
+    res, err = cli_write(mem, ["close", "--match=" + match, "--text=" + text, "--pointer=" + pointer], entry)
     if err:
         return err, True
     if res is None:
@@ -2463,6 +2474,12 @@ def t_changes(mem, args):
             "or files (paths) to take their fingerprints now"), True
 
 
+DOCUMENT_ARGS = {
+    "files": {"type": "array", "items": {"type": "string"}, "maxItems": 10},
+    "model": {"type": "string", "maxLength": 80},
+    "reasoning_effort": {"type": "string", "maxLength": 24},
+}
+
 TOOLS = {
     "memory_read": (t_read, "Start each task here for MEMORY.md, NOW.md, conflict rules and status. Pass task to find existing work. Use brief for one fact.",
                     {"type": "object", "properties": {
@@ -2476,46 +2493,44 @@ TOOLS = {
                           "question. On a miss, try other words")},
                                                         "limit": {"type": "integer"}},
                        "required": ["query"]}),
-    "memory_propose": (t_propose, "Queue a fact or rule in PROPOSALS.md. A person must approve it first.",
+    "memory_propose": (t_propose, "Queue a fact or rule in PROPOSALS.md for human approval.",
                        {"type": "object", "properties": {"fact": {"type": "string", "description": "one line"},
                                                          "source": {"type": "string", "description": "path, commit or user's words"},
                                                          "take": TAKE_DOC},
                         "required": ["fact", "source"]}),
-    "memory_note": (t_note, "Add a dated line to LOG.md. List indexed documents you changed in files. Omit unknown model settings.",
+    "memory_note": (t_note, "Log work in LOG.md. List changed indexed docs in files. Omit unknown settings.",
                     {"type": "object", "properties": {
                         "text": {"type": "string"}, "source": {"type": "string"}, "take": TAKE_DOC,
-                        "files": {"type": "array", "items": {"type": "string"}, "maxItems": 10},
-                        "model": {"type": "string", "maxLength": 80},
-                        "reasoning_effort": {"type": "string", "maxLength": 24}}, "required": ["text"]}),
-    "memory_now": (t_now, "Add a dated update and a pointer under In flight in NOW.md.",
+                        **DOCUMENT_ARGS}, "required": ["text"]}),
+    "memory_now": (t_now, "Add a dated item and pointer to NOW.md (In flight).",
                    {"type": "object", "properties": {"item": {"type": "string"}, "pointer": {"type": "string"}}, "required": ["item", "pointer"]}),
-    "memory_close": (t_close, "Work in NOW.md finished: its line leaves NOW.md and LOG.md gets the entry, in one action.",
+    "memory_close": (t_close, "Move finished work from NOW.md to LOG.md. List changed docs in files.",
                      {"type": "object", "properties": {
-                         "match": {"type": "string", "description": "words from the NOW.md line"},
+                         "match": {"type": "string", "description": "words in NOW.md"},
                          "text": {"type": "string"},
-                         "pointer": {"type": "string", "description": "evidence, checked: path, commit, link, ID, or "
-                                     "the user's quoted words"}},
+                         "pointer": {"type": "string", "description": "checked path, commit, link, ID or user quote"},
+                         **DOCUMENT_ARGS},
                       "required": ["match", "text", "pointer"]}),
     "memory_check": (t_check, "Weekly checks: doctor, else health_check.py and reconcile.py. Runs project scripts; no writes.",
                      {"type": "object", "properties": {}}),
     "memory_status": (t_status, "Client, versions, counts, budget and upgrades.",
                       {"type": "object", "properties": {}}),
-    "memory_lookup": (t_lookup, "Check capabilities before building. Use docs for the reported model and detail=true for revision history. Read-only JSON.",
+    "memory_lookup": (t_lookup, "Check capabilities first. Use docs for model reports and detail for history. Read-only JSON.",
                       {"type": "object", "properties": {
                           "registry": {"type": "string", "enum": ["capability", "map", "goal", "docs"]},
-                          "query": {"type": "string", "description": "words that must all appear in a row"},
-                          "status": {"type": "string", "description": "capability state: active, incubating, retired"},
+                          "query": {"type": "string", "description": "all words in one row"},
+                          "status": {"type": "string", "description": "active, incubating, retired"},
                           "limit": {"type": "integer", "description": "1-50, default 10"},
-                          "detail": {"type": "boolean", "description": "every column, untruncated"}}}),
-    "memory_route": (t_route, "Plan or review a change. Lists reuse options, affected components, tier and premises. Read-only JSON.",
+                          "detail": {"type": "boolean", "description": "full rows"}}}),
+    "memory_route": (t_route, "Plan a change. Get reuse options, components, tier and premises as read-only JSON.",
                      {"type": "object", "properties": {
-                         "intent": {"type": "string", "description": "the change in plain words"},
-                         "paths": {"type": "array", "items": {"type": "string"}, "description": "paths the change touches"},
-                         "events": {"type": "array", "items": {"type": "string"}, "description": "event types to include, e.g. feature"},
-                         "reversible": {"type": "boolean", "description": "the change can be undone inside the project"},
-                         "single_area": {"type": "boolean", "description": "the change stays inside one map area"},
-                         "detail": {"type": "boolean", "description": "lift the 2 KB budget"}}}),
-    "memory_changes": (t_changes, "Before delivery, check refs for changes since you read them. Pass files alone to get fingerprints. Read-only JSON.",
+                         "intent": {"type": "string", "description": "planned change"},
+                         "paths": {"type": "array", "items": {"type": "string"}, "description": "affected paths"},
+                         "events": {"type": "array", "items": {"type": "string"}, "description": "e.g. feature"},
+                         "reversible": {"type": "boolean", "description": "can undo locally"},
+                         "single_area": {"type": "boolean", "description": "one map area"},
+                         "detail": {"type": "boolean", "description": "lift 2 KB limit"}}}),
+    "memory_changes": (t_changes, "Before delivery, recheck refs. Pass files for fingerprints. Read-only JSON.",
                        {"type": "object", "properties": {
                            "refs": {"type": "array", "items": {"type": "object", "properties": {
                                "file": {"type": "string"}, "fingerprint": {"type": "string"}},
@@ -2774,9 +2789,9 @@ def _serve(mem, allowed):
                 send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": "invalid params: arguments must be an object"}})
                 continue
             try:
-                if name == "memory_note":
+                if name in ("memory_note", "memory_close"):
                     meta = params.get("_meta")
-                    text, is_err = t_note(mem, arguments, meta if isinstance(meta, dict) else {})
+                    text, is_err = TOOLS[name][0](mem, arguments, meta if isinstance(meta, dict) else {})
                 else:
                     text, is_err = TOOLS[name][0](mem, arguments)
             except Exception as e:  # noqa: BLE001 — report, never crash the session

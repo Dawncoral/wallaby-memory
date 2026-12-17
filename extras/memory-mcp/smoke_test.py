@@ -847,8 +847,38 @@ def document_checks():
             row = lookup()
             check("docs: no inference from an earlier call or the server environment",
                   row["generation"] is None and len(row["generation_history"]) == 2, row)
+            schema = {tool["name"]: tool["inputSchema"] for tool in server.call("tools/list")["result"]["tools"]}
+            for field in ("files", "model", "reasoning_effort"):
+                check("close: same " + field + " schema as note",
+                      schema["memory_close"]["properties"].get(field) == schema["memory_note"]["properties"][field])
+            _write(root, {path: "fourth", "NOW.md": "## In flight\n\n- [2026-10-01] Review deliverable\n"})
+            close = dict(text="Delivered", match="Review deliverable", pointer=f"`{path}`", files=[path],
+                         model="vendor/gamma", reasoning_effort="medium")
+            check("close: invalid paths leave the work open",
+                  server.tool("memory_close", **dict(close, files=["../plan.md"]))[1])
+            check("close: reports the document and closes the item", not server.tool("memory_close", **close)[1])
+            current = lookup()["generation"]
+            check("close: current bytes have the reported model and effort",
+                  current and current["model"] == "vendor/gamma" and current["model_source"] == "reported"
+                  and current["reasoning_effort"] == "medium" and current["effort_source"] == "reported", current)
+            _write(root, {path: "fifth", "NOW.md": "## In flight\n\n- [2026-10-01] Review deliverable\n"})
+            result = server.call("tools/call", dict(name="memory_close", arguments=close, _meta={"model": "delta"}))
+            current = lookup()["generation"]
+            check("close: call metadata wins without inheriting argument effort",
+                  not result["result"]["isError"] and current["model"] == "delta"
+                  and current["model_source"] == "mcp_meta" and current["reasoning_effort"] is None, current)
+            _write(root, {path: "sixth"})
+            check("note: reserve one ID and report one document in the same event",
+                  not server.tool("memory_note", text="Choose format", files=[path], model="epsilon", take="D")[1]
+                  and lookup()["generation"]["model"] == "epsilon")
             with open(os.path.join(root, ".memory", "events.jsonl"), encoding="utf-8") as f:
                 events = f.read()
+            rows = [json.loads(x) for x in events.splitlines()]
+            check("close: one report per action across the two changed files",
+                  sum(r["event"] == "write.close" and "doc_generation" in r for r in rows) == 2)
+            check("note: only one write and one ID for take plus files",
+                  len([r for r in rows if "Choose format" in r.get("summary", "")]) == 1
+                  and rows[-1].get("ref") == "D-001" and rows[-1]["doc_generation"][0]["model"] == "epsilon")
             check("docs: never copy unrelated metadata, defaults or overridden fields",
                   all(v not in events for v in ("private-extra", "stale", "ignored", "high")), events)
             for files in ("docs/plan.md", [None], ["../plan.md"], ["docs/api-key.md"], [path] * 11):

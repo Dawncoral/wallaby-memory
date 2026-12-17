@@ -105,27 +105,62 @@ def stakes_scan(text, domain="auto"):
     return hits
 
 
-# ── Ledger redaction (applied before every write) ──────────────────────────
-# Keys/tokens/emails/full IPv4/home-dir usernames. IPv4 must require all four
-# octets, or it misfires on identifier fragments like "F-151".
+# >>> redaction v1 >>>  (source: extras/shared/redaction.py | python3 extras/embed.py sync)
+# Key shapes carry a left boundary, so words such as risk-assessment or task-scheduler stay as they are. Boundaries are
+# spelled out as ASCII letters and digits, not \b or \w: in Python those count Chinese characters as word characters,
+# so a key or an address written right after a Chinese word would slip past. Phone numbers, ID card numbers and bank
+# card numbers are not redacted; keep them out of memory files.
+_KEY = "[REDACTED_KEY]"
+# A value runs to the first space, comma, semicolon, quote, Chinese character or full-width punctuation mark, so
+# "password=example123，下周改" keeps "，下周改" and "密码：见 1Password" is left alone.
+_VALUE = r"""[^\s,;"'“”‘’　-〿㐀-鿿豈-﫿＀-￯]"""
 REDACT_RULES = [
-    (re.compile(r"sk-[A-Za-z0-9_\-]{16,}"), "[REDACTED_KEY]"),
-    (re.compile(r"Bearer\s+[A-Za-z0-9._\-]{10,}"), "[REDACTED_TOKEN]"),
-    # 1.1.1: a full-width colon and the Chinese names (密码 password, 口令 passphrase, 密钥/秘钥 secret key, 私钥 private
-    # key, 令牌 token) count too, and the value stops at Chinese punctuation, so the rest of the sentence stays.
-    (re.compile(r"(?i)(token|apikey|api_key|secret|password|密码|口令|密钥|秘钥|私钥|令牌)\s*[:=：]\s*[^\s，；。、]+"),
-     r"\1=[REDACTED]"),
+    (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)"), "[REDACTED_PRIVATE_KEY]"),
+    (re.compile(r"(?<![A-Za-z0-9])sk-[A-Za-z0-9_\-]{16,}"), _KEY),
+    (re.compile(r"(?<![A-Za-z0-9])(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{16,}"), _KEY),
+    (re.compile(r"(?<![A-Za-z0-9])whsec_[A-Za-z0-9]{16,}"), _KEY),
+    (re.compile(r"(?<![A-Za-z0-9])(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})"), _KEY),
+    (re.compile(r"(?<![A-Za-z0-9])(?:AKIA|ASIA)[0-9A-Z]{16}(?![A-Za-z0-9])"), _KEY),
+    (re.compile(r"(?<![A-Za-z0-9])AIza[0-9A-Za-z_\-]{30,}"), _KEY),
+    (re.compile(r"(?<![A-Za-z0-9])xox[abprs]-[A-Za-z0-9\-]{10,}"), _KEY),
+    (re.compile(r"(?<![A-Za-z0-9])xkeysib-[A-Za-z0-9\-]{20,}"), _KEY),
+    (re.compile(r"(?<![0-9])[0-9]{8,10}:AA[A-Za-z0-9_\-]{30,}"), _KEY),
+    (re.compile(r"Bearer\s+[A-Za-z0-9._~+/\-]{10,}=*"), "[REDACTED_TOKEN]"),
+    # name = value, name: value (a full-width colon too), "name": "value". A quoted value may hold spaces. Passwords and
+    # secrets of any length; tokens and API keys from 8 characters, so "price per token: $0.30" stays readable. The
+    # Chinese names: 密码 password, 口令 passphrase, 密钥 and 秘钥 secret key, 私钥 private key, 令牌 token.
+    (re.compile(r"""(?i)((?:(?<![A-Za-z0-9])(?:password|passwd|pwd|secret|client[_-]?secret|secret[_-]?key)|密码|口令|密钥|秘钥|私钥)"""
+                r"""["'”]?\s*[:=：]\s*)("[^"\n]*"|'[^'\n]*'|“[^”\n]*”|""" + _VALUE + r"""+)"""),
+     r"\1[REDACTED]"),
+    (re.compile(r"""(?i)((?:(?<![A-Za-z0-9])(?:api[_-]?key|apikey|access[_-]?token|auth[_-]?token|token)|令牌)"""
+                r"""["'”]?\s*[:=：]\s*)("[^"\n]{8,}"|'[^'\n]{8,}'|""" + _VALUE + r"""{8,})"""), r"\1[REDACTED]"),
+    # "数据库密码是 Abc@12345" ("the database password is ..."): 是 and 为 both mean "is". From 6 characters, so
+    # "密码为 8 位" ("8 characters long") stays.
+    (re.compile(r"""((?:密码|口令|密钥|秘钥|私钥|令牌)\s*[是为]\s*)(""" + _VALUE + r"""{6,})"""), r"\1[REDACTED]"),
     (re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"), "[REDACTED_EMAIL]"),
-    # ASCII boundaries, not \b: Python counts Chinese characters as word characters, so \b missed "在10.0.0.1上".
     (re.compile(r"(?<![A-Za-z0-9_])\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}(?![A-Za-z0-9_])"), "[REDACTED_IP]"),
-    (re.compile(r"/Users/[A-Za-z0-9_\-]+/"), "~/"),
+    (re.compile(r"(?<![A-Za-z0-9_:])(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}(?![A-Za-z0-9_:])"), "[REDACTED_IP]"),
+    (re.compile(r"(?<![A-Za-z0-9_:])(?:[0-9A-Fa-f]{1,4}:){1,6}:(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4}){0,5})?"
+                r"(?![A-Za-z0-9_:])"), "[REDACTED_IP]"),
+    (re.compile(r"/(?:Users|home)/[^/\s]+/"), "~/"),
+    (re.compile(r"(?i)(?<![A-Za-z0-9_])[A-Z]:\\Users\\[^\\\s]+\\"), r"~\\"),
 ]
 
 
 def redact(text):
+    text = str(text)
     for rx, repl in REDACT_RULES:
-        text = rx.sub(repl, str(text))
+        text = rx.sub(repl, text)
     return text
+# <<< redaction v1 <<<
+
+
+# The ledger also masks short token assignments, including in prose.
+_LEDGER_VALUE = re.compile(r"(?i)(token|apikey|api_key|secret|password|密码|口令|密钥|秘钥|私钥|令牌)\s*[:=：]\s*[^\s，；。、]+")
+
+
+def ledger_redact(text):
+    return _LEDGER_VALUE.sub(r"\1=[REDACTED]", redact(text))
 
 
 # ── Prompt templates (the protocol's thick layer) ──────────────────────────
@@ -475,12 +510,12 @@ def ledger_append(skill, scene, failure, severity="mid", source="feedback",
     os.makedirs(LEDGER_DIR, exist_ok=True)
     entry = {
         "date": _today(),
-        "skill": redact(skill),
-        "scene": redact(scene),
-        "failure": redact(failure),
+        "skill": ledger_redact(skill),
+        "scene": ledger_redact(scene),
+        "failure": ledger_redact(failure),
         "severity": severity,
         "source": source,
-        "domain": redact(domain),
+        "domain": ledger_redact(domain),
         "attribution": attribution,
     }
     with open(LEDGER_PATH, "a", encoding="utf-8") as f:
@@ -964,7 +999,7 @@ def tool_feedback(args):
     # nudge optimization at write time — no longer relying on the user
     # remembering to say "optimize this". Once every 3 records, to avoid
     # nagging on every failure (alert fatigue).
-    n_skill = len([e for e in ledger_read() if e.get("skill") == redact(skill)])
+    n_skill = len([e for e in ledger_read() if e.get("skill") == ledger_redact(skill)])
     nudge = ""
     if n_skill >= 3 and n_skill % 3 == 0:
         nudge = (f"\n\n【Maintenance nudge】\"{skill}\" now has {n_skill} failure records — the "
@@ -1075,7 +1110,7 @@ def handle(frame):
     return None
 
 
-# >>> mcp_hot_reload v1 >>>  (source of truth: mcp_hot_reload.py; do not edit an embedded copy, edit the source and sync)
+# >>> mcp_hot_reload v1 >>>  (source: extras/shared/mcp_hot_reload.py | python3 extras/embed.py sync)
 import base64
 import os
 import subprocess
@@ -1124,7 +1159,10 @@ class HotReload:
         self.client = env.pop(prefix + "_HOT_CLIENT", None) or ""
         self.old_tools = env.pop(prefix + "_HOT_TOOLS", None)
         carry = env.pop(prefix + "_HOT_CARRY", "")
-        self.buf = base64.b64decode(carry) if carry else b""
+        try:
+            self.buf = base64.b64decode(carry, validate=True) if carry else b""
+        except ValueError:     # binascii.Error is a ValueError; only this server sets the variable
+            self.buf = b""
         self.note, self.bad = "", None
         self.sig = self._sig()
         if self.old_version is not None:

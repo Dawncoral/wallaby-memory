@@ -42,6 +42,8 @@ The same file runs from a repository checkout, from the wheel (`uvx wallaby-memo
 from __future__ import annotations
 
 import argparse
+import contextlib
+import time
 import hashlib
 import json
 import os
@@ -53,7 +55,6 @@ import tempfile
 from pathlib import Path
 
 VERSION = "1.5.5"
-RELEASE_URL = "https://github.com/Dawncoral/wallaby-memory/releases"
 HERE = Path(__file__).resolve().parent
 REPO_ROOT = HERE.parents[1]
 QUICKSTART_DIR = REPO_ROOT / "extras" / "memory-governance"
@@ -184,12 +185,15 @@ def _write_atomic(path: Path, text: str) -> None:
             os.unlink(tmp)
 
 
-def _inside(root: Path, path: Path) -> bool:
+# >>> paths v1 >>>  (source: extras/shared/paths.py | python3 extras/embed.py sync)
+def is_inside_root(root, path):
+    """Compare resolved paths, including on systems where drives can differ."""
     try:
-        path.resolve().relative_to(root.resolve())
+        Path(path).resolve().relative_to(Path(root).resolve())
         return True
-    except ValueError:
+    except (OSError, RuntimeError, ValueError):
         return False
+# <<< paths v1 <<<
 
 
 def _script_hash(path: Path) -> str:
@@ -203,7 +207,7 @@ def untrusted_scripts(root: Path) -> list:
         path = root / rel
         if not (path.exists() or path.is_symlink()):
             continue
-        if path.is_symlink() or not path.is_file() or not _inside(root, path):
+        if path.is_symlink() or not path.is_file() or not is_inside_root(root, path):
             out.append((rel, "not a regular file inside the project"))
             continue
         h = _script_hash(path)
@@ -245,7 +249,7 @@ def _manifest(root: Path) -> dict:
 
 def _save_manifest(root: Path, data: dict) -> None:
     path = root / MANIFEST_REL
-    if not _inside(root, path):
+    if not is_inside_root(root, path):
         raise CliError("refusing to write outside the project: %s" % path)
     _write_atomic(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
 
@@ -335,7 +339,7 @@ def install_server(root: Path, dry_run: bool, manifest: dict) -> str:
     dst = root / SERVER_REL
     if not MCP_SERVER_SRC.is_file():
         raise CliError("the Memory MCP server is missing from this install: %s" % MCP_SERVER_SRC)
-    if not _inside(root, dst):
+    if not is_inside_root(root, dst):
         raise CliError("refusing to write outside the project: %s leads to %s" % (SERVER_REL.as_posix(), dst.resolve()))
     if dst.is_file():
         same = dst.read_bytes() == MCP_SERVER_SRC.read_bytes()
@@ -423,7 +427,7 @@ def write_host(root: Path, host: str, entry: dict, dry_run: bool, manifest: dict
     rel, fmt, _ = HOSTS[host]
     name = server_name(root, host)
     path = root / rel
-    if not _inside(root, path):
+    if not is_inside_root(root, path):
         raise CliError("refusing to write outside the project: %s" % path)
     if path.is_symlink():
         return "skipped", "%s is a symlink; left alone. Add this yourself:\n%s" % (rel.as_posix(), _snippet(entry, fmt, name))
@@ -763,7 +767,7 @@ def toml_entry(text: str) -> tuple:
 def write_agy_rule(root: Path, dry_run: bool, manifest: dict) -> str:
     """The Antigravity rule that points its agents at call_mcp_tool. Created once; an existing file is left alone."""
     path = root / AGY_RULE_REL
-    if not _inside(root, path):
+    if not is_inside_root(root, path):
         raise CliError("refusing to write outside the project: %s" % path)
     text = AGY_RULE.format(name=server_name(root, "antigravity"))
     if path.is_file() and path.read_text(encoding="utf-8", errors="replace") == text:
@@ -814,7 +818,7 @@ def _ours(root: Path, rel) -> Path | None:
     if rel not in allowed:
         return None
     path = root / rel
-    if path.is_symlink() or not path.is_file() or not _inside(root, path):
+    if path.is_symlink() or not path.is_file() or not is_inside_root(root, path):
         return None
     return path
 
@@ -880,7 +884,7 @@ def _created_by_us(root: Path, rel: str, path: Path) -> bool:
 
 def restore(root: Path) -> int:
     mp = root / MANIFEST_REL
-    if mp.is_symlink() or not _inside(root, mp):
+    if mp.is_symlink() or not is_inside_root(root, mp):
         raise CliError("refusing to read %s: it leads outside the project" % MANIFEST_REL.as_posix())
     manifest = _manifest(root)
     for m in manifest["modified"]:
@@ -889,7 +893,7 @@ def restore(root: Path) -> int:
         path = _ours(root, rel)
         backup = root / (str(rel) + BACKUP_SUFFIX)
         if path is None or m.get("backup") != str(rel) + BACKUP_SUFFIX or not backup.is_file() \
-                or backup.is_symlink() or not _inside(root, backup):
+                or backup.is_symlink() or not is_inside_root(root, backup):
             print("SKIP %s (no backup of ours found)" % rel)
             continue
         try:
@@ -953,7 +957,7 @@ def project_versions(root: Path) -> None:
         path = root / rel
         if not (path.exists() or path.is_symlink()):
             continue
-        if path.is_symlink() or not path.is_file() or not _inside(root, path):
+        if path.is_symlink() or not path.is_file() or not is_inside_root(root, path):
             different.append(f"{rel} (cannot verify)")
             continue
         try:
@@ -981,32 +985,199 @@ def project_versions(root: Path) -> None:
         print("Review the migration steps before replacing any files: " + RELEASE_URL)
 
 
+# >>> update_lock v1 >>>  (source: extras/shared/update_lock.py | python3 extras/embed.py sync)
+LOCK_WAIT = 10.0    # seconds a write waits for another writer
+LOCK_STALE = 120    # seconds after which a left-behind lock belongs to a process that died
+
+
+@contextlib.contextmanager
+def _memory_lock(root, wait=LOCK_WAIT, directory=None):
+    """One writer at a time for this root, across processes. Without .memory/ the project gets no new file:
+    the lock normally lives in the system temp directory, named after the root."""
+    name = "wallaby-memory-" + hashlib.sha256(os.path.realpath(root).encode("utf-8")).hexdigest()[:16] + ".lock"
+    lock = os.path.join(directory or tempfile.gettempdir(), name)
+    deadline = time.time() + wait
+    while True:
+        try:
+            fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
+            break
+        except FileExistsError:
+            try:
+                if time.time() - os.lstat(lock).st_mtime > LOCK_STALE:
+                    os.unlink(lock)
+                    continue
+            except OSError:
+                pass
+        except PermissionError:
+            pass   # Windows: the file is still being deleted by the last writer
+        if time.time() >= deadline:
+            raise RuntimeError("another write to this memory is still running; try again")
+        time.sleep(0.02)
+    try:
+        yield
+    finally:
+        os.close(fd)
+        try:
+            os.unlink(lock)
+        except OSError:
+            pass
+# <<< update_lock v1 <<<
+
+
+# >>> release_checks v1 >>>  (source: extras/shared/release_checks.py | python3 extras/embed.py sync)
+def _vkey(v):
+    """Semantic markers (1.0.0 on) compare as numbers; pre-1.0 markers (v1–v4.1) always sort below them."""
+    legacy = v.startswith("v")
+    nums = tuple(int(x) for x in v.lstrip("v").split("."))
+    return (0,) + nums if legacy else (1,) + nums
+
+
+RELEASE_URL = "https://github.com/Dawncoral/wallaby-memory/releases"
+CHECK_SECONDS = 6 * 3600
+CHECK_TIMEOUT = 4.0
+TAG_PART = r"(?:0|[1-9][0-9]{0,8})"
+RELEASE_NUMBER = re.compile(TAG_PART + r"\." + TAG_PART + r"\." + TAG_PART)
+
+
+def _update_file():
+    home = os.path.expanduser("~")
+    if not os.path.isabs(home):
+        raise OSError("no home directory")
+    folder = os.path.join(home, ".wallaby-memory")
+    path = os.path.join(folder, "updates.json")
+    if os.path.islink(folder) or os.path.islink(path):
+        raise OSError("update settings must not be links")
+    return path
+
+
+def _update_state():
+    path = _update_file()
+    if not os.path.lexists(path):
+        return {"enabled": True}
+    if not os.path.isfile(path):
+        raise OSError("not a settings file")
+    with open(path, "rb") as f:
+        raw = f.read(4097)
+    if len(raw) > 4096:
+        raise ValueError("invalid update settings")
+    data = json.loads(raw)
+    if not isinstance(data, dict) or type(data.get("enabled")) is not bool:
+        raise ValueError("invalid update settings")
+    if not data["enabled"]:
+        return {}
+    state = {"enabled": True}
+    for key in ("latest", "notified"):
+        if isinstance(data.get(key), str) and RELEASE_NUMBER.fullmatch(data[key]):
+            state[key] = data[key]
+    for key in ("attempt", "checked"):
+        if type(data.get(key)) is int and 0 < data[key] < 10**11:
+            state[key] = data[key]
+    return state
+
+
+def _save_updates(data):
+    path = _update_file()
+    folder = os.path.dirname(path)
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=folder)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
+def _update_lock(wait=LOCK_WAIT):
+    # Different MCP clients may set different TMPDIRs. Share the lock beside the setting.
+    path = _update_file()
+    folder = os.path.dirname(path)
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    return _memory_lock(path, wait=wait, directory=folder)
+
+
+def set_updates(enabled):
+    with _update_lock():
+        if not enabled:
+            _save_updates({"enabled": False})
+        elif not _update_state():
+            _save_updates({"enabled": True})
+
+
+def _github_release(timeout):
+    """One fixed public request. No redirect, project input, release text or remote link."""
+    import http.client
+    conn = http.client.HTTPSConnection("api.github.com", timeout=timeout)
+    try:
+        conn.request("GET", "/repos/Dawncoral/wallaby-memory/releases/latest",
+                     headers={"User-Agent": "wallaby-memory", "Accept": "application/vnd.github+json"})
+        response = conn.getresponse()
+        if response.status != 200:
+            return None
+        body = response.read(131073)
+        if len(body) > 131072:
+            return None
+        release = json.loads(body)
+        if not isinstance(release, dict) or release.get("draft") is not False or release.get("prerelease") is not False:
+            return None
+        tag = release.get("tag_name")
+        if isinstance(tag, str) and tag.startswith("v") and RELEASE_NUMBER.fullmatch(tag[1:]):
+            return tag[1:]
+    finally:
+        conn.close()
+    return None
+
+
+def latest_release(timeout=CHECK_TIMEOUT):
+    # Socket timeouts alone do not bound DNS or a response arriving one byte at a time.
+    if os.environ.get("WALLABY_MEMORY_NO_NETWORK") == "1":
+        return None
+    import threading
+    result = []
+
+    def fetch():
+        try:
+            result.append(_github_release(timeout))
+        except Exception:  # malformed reply, offline, TLS error: never interfere with reading memory
+            pass
+
+    worker = threading.Thread(target=fetch, daemon=True)
+    worker.start()
+    worker.join(timeout)
+    return result[0] if result else None
+
+
+def update_status():
+    try:
+        state = _update_state()
+    except (OSError, ValueError, RecursionError):
+        return {"enabled": False, "error": "Cannot read update settings."}
+    return dict(state, enabled=bool(state), offline=os.environ.get("WALLABY_MEMORY_NO_NETWORK") == "1")
+# <<< release_checks v1 <<<
+
+
 def updates(action: str, root: Path) -> int:
-    # The server also ships as a single file. Use its checker, always from this package.
-    import importlib.util
-    spec = importlib.util.spec_from_file_location("_wallaby_release", str(MCP_SERVER_SRC))
-    server = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(server)
     if action in ("on", "check"):
         project_versions(root)
     if action == "check":
         if os.environ.get("WALLABY_MEMORY_NO_NETWORK") == "1":
             print("Release check skipped. WALLABY_MEMORY_NO_NETWORK=1.")
             return 1
-        latest = server.latest_release(timeout=10.0)
+        latest = latest_release(timeout=10.0)
         if not latest:
             print("Could not check GitHub Releases. Try again later or visit " + RELEASE_URL)
             return 1
         print(f"wallaby-memory CLI {VERSION}. Latest GitHub release: {latest}.")
-        if server._vkey(latest) > server._vkey(VERSION):
+        if _vkey(latest) > _vkey(VERSION):
             print("Update available. See " + RELEASE_URL + "/tag/v" + latest)
         return 0
     if action in ("on", "off"):
         try:
-            server.set_updates(action == "on")
+            set_updates(action == "on")
         except (OSError, RuntimeError, ValueError, RecursionError) as exc:
             raise CliError("could not save update settings for this user") from exc
-    state = server.update_status()
+    state = update_status()
     if state.get("error"):
         raise CliError(state["error"])
     print("Automatic release checks: " + ("on" if state["enabled"] else "off") + " for this user.")

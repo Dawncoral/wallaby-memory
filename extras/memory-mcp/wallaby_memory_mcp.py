@@ -65,6 +65,8 @@ Protocol: MCP over stdio, JSON-RPC 2.0, newline-delimited frames. Standard libra
 Source: this is the canonical copy (extras/memory-mcp/ in wallaby-memory, included from 1.4.3).
 """
 import contextlib
+from collections import OrderedDict
+from pathlib import Path
 import datetime
 import hashlib
 import json
@@ -84,22 +86,10 @@ CORE_FORMAT = "1.0.1"    # newest first-line marker on MEMORY.md / NOW.md / INDE
 PROTOCOL = "2024-11-05"
 
 FILES = {"MEMORY": "MEMORY.md", "NOW": "NOW.md", "INDEX": "INDEX.md", "LOG": "LOG.md", "PROPOSALS": "PROPOSALS.md"}
-PROPOSALS_HEADER = """# PROPOSALS.md — trust-building queue
-
-> New durable facts wait here until a human (or an approving tool) moves them
-> into MEMORY.md. One dated, sourced line per proposal.
-
-"""
-LOG_HEADER = """# LOG.md — dated log
-
-> Append-only. Newest entry on top. One line per thing that happened.
-
-"""
 CONFLICT_RULE = ("Conflict order: what these files say > what you remember > what you infer. "
                  "On a conflict, follow the file and tell the user.")
 
-# Redaction, run on every line a write tool puts in a memory file. The same list sits in
-# extras/memory-governance/memory_governance.py and extras/memory-mcp/wallaby_memory_mcp.py; a test keeps them equal.
+# >>> redaction v1 >>>  (source: extras/shared/redaction.py | python3 extras/embed.py sync)
 # Key shapes carry a left boundary, so words such as risk-assessment or task-scheduler stay as they are. Boundaries are
 # spelled out as ASCII letters and digits, not \b or \w: in Python those count Chinese characters as word characters,
 # so a key or an address written right after a Chinese word would slip past. Phone numbers, ID card numbers and bank
@@ -139,8 +129,6 @@ REDACT_RULES = [
     (re.compile(r"/(?:Users|home)/[^/\s]+/"), "~/"),
     (re.compile(r"(?i)(?<![A-Za-z0-9_])[A-Z]:\\Users\\[^\\\s]+\\"), r"~\\"),
 ]
-MARKER_RE = re.compile(r"wallaby-agent-rules\s+(v?)(\d+(?:\.\d+){0,2})\b")
-LINE_RE = re.compile(r"^- \[(\d{4}-\d{2}-\d{2})\]\s+(.*)$")
 
 
 def redact(text):
@@ -148,14 +136,199 @@ def redact(text):
     for rx, repl in REDACT_RULES:
         text = rx.sub(repl, text)
     return text
+# <<< redaction v1 <<<
 
+
+# >>> memory_text v1 >>>  (source: extras/shared/memory_text.py | python3 extras/embed.py sync)
+LOG_HEADER = "# LOG.md — dated log\n\n> Append-only. Newest entry on top. One line per thing that happened.\n\n"
+PROPOSALS_HEADER = ("# PROPOSALS.md — trust-building queue\n\n> New durable facts wait here until a human (or an approving tool) moves them\n"
+                    "> into MEMORY.md. One dated, sourced line per proposal.\n\n")
+
+NOW_IN_FLIGHT = ("in flight", "进行中", "正在做")
+NOW_IDLE_DAYS = 30
+
+_HEADING = re.compile(r"^(#{1,6})[ \t]+(.+?)[ \t]*$")
+_FENCE = re.compile(r"^\s*(```|~~~)")
 
 CONTROL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+DATED_LINE = re.compile(r"^- \[(\d{4}-\d{2}-\d{2})\]\s+(.*)$")
+TOPIC_MARK = "<!-- split:body -->"
 
 
 def one_line(text, limit=500):
     """One line of plain text: control characters (NUL among them) become spaces, runs of space become one."""
     return " ".join(CONTROL_RE.sub(" ", str(text or "")).split())[:limit]
+
+
+def est_tokens(text):
+    cjk = len(re.findall("[\u3000-\u9fff\uac00-\ud7af]", text))
+    return cjk + (len(text) - cjk) // 4
+
+
+def _hidden_lines(lines):
+    """Indices of lines inside an HTML comment or a fenced code block: examples, not entries."""
+    out, fence, comment = set(), False, False
+    for i, ln in enumerate(lines):
+        s = ln.strip()
+        if comment:
+            out.add(i)
+            if "-->" in s:
+                comment = False
+            continue
+        if _FENCE.match(ln):
+            out.add(i)
+            fence = not fence
+            continue
+        if fence:
+            out.add(i)
+            continue
+        if s.startswith("<!--"):
+            out.add(i)
+            if "-->" not in s:
+                comment = True
+    return out
+
+
+def _headings(lines):
+    """(index, level, title) of every Markdown heading outside comments and fenced code."""
+    hidden = _hidden_lines(lines)
+    out = []
+    for i, ln in enumerate(lines):
+        if i in hidden:
+            continue
+        m = _HEADING.match(ln.rstrip("\r\n"))
+        if m:
+            out.append((i, len(m.group(1)), m.group(2).strip()))
+    return out
+# <<< memory_text v1 <<<
+
+
+# >>> agent_names v1 >>>  (source: extras/shared/agent_names.py | python3 extras/embed.py sync)
+def _host_signal(env=None):
+    """Detect one local host by its markers. Never record session IDs or use a caller-supplied prefix."""
+    env, found = os.environ if env is None else env, {}
+    for key, brand in (("OPENCODE", "OpenCode"), ("CURSOR_AGENT", "Cursor")):
+        if env.get(key, "").lower() in ("1", "true"):
+            found[key.split("_")[0]] = brand
+    for key in env:
+        m = re.fullmatch(r"([A-Z][A-Z0-9_]{2,39})_(SESSION_ID|CONVERSATION_ID|AGENT_NAME|AI_SHELL_ID)", key)
+        if not m or not env[key].strip():
+            continue
+        prefix, field = m.groups()
+        brand = prefix.split("_", 1)[0]
+        if len(brand) < 3 or brand in {"SSH", "GPG", "USER", "SHELL", "TERMINAL"}:
+            continue
+        if field == "AGENT_NAME":
+            if not re.match(re.escape(brand) + r"(?:[-_. ]|$)", env[key], re.I):
+                continue
+        elif field != "AI_SHELL_ID" and prefix != "CODEBUDDY":
+            companion = "_CONVERSATION_ID" if field == "SESSION_ID" else "_SESSION_ID"
+            if not any(env.get(prefix + suffix) for suffix in (companion, "_THREAD_ID", "_CURRENT_MODEL_ID")):
+                continue
+        found.setdefault(prefix, "WorkBuddy" if prefix == "CODEBUDDY" else brand.capitalize())
+    if len(found) != 1:
+        return "", ""
+    prefix, name = next(iter(found.items()))
+    return name, prefix
+
+
+# Who is who, with nothing to set up. An agent says who it is in two places: the client name its MCP
+# client sends in `initialize`, and the environment of each command it starts. There AI_AGENT is the
+# shared name agents are converging on (github.com/vercel/detect-agent); some agents set only a
+# variable of their own, listed below. The log keeps one name per agent and the name that came in as
+# `via`. These names say who wrote; they grant nothing, since anything that starts a process can set
+# them. A client name or variable missing here is a one-line pull request.
+AGENT_ENV = "AI_AGENT"
+AGENT_ENV_MARKERS = (
+    ("claude", ("CLAUDECODE",)),
+    ("codex", ("CODEX_THREAD_ID", "CODEX_SANDBOX", "CODEX_CI")),
+    ("gemini", ("GEMINI_CLI",)),
+    ("cursor", ("CURSOR_AGENT",)),
+    ("kimi", ("KIMI_PLUGIN_ROOT",)),
+    ("opencode", ("OPENCODE_CLIENT", "OPENCODE")),
+    ("cline", ("CLINE_ACTIVE",)),
+    ("antigravity", ("ANTIGRAVITY_AGENT",)),
+    ("goose", ("GOOSE_PROVIDER",)),
+    ("augment", ("AUGMENT_AGENT",)),
+    ("junie", ("JUNIE_DATA",)),
+    ("openclaw", ("OPENCLAW_SHELL",)),
+)
+AGENT_ENV_NAMES = (AGENT_ENV,) + tuple(m for _, markers in AGENT_ENV_MARKERS for m in markers)
+KNOWN_AGENT_NAMES = OrderedDict([
+    ("claude-code", "claude"), ("claude_code", "claude"),
+    ("codex-mcp-client", "codex"), ("codex_cli", "codex"), ("codex-cli", "codex"),
+    ("gemini_cli", "gemini"), ("gemini-cli", "gemini"),
+    ("cursor-cli", "cursor"),
+    ("kimi-code", "kimi"),
+    ("open_code", "opencode"),
+    ("github-copilot", "copilot"), ("github-copilot-cli", "copilot"),
+    ("antigravity-client", "antigravity"),
+    ("dsh-mcp-client", "dsh"),
+])
+_AGENT_TAIL = re.compile(r"(@.*|_\d[\d.-]*_agent)$")   # devin@1, claude-code_2-1-347_agent
+_AGENT_FAMILIES = set(KNOWN_AGENT_NAMES.values()) | {agent for agent, _ in AGENT_ENV_MARKERS}
+
+
+def detect_agent(env=None):
+    """The agent this process runs under, from its environment: AI_AGENT, else the one agent whose own variables
+    are set. None when two agents' variables are set, as in an agent started from another agent's shell."""
+    return _detect(os.environ if env is None else env)[0]
+
+
+def _detect(env):
+    named = str(env.get(AGENT_ENV) or "").strip()
+    if (re.fullmatch(r"[A-Za-z][A-Za-z0-9_.@ -]{0,63}", named)
+            and named.lower() not in ("true", "false", "unknown", "none", "null", "agent", "cli")):
+        return named, AGENT_ENV
+    found = OrderedDict((agent, agent) for agent, markers in AGENT_ENV_MARKERS if any(env.get(m) for m in markers))
+    host = _host_signal(env)[0]
+    if host:
+        found.setdefault(host.casefold(), host)
+    return (next(iter(found.values())), "host_env") if len(found) == 1 else (None, None)
+
+
+def agent_name(name):
+    """One name per agent: a known client name, or an AI_AGENT value with a version on it, maps to the agent."""
+    if not name:
+        return name
+    low = str(name).lower()
+    key = _AGENT_TAIL.sub("", low) or low
+    if key in KNOWN_AGENT_NAMES:
+        return KNOWN_AGENT_NAMES[key]
+    if key in _AGENT_FAMILIES:
+        return key   # Codex, codex
+    return key if key != low else name
+# <<< agent_names v1 <<<
+
+
+# >>> actor v1 >>>  (source: extras/shared/actor.py | python3 extras/embed.py sync)
+ACTOR_ENV = "WALLABY_MEMORY_ACTOR"
+_ACTOR_BAD = re.compile(r"[^A-Za-z0-9_.:@/-]")
+
+
+def actor_identity(value=None):
+    """Who writes, and how we know: --actor, $WALLABY_MEMORY_ACTOR, AI_AGENT, or the host's own variables.
+    The generic log label cli is not an identity, and the operating-system user name is never used."""
+    if value:
+        raw, source = value, "argument"
+    elif os.environ.get(ACTOR_ENV):
+        raw, source = os.environ[ACTOR_ENV], ACTOR_ENV
+    else:
+        raw, source = _detect(os.environ)
+    raw = str(raw or "").strip()
+    if redact(raw) != raw or raw.startswith(("/", "\\")):
+        raw = ""
+    actor = _ACTOR_BAD.sub("", raw)[:64] or None
+    return {"actor": actor, "source": source if actor else None}
+
+
+def resolve_actor(value=None):
+    """--actor, else $WALLABY_MEMORY_ACTOR, else the agent this command runs under (actor_identity), else "cli"."""
+    return actor_identity(value)["actor"] or "cli"
+# <<< actor v1 <<<
+
+
+MARKER_RE = re.compile(r"wallaby-agent-rules\s+(v?)(\d+(?:\.\d+){0,2})\b")
 
 
 def today():
@@ -165,14 +338,54 @@ def today():
     return now.strftime("%Y-%m-%d"), now.strftime("%Y-%m")
 
 
-def inside_root(root, path):
-    """True when the real place of path (links followed) is under the real root."""
-    real_root = os.path.realpath(root)
-    return os.path.commonpath([real_root, os.path.realpath(path)]) == real_root
+# >>> paths v1 >>>  (source: extras/shared/paths.py | python3 extras/embed.py sync)
+def is_inside_root(root, path):
+    """Compare resolved paths, including on systems where drives can differ."""
+    try:
+        Path(path).resolve().relative_to(Path(root).resolve())
+        return True
+    except (OSError, RuntimeError, ValueError):
+        return False
+# <<< paths v1 <<<
 
 
+# >>> update_lock v1 >>>  (source: extras/shared/update_lock.py | python3 extras/embed.py sync)
 LOCK_WAIT = 10.0    # seconds a write waits for another writer
 LOCK_STALE = 120    # seconds after which a left-behind lock belongs to a process that died
+
+
+@contextlib.contextmanager
+def _memory_lock(root, wait=LOCK_WAIT, directory=None):
+    """One writer at a time for this root, across processes. Without .memory/ the project gets no new file:
+    the lock normally lives in the system temp directory, named after the root."""
+    name = "wallaby-memory-" + hashlib.sha256(os.path.realpath(root).encode("utf-8")).hexdigest()[:16] + ".lock"
+    lock = os.path.join(directory or tempfile.gettempdir(), name)
+    deadline = time.time() + wait
+    while True:
+        try:
+            fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
+            break
+        except FileExistsError:
+            try:
+                if time.time() - os.lstat(lock).st_mtime > LOCK_STALE:
+                    os.unlink(lock)
+                    continue
+            except OSError:
+                pass
+        except PermissionError:
+            pass   # Windows: the file is still being deleted by the last writer
+        if time.time() >= deadline:
+            raise RuntimeError("another write to this memory is still running; try again")
+        time.sleep(0.02)
+    try:
+        yield
+    finally:
+        os.close(fd)
+        try:
+            os.unlink(lock)
+        except OSError:
+            pass
+# <<< update_lock v1 <<<
 
 
 class Memory:
@@ -182,7 +395,7 @@ class Memory:
     def path(self, key):
         """The file's path. A link that leads out of the project is refused here, so no reader follows it."""
         path = os.path.join(self.root, FILES[key])
-        if os.path.islink(path) and not inside_root(self.root, path):
+        if os.path.islink(path) and not is_inside_root(self.root, path):
             raise ValueError(f"{FILES[key]} leads outside the project root ({os.path.realpath(path)}); not read")
         return path
 
@@ -207,37 +420,8 @@ class Memory:
             if os.path.exists(tmp):
                 os.unlink(tmp)
 
-    @contextlib.contextmanager
     def locked(self, wait=LOCK_WAIT, directory=None):
-        """One writer at a time for this root, across processes. Without .memory/ the project gets no new file:
-        the lock normally lives in the system temp directory, named after the root."""
-        name = "wallaby-memory-" + hashlib.sha256(os.path.realpath(self.root).encode("utf-8")).hexdigest()[:16] + ".lock"
-        lock = os.path.join(directory or tempfile.gettempdir(), name)
-        deadline = time.time() + wait
-        while True:
-            try:
-                fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
-                break
-            except FileExistsError:
-                try:
-                    if time.time() - os.lstat(lock).st_mtime > LOCK_STALE:
-                        os.unlink(lock)
-                        continue
-                except OSError:
-                    pass
-            except PermissionError:
-                pass   # Windows: the file is still being deleted by the last writer
-            if time.time() >= deadline:
-                raise RuntimeError("another write to this memory is still running; try again")
-            time.sleep(0.02)
-        try:
-            yield
-        finally:
-            os.close(fd)
-            try:
-                os.unlink(lock)
-            except OSError:
-                pass
+        return _memory_lock(self.root, wait, directory)
 
     def insert_after(self, key, heading, line, header=""):
         text = self.read(key) or header
@@ -269,7 +453,7 @@ class Memory:
         for ln in self.read(key).splitlines():
             if ln.startswith("## "):
                 section = ln[3:].strip()
-            m = LINE_RE.match(ln.strip())
+            m = DATED_LINE.match(ln.strip())
             if m:
                 out.append({"date": m.group(1), "text": m.group(2), "section": section})
         return out
@@ -284,6 +468,7 @@ class Memory:
         return max(found, key=_vkey) if found else None
 
 
+# >>> release_checks v1 >>>  (source: extras/shared/release_checks.py | python3 extras/embed.py sync)
 def _vkey(v):
     """Semantic markers (1.0.0 on) compare as numbers; pre-1.0 markers (v1–v4.1) always sort below them."""
     legacy = v.startswith("v")
@@ -291,12 +476,9 @@ def _vkey(v):
     return (0,) + nums if legacy else (1,) + nums
 
 
-# Keep the checker in this file: init installs a standalone server. The installer
-# loads this same code from its own distribution, never from a project's scripts/.
 RELEASE_URL = "https://github.com/Dawncoral/wallaby-memory/releases"
 CHECK_SECONDS = 6 * 3600
 CHECK_TIMEOUT = 4.0
-AUTO_WAIT = 0.15  # a slow network must not hold up a local read
 TAG_PART = r"(?:0|[1-9][0-9]{0,8})"
 RELEASE_NUMBER = re.compile(TAG_PART + r"\." + TAG_PART + r"\." + TAG_PART)
 
@@ -356,7 +538,7 @@ def _update_lock(wait=LOCK_WAIT):
     path = _update_file()
     folder = os.path.dirname(path)
     os.makedirs(folder, mode=0o700, exist_ok=True)
-    return Memory(path).locked(wait=wait, directory=folder)
+    return _memory_lock(path, wait=wait, directory=folder)
 
 
 def set_updates(enabled):
@@ -416,6 +598,10 @@ def update_status():
     except (OSError, ValueError, RecursionError):
         return {"enabled": False, "error": "Cannot read update settings."}
     return dict(state, enabled=bool(state), offline=os.environ.get("WALLABY_MEMORY_NO_NETWORK") == "1")
+# <<< release_checks v1 <<<
+
+
+AUTO_WAIT = 0.15  # a slow network must not hold up a local read
 
 
 def _check_due(state):
@@ -475,11 +661,6 @@ def update_notice():
                     f"See {RELEASE_URL}/tag/v{latest}")
     except Exception:  # read-only home, lock held, broken cache: the memory call still works
         return ""
-
-
-def est_tokens(text):
-    cjk = len(re.findall("[\u3000-\u9fff\uac00-\ud7af]", text))
-    return cjk + (len(text) - cjk) // 4
 
 
 MAX_REFS = 50
@@ -598,7 +779,6 @@ def t_read(mem, args):
     return text + "".join("\n\n" + b for b in blocks), False
 
 
-NOW_IDLE_DAYS = 30
 NOW_IDLE_SHOWN = 3
 
 
@@ -616,7 +796,7 @@ def now_view(text):
         if ln.startswith("## "):
             section = ln[3:].strip().lower()
             continue
-        m = i in plain and LINE_RE.match(ln.strip())
+        m = i in plain and DATED_LINE.match(ln.strip())
         if m and m.group(1) < cutoff:
             drop.add(i)
             if any(n in section for n in NOW_IN_FLIGHT):
@@ -640,7 +820,7 @@ def profile_block(mem):
     how many more lines the file holds. Until 1.5.5 this server never read PROFILE.md, so a profile kept current with
     harvest and confirm reached an agent only when something told it to open the file."""
     path = os.path.join(mem.root, "PROFILE.md")
-    if not os.path.isfile(path) or not inside_root(mem.root, path):
+    if not os.path.isfile(path) or not is_inside_root(mem.root, path):
         return ""
     try:
         lines = _read_text(path).splitlines()
@@ -652,7 +832,7 @@ def profile_block(mem):
         if ln.startswith("## "):
             section = ln[3:].strip()
             continue
-        if LINE_RE.match(ln.strip()):
+        if DATED_LINE.match(ln.strip()):
             (first if any(w in section.lower() for w in PROFILE_ASK) else rest).append((section, ln.strip()))
     if not first and not rest:
         return ""
@@ -846,7 +1026,16 @@ def hints_block(mem, args):
     return "\n".join(lines)
 
 
-INDEX_PART_RE = re.compile(r"`(INDEX/[^`\s]+\.md)`")
+# >>> index_parts v1 >>>  (source: extras/shared/index_parts.py | python3 extras/embed.py sync)
+_INDEX_PART = re.compile(r"`(INDEX/[^`\s]+\.md)`")
+
+
+def index_part_refs(main):
+    """One hop, using the forward-slash references emitted by the splitter."""
+    return sorted({rel for rel in _INDEX_PART.findall(main)
+                   if "\\" not in rel and ".." not in rel.split("/")})
+# <<< index_parts v1 <<<
+
 GOVERNANCE_BUNDLED = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir,
                                                    "memory-governance", "memory_governance.py"))
 
@@ -855,9 +1044,9 @@ def index_text(mem):
     """INDEX.md plus the parts it points to (INDEX/<part>.md after a topic split): one hop, no deeper."""
     main = mem.read("INDEX")
     texts = [main]
-    for rel in sorted(set(INDEX_PART_RE.findall(main))):
+    for rel in index_part_refs(main):
         part = os.path.join(mem.root, rel)
-        if ".." in rel.split("/") or not inside_root(mem.root, part):
+        if not is_inside_root(mem.root, part):
             continue   # INDEX/<part>.md lives under INDEX/; nothing else is read through this pointer
         if os.path.isfile(part):
             try:
@@ -997,7 +1186,7 @@ STATE_RULE = ("Current state comes from NOW.md and MEMORY.md; LOG.md explains ho
 def _log_files(mem):
     vols = os.path.join(mem.root, "LOG")
     extra = sorted((os.path.join(vols, n) for n in os.listdir(vols) if re.fullmatch(r"\d{4}-\d{2}\.md", n)
-                    and inside_root(mem.root, os.path.join(vols, n))),
+                    and is_inside_root(mem.root, os.path.join(vols, n))),
                    reverse=True) if os.path.isdir(vols) else []
     return [mem.path("LOG")] + extra
 
@@ -1005,7 +1194,6 @@ def _log_files(mem):
 # 1.5.0: `split topic apply` moves a section to a topic file (MEMORY/<name>.md) and leaves one pointer line. Before,
 # memory_locate read only the old file, so a word that had moved out was no longer found.
 TOPIC_POINTER_RE = re.compile(r"^> Moved to `([^`]+\.md)` on \d{4}-\d{2}-\d{2}\. This is a pointer only; do not write here\.$")
-TOPIC_BODY_MARK = "<!-- split:body -->"
 TOPIC_FILES_MAX = 50
 OWN_FILES = set(FILES.values())
 
@@ -1050,10 +1238,10 @@ def _dated_hits(path, terms, undated=None, body_only=False):
     except (OSError, ValueError):
         return []
     out, section, fence, comment = [], "", False, False
-    header = body_only and TOPIC_BODY_MARK in text
+    header = body_only and TOPIC_MARK in text
     for n, ln in enumerate(text.splitlines(), 1):
         if header:
-            header = ln.strip() != TOPIC_BODY_MARK
+            header = ln.strip() != TOPIC_MARK
             continue
         if ln.lstrip().startswith(("```", "~~~")):
             fence = not fence
@@ -1069,7 +1257,7 @@ def _dated_hits(path, terms, undated=None, body_only=False):
         if ln.startswith("## "):
             section = ln[3:].strip()
         s = ln.strip()
-        m = LINE_RE.match(s)
+        m = DATED_LINE.match(s)
         if m:
             if has_all(terms, fold(m.group(2))):
                 out.append({"date": m.group(1), "text": m.group(2), "section": section, "line": n})
@@ -1807,18 +1995,6 @@ def _norm(text):
     return re.sub(r"[^\w]+", "", text or "", flags=re.UNICODE).lower()
 
 
-def _headings(lines):
-    out, fence = [], False
-    for i, line in enumerate(lines):
-        if line.startswith(("```", "~~~")):
-            fence = not fence
-            continue
-        m = None if fence else re.match(r"^(#{1,6})\s+(.+?)\s*$", line)
-        if m:
-            out.append((i, len(m.group(1)), m.group(2)))
-    return out
-
-
 def t_section(mem, args):
     try:
         path, rel = project_file(mem, args.get("file"))
@@ -1981,11 +2157,6 @@ def t_now(mem, args):
     with mem.locked():
         mem.insert_after("NOW", now_heading(mem), line)
     return f"NOW.md updated:\n{line}", False
-
-
-# 1.5.5: NOW.md's working heading as the template writes it and as a Chinese project may translate it (进行中, 正在做:
-# in flight). Without this, a translated NOW.md got a second "## In flight" at the bottom. The CLI reads the same names.
-NOW_IN_FLIGHT = ("in flight", "\u8fdb\u884c\u4e2d", "\u6b63\u5728\u505a")
 
 
 def now_heading(mem):
@@ -2239,7 +2410,7 @@ TOOLS = {
 DEFAULT_TOOLS = set(TOOLS) - {"memory_section"}   # what --tools all gives; memory_section is there when named
 
 
-# >>> mcp_hot_reload v1 >>>  (source of truth: mcp_hot_reload.py; do not edit an embedded copy, edit the source and sync)
+# >>> mcp_hot_reload v1 >>>  (source: extras/shared/mcp_hot_reload.py | python3 extras/embed.py sync)
 import base64
 import os
 import subprocess

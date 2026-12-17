@@ -128,7 +128,7 @@ _WRITE_ROOT = None   # main() sets it: every file this CLI writes must land unde
 
 def guard_write(path: Path):
     if _WRITE_ROOT is not None:
-        inside_root(_WRITE_ROOT, path)
+        require_inside_root(_WRITE_ROOT, path)
     return path
 
 
@@ -1039,12 +1039,20 @@ def norm_path(p: str):
     return p
 
 
-def inside_root(root: Path, path: Path, what=None):
-    """Refuse a path whose real place (links followed) is not under the real project root. Returns the path."""
-    real_root = os.path.realpath(str(root))
-    real = os.path.realpath(str(path))
-    if os.path.commonpath([real_root, real]) != real_root:
-        raise GovernanceError(f"{what or path} is outside the project root ({real}); nothing was written")
+# >>> paths v1 >>>  (source: extras/shared/paths.py | python3 extras/embed.py sync)
+def is_inside_root(root, path):
+    """Compare resolved paths, including on systems where drives can differ."""
+    try:
+        Path(path).resolve().relative_to(Path(root).resolve())
+        return True
+    except (OSError, RuntimeError, ValueError):
+        return False
+# <<< paths v1 <<<
+
+
+def require_inside_root(root: Path, path: Path, what=None):
+    if not is_inside_root(root, path):
+        raise GovernanceError(f"{what or path} is outside the project root ({os.path.realpath(path)}); nothing was written")
     return path
 
 
@@ -1182,6 +1190,17 @@ def glob_hit(path: str, pattern: str):
     return len(ps) == len(qs) and all(fnmatch.fnmatchcase(a, b) for a, b in zip(ps, qs))
 
 
+# >>> index_parts v1 >>>  (source: extras/shared/index_parts.py | python3 extras/embed.py sync)
+_INDEX_PART = re.compile(r"`(INDEX/[^`\s]+\.md)`")
+
+
+def index_part_refs(main):
+    """One hop, using the forward-slash references emitted by the splitter."""
+    return sorted({rel for rel in _INDEX_PART.findall(main)
+                   if "\\" not in rel and ".." not in rel.split("/")})
+# <<< index_parts v1 <<<
+
+
 def index_texts(root: Path, reader=None):
     """INDEX.md plus the parts it points to (`INDEX/<part>.md`), one hop."""
     def read(rel):
@@ -1193,7 +1212,7 @@ def index_texts(root: Path, reader=None):
     if main is None:
         return []
     out = [(INDEX_NAME, main)]
-    for rel in sorted(set(re.findall(r"`(INDEX/[^`\s]+\.md)`", main))):
+    for rel in index_part_refs(main):
         body = read(rel)
         if body is not None:
             out.append((rel, body))
@@ -1591,7 +1610,19 @@ def lookup(root: Path, registry: str, query="", status=None, limit=10, detail=Fa
 
 
 # Document reports live on the write that delivered the file. The index stays human-editable.
-_DOC_TYPES = {".md", ".mdx", ".markdown", ".rst", ".txt", ".html", ".pdf", ".docx", ".pptx", ".xlsx"}
+# >>> document_fields v1 >>>  (source: extras/shared/document_fields.py | python3 extras/embed.py sync)
+# Shared by writers and history readers. Only regular, single files qualify.
+_DOC_TYPES = frozenset((".md", ".mdx", ".markdown", ".rst", ".txt", ".html", ".pdf", ".docx", ".pptx", ".xlsx", ".pages"))
+_DOC_SOURCES = ("reported", "reported_env", "host_env", "mcp_meta")
+_DOC_EVENT = "doc_generation"
+_MODEL_FIELDS = ("model", "model_source", "reasoning_effort", "effort_source")
+
+
+def generation_fields(model, source, effort):
+    return dict(model=model, model_source=source, reasoning_effort=effort, effort_source=source if effort else None)
+# <<< document_fields v1 <<<
+
+
 _DOC_LIMIT = 8 * 1024 * 1024
 # Same exclusions as memory_section. Also skip hidden paths and links at every level.
 _DOC_PRIVATE = re.compile(
@@ -1619,7 +1650,7 @@ def _doc_bytes(root, rel, limit=_DOC_LIMIT):
                 return None
         if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_size > limit:
             return None
-        with inside_root(root, path).open("rb") as handle:
+        with require_inside_root(root, path).open("rb") as handle:
             if not os.path.samestat(st, os.fstat(handle.fileno())):
                 return None
             data = handle.read(limit + 1)
@@ -1709,8 +1740,7 @@ def _document_reports(root, args, actor):
             continue
         data = _doc_bytes(root, path)
         if data is not None:
-            reports.append(dict(path=path, sha256=hashlib.sha256(data).hexdigest(), model=model, model_source=source,
-                                reasoning_effort=effort, effort_source=source if effort else None))
+            reports.append(dict(path=path, sha256=hashlib.sha256(data).hexdigest(), **generation_fields(model, source, effort)))
             if len(reports) == 10:
                 break
     return reports
@@ -1736,25 +1766,24 @@ def _document_history(root, paths):
         if not isinstance(row, dict) or row.get("seq") != seq or row.get("prev", "") != prev:
             return {}, "Broken event chain. Run events verify."
         prev = hashlib.sha256(raw).hexdigest()[:16]
-        if row.get("event") not in ("write.log", "write.close") or not isinstance(row.get("doc_generation"), list):
+        if row.get("event") not in ("write.log", "write.close") or not isinstance(row.get(_DOC_EVENT), list):
             continue
         actor, ts, files = row.get("actor"), row.get("ts"), row.get("files")
         if (not isinstance(actor, str) or not actor or resolve_actor(actor) != actor or not isinstance(files, list)
                 or not isinstance(ts, str) or not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d", ts)):
             continue
-        for item in row["doc_generation"][:10]:
+        for item in row[_DOC_EVENT][:10]:
             if not isinstance(item, dict):
                 continue
             path, digest, source = item.get("path"), item.get("sha256"), item.get("model_source")
             model = _report_id(item.get("model"))
             if (not isinstance(path, str) or path not in history or path not in files or not model
                     or not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest)
-                    or source not in ("reported", "reported_env", "host_env", "mcp_meta")):
+                    or source not in _DOC_SOURCES):
                 continue
             effort = _report_id(item.get("reasoning_effort"), effort=True) if item.get("effort_source") == source else None
             # A retry or a review of identical bytes cannot take credit for a revision.
-            history[path].setdefault(digest, dict(seq=seq, ts=ts, actor=actor, sha256=digest, model=model, model_source=source,
-                                                  reasoning_effort=effort, effort_source=source if effort else None))
+            history[path].setdefault(digest, dict(seq=seq, ts=ts, actor=actor, sha256=digest, **generation_fields(model, source, effort)))
     return history, None
 
 
@@ -2030,7 +2059,68 @@ AUDIT_KINDS = ("missing", "ghost", "orphan", "stub", "volume")
 AUDIT_BASELINE = "audit_baseline.json"
 STUB_MARK = "<!-- pointer-stub -->"
 STUB_LINE_RE = re.compile(r"^> Moved to `([^`]+)` on (\d{4}-\d{2}-\d{2})\. This is a pointer only; do not write here\.$")
+# >>> memory_text v1 >>>  (source: extras/shared/memory_text.py | python3 extras/embed.py sync)
+LOG_HEADER = "# LOG.md — dated log\n\n> Append-only. Newest entry on top. One line per thing that happened.\n\n"
+PROPOSALS_HEADER = ("# PROPOSALS.md — trust-building queue\n\n> New durable facts wait here until a human (or an approving tool) moves them\n"
+                    "> into MEMORY.md. One dated, sourced line per proposal.\n\n")
+
+NOW_IN_FLIGHT = ("in flight", "进行中", "正在做")
+NOW_IDLE_DAYS = 30
+
 _HEADING = re.compile(r"^(#{1,6})[ \t]+(.+?)[ \t]*$")
+_FENCE = re.compile(r"^\s*(```|~~~)")
+
+CONTROL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+DATED_LINE = re.compile(r"^- \[(\d{4}-\d{2}-\d{2})\]\s+(.*)$")
+TOPIC_MARK = "<!-- split:body -->"
+
+
+def one_line(text, limit=500):
+    """One line of plain text: control characters (NUL among them) become spaces, runs of space become one."""
+    return " ".join(CONTROL_RE.sub(" ", str(text or "")).split())[:limit]
+
+
+def est_tokens(text):
+    cjk = len(re.findall("[\u3000-\u9fff\uac00-\ud7af]", text))
+    return cjk + (len(text) - cjk) // 4
+
+
+def _hidden_lines(lines):
+    """Indices of lines inside an HTML comment or a fenced code block: examples, not entries."""
+    out, fence, comment = set(), False, False
+    for i, ln in enumerate(lines):
+        s = ln.strip()
+        if comment:
+            out.add(i)
+            if "-->" in s:
+                comment = False
+            continue
+        if _FENCE.match(ln):
+            out.add(i)
+            fence = not fence
+            continue
+        if fence:
+            out.add(i)
+            continue
+        if s.startswith("<!--"):
+            out.add(i)
+            if "-->" not in s:
+                comment = True
+    return out
+
+
+def _headings(lines):
+    """(index, level, title) of every Markdown heading outside comments and fenced code."""
+    hidden = _hidden_lines(lines)
+    out = []
+    for i, ln in enumerate(lines):
+        if i in hidden:
+            continue
+        m = _HEADING.match(ln.rstrip("\r\n"))
+        if m:
+            out.append((i, len(m.group(1)), m.group(2).strip()))
+    return out
+# <<< memory_text v1 <<<
 
 
 def stub_problems(root: Path):
@@ -3166,7 +3256,6 @@ TOC_END = "<!-- volumes:end -->"
 TOC_ROW_RE = re.compile(r"^> - `([^`]+)` · ([\d,]+) sections? · sha256 ([0-9a-f]{12})$")
 ORDER_WORDS = {"desc": "newest-first", "asc": "oldest-first"}
 VOLUME_THRESHOLD = 128 * 1024
-TOPIC_MARK = "<!-- split:body -->"
 MEMORY_SOFT_LINES = 150
 MEMORY_MAX_TOKENS = 8192
 INDEX_SOFT_ROWS = 300
@@ -3602,11 +3691,6 @@ def volume_auto(root: Path, today=None, threshold=None, dry_run=False):
     return out
 
 
-def est_tokens(text: str):
-    cjk = len(re.findall("[　-鿿가-힯]", text))
-    return cjk + (len(text) - cjk) // 4
-
-
 def heading_spans(text: str):
     """Each ATX heading outside code fences, with its span up to the next heading of the same or higher level."""
     heads, pos, fence = [], 0, False
@@ -3890,12 +3974,60 @@ def topic_rollback(root: Path, tx: str):
 # ---------------------------------------------------------------------------
 
 EVENTS_NAME = "events.jsonl"
-ACTOR_ENV = "WALLABY_MEMORY_ACTOR"
 TZ_ENV = "WALLABY_MEMORY_TZ_OFFSET"
-_ACTOR_BAD = re.compile(r"[^A-Za-z0-9_.:@/-]")
-_FENCE = re.compile(r"^\s*(```|~~~)")
 
 
+# >>> redaction v1 >>>  (source: extras/shared/redaction.py | python3 extras/embed.py sync)
+# Key shapes carry a left boundary, so words such as risk-assessment or task-scheduler stay as they are. Boundaries are
+# spelled out as ASCII letters and digits, not \b or \w: in Python those count Chinese characters as word characters,
+# so a key or an address written right after a Chinese word would slip past. Phone numbers, ID card numbers and bank
+# card numbers are not redacted; keep them out of memory files.
+_KEY = "[REDACTED_KEY]"
+# A value runs to the first space, comma, semicolon, quote, Chinese character or full-width punctuation mark, so
+# "password=example123，下周改" keeps "，下周改" and "密码：见 1Password" is left alone.
+_VALUE = r"""[^\s,;"'“”‘’　-〿㐀-鿿豈-﫿＀-￯]"""
+REDACT_RULES = [
+    (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)"), "[REDACTED_PRIVATE_KEY]"),
+    (re.compile(r"(?<![A-Za-z0-9])sk-[A-Za-z0-9_\-]{16,}"), _KEY),
+    (re.compile(r"(?<![A-Za-z0-9])(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{16,}"), _KEY),
+    (re.compile(r"(?<![A-Za-z0-9])whsec_[A-Za-z0-9]{16,}"), _KEY),
+    (re.compile(r"(?<![A-Za-z0-9])(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})"), _KEY),
+    (re.compile(r"(?<![A-Za-z0-9])(?:AKIA|ASIA)[0-9A-Z]{16}(?![A-Za-z0-9])"), _KEY),
+    (re.compile(r"(?<![A-Za-z0-9])AIza[0-9A-Za-z_\-]{30,}"), _KEY),
+    (re.compile(r"(?<![A-Za-z0-9])xox[abprs]-[A-Za-z0-9\-]{10,}"), _KEY),
+    (re.compile(r"(?<![A-Za-z0-9])xkeysib-[A-Za-z0-9\-]{20,}"), _KEY),
+    (re.compile(r"(?<![0-9])[0-9]{8,10}:AA[A-Za-z0-9_\-]{30,}"), _KEY),
+    (re.compile(r"Bearer\s+[A-Za-z0-9._~+/\-]{10,}=*"), "[REDACTED_TOKEN]"),
+    # name = value, name: value (a full-width colon too), "name": "value". A quoted value may hold spaces. Passwords and
+    # secrets of any length; tokens and API keys from 8 characters, so "price per token: $0.30" stays readable. The
+    # Chinese names: 密码 password, 口令 passphrase, 密钥 and 秘钥 secret key, 私钥 private key, 令牌 token.
+    (re.compile(r"""(?i)((?:(?<![A-Za-z0-9])(?:password|passwd|pwd|secret|client[_-]?secret|secret[_-]?key)|密码|口令|密钥|秘钥|私钥)"""
+                r"""["'”]?\s*[:=：]\s*)("[^"\n]*"|'[^'\n]*'|“[^”\n]*”|""" + _VALUE + r"""+)"""),
+     r"\1[REDACTED]"),
+    (re.compile(r"""(?i)((?:(?<![A-Za-z0-9])(?:api[_-]?key|apikey|access[_-]?token|auth[_-]?token|token)|令牌)"""
+                r"""["'”]?\s*[:=：]\s*)("[^"\n]{8,}"|'[^'\n]{8,}'|""" + _VALUE + r"""{8,})"""), r"\1[REDACTED]"),
+    # "数据库密码是 Abc@12345" ("the database password is ..."): 是 and 为 both mean "is". From 6 characters, so
+    # "密码为 8 位" ("8 characters long") stays.
+    (re.compile(r"""((?:密码|口令|密钥|秘钥|私钥|令牌)\s*[是为]\s*)(""" + _VALUE + r"""{6,})"""), r"\1[REDACTED]"),
+    (re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"), "[REDACTED_EMAIL]"),
+    (re.compile(r"(?<![A-Za-z0-9_])\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}(?![A-Za-z0-9_])"), "[REDACTED_IP]"),
+    (re.compile(r"(?<![A-Za-z0-9_:])(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}(?![A-Za-z0-9_:])"), "[REDACTED_IP]"),
+    (re.compile(r"(?<![A-Za-z0-9_:])(?:[0-9A-Fa-f]{1,4}:){1,6}:(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4}){0,5})?"
+                r"(?![A-Za-z0-9_:])"), "[REDACTED_IP]"),
+    (re.compile(r"/(?:Users|home)/[^/\s]+/"), "~/"),
+    (re.compile(r"(?i)(?<![A-Za-z0-9_])[A-Z]:\\Users\\[^\\\s]+\\"), r"~\\"),
+]
+
+
+def redact(text):
+    text = str(text)
+    for rx, repl in REDACT_RULES:
+        text = rx.sub(repl, text)
+    return text
+# <<< redaction v1 <<<
+
+
+# >>> agent_names v1 >>>  (source: extras/shared/agent_names.py | python3 extras/embed.py sync)
 def _host_signal(env=None):
     """Detect one local host by its markers. Never record session IDs or use a caller-supplied prefix."""
     env, found = os.environ if env is None else env, {}
@@ -3922,27 +4054,6 @@ def _host_signal(env=None):
         return "", ""
     prefix, name = next(iter(found.items()))
     return name, prefix
-
-
-def actor_identity(value=None):
-    """Who writes, and how we know: --actor, $WALLABY_MEMORY_ACTOR, AI_AGENT, or the host's own variables.
-    The generic log label cli is not an identity, and the operating-system user name is never used."""
-    if value:
-        raw, source = value, "argument"
-    elif os.environ.get(ACTOR_ENV):
-        raw, source = os.environ[ACTOR_ENV], ACTOR_ENV
-    else:
-        raw, source = _detect(os.environ)
-    raw = str(raw or "").strip()
-    if redact(raw) != raw or raw.startswith(("/", "\\")):
-        raw = ""
-    actor = _ACTOR_BAD.sub("", raw)[:64] or None
-    return {"actor": actor, "source": source if actor else None}
-
-
-def resolve_actor(value=None):
-    """--actor, else $WALLABY_MEMORY_ACTOR, else the agent this command runs under (actor_identity), else "cli"."""
-    return actor_identity(value)["actor"] or "cli"
 
 
 # Who is who, with nothing to set up. An agent says who it is in two places: the client name its MCP
@@ -4011,6 +4122,34 @@ def agent_name(name):
     if key in _AGENT_FAMILIES:
         return key   # Codex, codex
     return key if key != low else name
+# <<< agent_names v1 <<<
+
+
+# >>> actor v1 >>>  (source: extras/shared/actor.py | python3 extras/embed.py sync)
+ACTOR_ENV = "WALLABY_MEMORY_ACTOR"
+_ACTOR_BAD = re.compile(r"[^A-Za-z0-9_.:@/-]")
+
+
+def actor_identity(value=None):
+    """Who writes, and how we know: --actor, $WALLABY_MEMORY_ACTOR, AI_AGENT, or the host's own variables.
+    The generic log label cli is not an identity, and the operating-system user name is never used."""
+    if value:
+        raw, source = value, "argument"
+    elif os.environ.get(ACTOR_ENV):
+        raw, source = os.environ[ACTOR_ENV], ACTOR_ENV
+    else:
+        raw, source = _detect(os.environ)
+    raw = str(raw or "").strip()
+    if redact(raw) != raw or raw.startswith(("/", "\\")):
+        raw = ""
+    actor = _ACTOR_BAD.sub("", raw)[:64] or None
+    return {"actor": actor, "source": source if actor else None}
+
+
+def resolve_actor(value=None):
+    """--actor, else $WALLABY_MEMORY_ACTOR, else the agent this command runs under (actor_identity), else "cli"."""
+    return actor_identity(value)["actor"] or "cli"
+# <<< actor v1 <<<
 
 
 def events_path(root: Path):
@@ -4062,7 +4201,7 @@ def record_event(root: Path, event: str, actor=None, file=None, summary="", ref=
         if file:
             row["file"] = norm_path(file)
             try:
-                sha = file_sha(inside_root(root, root / row["file"]))
+                sha = file_sha(require_inside_root(root, root / row["file"]))
             except GovernanceError:
                 sha = None
             if sha:
@@ -4253,30 +4392,6 @@ SERIES_RE = re.compile(r"^[A-Z]{1,4}$")
 ID_HOME_FILES = (MEMORY_NAME, "NOW.md", LOG_NAME, "PROPOSALS.md", "FAILURES.md")
 ID_HOME_CONFIG = ("receipts.jsonl", "contradictions.json", "premises.json")
 UNUSED_ID_DAYS = 7
-
-
-def _hidden_lines(lines):
-    """Indices of lines inside an HTML comment or a fenced code block: examples, not entries."""
-    out, fence, comment = set(), False, False
-    for i, ln in enumerate(lines):
-        s = ln.strip()
-        if comment:
-            out.add(i)
-            if "-->" in s:
-                comment = False
-            continue
-        if _FENCE.match(ln):
-            out.add(i)
-            fence = not fence
-            continue
-        if fence:
-            out.add(i)
-            continue
-        if s.startswith("<!--"):
-            out.add(i)
-            if "-->" not in s:
-                comment = True
-    return out
 
 
 def _visible_text(text: str):
@@ -4620,70 +4735,10 @@ def cmd_key(args):
 # 1.4.3 · write: one checked way to add a line to a memory file
 # ---------------------------------------------------------------------------
 
-# Redaction, run on every line a write tool puts in a memory file. The same list sits in
-# extras/memory-governance/memory_governance.py and extras/memory-mcp/wallaby_memory_mcp.py; a test keeps them equal.
-# Key shapes carry a left boundary, so words such as risk-assessment or task-scheduler stay as they are. Boundaries are
-# spelled out as ASCII letters and digits, not \b or \w: in Python those count Chinese characters as word characters,
-# so a key or an address written right after a Chinese word would slip past. Phone numbers, ID card numbers and bank
-# card numbers are not redacted; keep them out of memory files.
-_KEY = "[REDACTED_KEY]"
-# A value runs to the first space, comma, semicolon, quote, Chinese character or full-width punctuation mark, so
-# "password=example123，下周改" keeps "，下周改" and "密码：见 1Password" is left alone.
-_VALUE = r"""[^\s,;"'“”‘’　-〿㐀-鿿豈-﫿＀-￯]"""
-REDACT_RULES = [
-    (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)"), "[REDACTED_PRIVATE_KEY]"),
-    (re.compile(r"(?<![A-Za-z0-9])sk-[A-Za-z0-9_\-]{16,}"), _KEY),
-    (re.compile(r"(?<![A-Za-z0-9])(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{16,}"), _KEY),
-    (re.compile(r"(?<![A-Za-z0-9])whsec_[A-Za-z0-9]{16,}"), _KEY),
-    (re.compile(r"(?<![A-Za-z0-9])(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})"), _KEY),
-    (re.compile(r"(?<![A-Za-z0-9])(?:AKIA|ASIA)[0-9A-Z]{16}(?![A-Za-z0-9])"), _KEY),
-    (re.compile(r"(?<![A-Za-z0-9])AIza[0-9A-Za-z_\-]{30,}"), _KEY),
-    (re.compile(r"(?<![A-Za-z0-9])xox[abprs]-[A-Za-z0-9\-]{10,}"), _KEY),
-    (re.compile(r"(?<![A-Za-z0-9])xkeysib-[A-Za-z0-9\-]{20,}"), _KEY),
-    (re.compile(r"(?<![0-9])[0-9]{8,10}:AA[A-Za-z0-9_\-]{30,}"), _KEY),
-    (re.compile(r"Bearer\s+[A-Za-z0-9._~+/\-]{10,}=*"), "[REDACTED_TOKEN]"),
-    # name = value, name: value (a full-width colon too), "name": "value". A quoted value may hold spaces. Passwords and
-    # secrets of any length; tokens and API keys from 8 characters, so "price per token: $0.30" stays readable. The
-    # Chinese names: 密码 password, 口令 passphrase, 密钥 and 秘钥 secret key, 私钥 private key, 令牌 token.
-    (re.compile(r"""(?i)((?:(?<![A-Za-z0-9])(?:password|passwd|pwd|secret|client[_-]?secret|secret[_-]?key)|密码|口令|密钥|秘钥|私钥)"""
-                r"""["'”]?\s*[:=：]\s*)("[^"\n]*"|'[^'\n]*'|“[^”\n]*”|""" + _VALUE + r"""+)"""),
-     r"\1[REDACTED]"),
-    (re.compile(r"""(?i)((?:(?<![A-Za-z0-9])(?:api[_-]?key|apikey|access[_-]?token|auth[_-]?token|token)|令牌)"""
-                r"""["'”]?\s*[:=：]\s*)("[^"\n]{8,}"|'[^'\n]{8,}'|""" + _VALUE + r"""{8,})"""), r"\1[REDACTED]"),
-    # "数据库密码是 Abc@12345" ("the database password is ..."): 是 and 为 both mean "is". From 6 characters, so
-    # "密码为 8 位" ("8 characters long") stays.
-    (re.compile(r"""((?:密码|口令|密钥|秘钥|私钥|令牌)\s*[是为]\s*)(""" + _VALUE + r"""{6,})"""), r"\1[REDACTED]"),
-    (re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"), "[REDACTED_EMAIL]"),
-    (re.compile(r"(?<![A-Za-z0-9_])\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}(?![A-Za-z0-9_])"), "[REDACTED_IP]"),
-    (re.compile(r"(?<![A-Za-z0-9_:])(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}(?![A-Za-z0-9_:])"), "[REDACTED_IP]"),
-    (re.compile(r"(?<![A-Za-z0-9_:])(?:[0-9A-Fa-f]{1,4}:){1,6}:(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4}){0,5})?"
-                r"(?![A-Za-z0-9_:])"), "[REDACTED_IP]"),
-    (re.compile(r"/(?:Users|home)/[^/\s]+/"), "~/"),
-    (re.compile(r"(?i)(?<![A-Za-z0-9_])[A-Z]:\\Users\\[^\\\s]+\\"), r"~\\"),
-]
-DATED_LINE = re.compile(r"^- \[(\d{4}-\d{2}-\d{2})\]\s+(.*)$")
-LOG_HEADER = "# LOG.md — dated log\n\n> Append-only. Newest entry on top. One line per thing that happened.\n\n"
-PROPOSALS_HEADER = ("# PROPOSALS.md — trust-building queue\n\n> New durable facts wait here until a human (or an approving tool) moves them\n"
-                    "> into MEMORY.md. One dated, sourced line per proposal.\n\n")
 FAILURE_FIELDS = (("trigger", "Trigger"), ("observed", "Observed"), ("expected", "Expected"),
                   ("root_cause", "Root cause"), ("fix", "Fix"), ("check", "Regression check"))
 INDEX_HEAD_WORDS = ("file", "path", "文件", "路径")
 WRITE_FACES = ("log", "now", "close", "propose", "promote", "reject", "confirm", "fact", "index", "capability", "map", "failure")
-
-
-def redact(text):
-    text = str(text)
-    for rx, repl in REDACT_RULES:
-        text = rx.sub(repl, text)
-    return text
-
-
-CONTROL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
-
-
-def one_line(text, limit=500):
-    """One line of plain text: control characters (NUL among them) become spaces, runs of space become one."""
-    return " ".join(CONTROL_RE.sub(" ", str(text or "")).split())[:limit]
 
 
 def local_today(value=None):
@@ -4707,7 +4762,7 @@ class Edit:
         self.root, self.rel = root, norm_path(rel)
         if not self.rel or Path(self.rel).is_absolute() or re.match(r"^[A-Za-z]:", self.rel):
             raise GovernanceError(f"{rel!r}: give a path relative to the project root")
-        self.path = inside_root(root, root / self.rel, self.rel)
+        self.path = require_inside_root(root, root / self.rel, self.rel)
         self.existed = self.path.is_file()
         self.old_text = read_text(self.path) if self.existed else header
         self.nl = "\r\n" if "\r\n" in self.old_text else "\n"
@@ -4750,19 +4805,6 @@ class Edit:
 
     def report(self):
         return OrderedDict(file=self.rel, created=not self.existed, added=self.added, removed=self.removed)
-
-
-def _headings(lines):
-    """(index, level, title) of every Markdown heading outside comments and fenced code."""
-    hidden = _hidden_lines(lines)
-    out = []
-    for i, ln in enumerate(lines):
-        if i in hidden:
-            continue
-        m = _HEADING.match(ln.rstrip("\r\n"))
-        if m:
-            out.append((i, len(m.group(1)), m.group(2).strip()))
-    return out
 
 
 def _section_span(lines, head, level):
@@ -4902,7 +4944,7 @@ def close_evidence(root: Path, pointer: str):
         if cand and not os.path.isabs(cand):
             path = root / cand
             try:
-                if path.exists() and inside_root(root, path):
+                if path.exists() and require_inside_root(root, path):
                     return "path"
             except GovernanceError:
                 continue
@@ -4934,17 +4976,11 @@ def close_evidence(root: Path, pointer: str):
     return None
 
 
-# 1.5.5: NOW.md's two working headings, as the template writes them and as a Chinese project may translate them
-# (进行中 / 正在做: in flight; 最近: recently). Without this, a translated NOW.md got a second "## In flight" at the bottom.
-NOW_IN_FLIGHT = ("in flight", "进行中", "正在做")
 NOW_RECENT = ("recently", "最近")
 # 1.5.5: NOW.md's header has always said that anything idle for 30 days leaves at the next update. Until now that was
 # left to the agent at closeout, so Recently touched only grew. `write now` and `write close` now drop its lines dated
 # more than NOW_IDLE_DAYS ago in the same write. Each is a signpost: close wrote its LOG.md entry, and git keeps the
 # rest. In flight is never trimmed: an open item leaves only by close, with evidence.
-NOW_IDLE_DAYS = 30
-
-
 def _drop_idle_recent(ed: "Edit", day: str):
     """Remove Recently touched lines dated more than NOW_IDLE_DAYS before day, the date of the entry being written."""
     twos = [h for h in _headings(ed.lines) if h[1] == 2 and h[2].lower().startswith(NOW_RECENT)]
@@ -5317,7 +5353,7 @@ def write_entry(root: Path, face: str, a, actor=None, dry_run=False):
     if face in ("log", "now", "close") and files_arg(a):
         extra["files"] = files_arg(a)
         if reports:
-            extra["doc_generation"] = reports
+            extra[_DOC_EVENT] = reports
     for i, ed in enumerate(edits):
         summary = ed.added[0]["text"] if ed.added else "removed: " + (ed.removed[0] if ed.removed else "")
         result["events"] += [r["seq"] for r in record_files(root, f"write.{face}", [ed.rel], actor=actor, ref=result["id"],
@@ -5399,7 +5435,7 @@ def _emit(data, as_json, lines):
 def cmd_split(args):
     root = Path(args.target).resolve()
     if getattr(args, "file", None):
-        inside_root(root, root / norm_path(args.file), args.file)
+        require_inside_root(root, root / norm_path(args.file), args.file)
     if args.split_kind == "domain":
         return cmd_split_domain(args, root)
     today = parse_today(getattr(args, "today", None))
@@ -6770,7 +6806,7 @@ def _dispatch(args):
     if _WRITE_ROOT is not None:
         for name in (".memory", "scripts"):   # every write lands under one of these or in a checked Edit
             if (_WRITE_ROOT / name).is_symlink():
-                inside_root(_WRITE_ROOT, _WRITE_ROOT / name, name + "/")
+                require_inside_root(_WRITE_ROOT, _WRITE_ROOT / name, name + "/")
     if args.command == "init":
         return cmd_init(args)
     if args.command == "impact":

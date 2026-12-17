@@ -14,6 +14,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 PY = sys.executable
 SUITES = [
+    ("shared source blocks", [PY, "extras/embed.py", "check"]),
     ("governance and quickstart", [PY, "-m", "unittest", "discover", "-s", "extras/memory-governance/tests"]),
     ("installer CLI", [PY, "-m", "unittest", "discover", "-s", "extras/memory-cli/tests"]),
     ("Memory MCP smoke test", [PY, "extras/memory-mcp/smoke_test.py"]),

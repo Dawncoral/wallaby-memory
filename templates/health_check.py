@@ -163,7 +163,16 @@ def scan_artifacts(root):
     return findings
 
 
-_INDEX_PART_RX = re.compile(r"`(INDEX/[^`\s]+\.md)`")
+# >>> index_parts v1 >>>  (source: extras/shared/index_parts.py | python3 extras/embed.py sync)
+_INDEX_PART = re.compile(r"`(INDEX/[^`\s]+\.md)`")
+
+
+def index_part_refs(main):
+    """One hop, using the forward-slash references emitted by the splitter."""
+    return sorted({rel for rel in _INDEX_PART.findall(main)
+                   if "\\" not in rel and ".." not in rel.split("/")})
+# <<< index_parts v1 <<<
+
 _VOLUME_RX = re.compile(r"^\d{4}-\d{2}\.md$")
 
 
@@ -176,9 +185,9 @@ def index_files(root):
         main = f.read()
     paths = [index_path]
     real_root = os.path.realpath(root)
-    for rel in sorted(set(_INDEX_PART_RX.findall(main))):
+    for rel in index_part_refs(main):
         part = os.path.join(root, rel)
-        if ".." in rel.split("/") or os.path.commonpath([real_root, os.path.realpath(part)]) != real_root:
+        if os.path.commonpath([real_root, os.path.realpath(part)]) != real_root:
             continue  # INDEX/<part>.md lives under INDEX/; nothing outside the project is read through it
         if os.path.isfile(part):
             paths.append(part)

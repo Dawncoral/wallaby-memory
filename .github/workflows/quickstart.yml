@@ -30,6 +30,7 @@ jobs:
           - os: macos-latest
             python: "3.12"
     env:
+      WALLABY_MEMORY_NO_NETWORK: "1"
       PYTHONIOENCODING: utf-8
       PYTHONUTF8: "1"
     steps:
@@ -48,6 +49,9 @@ jobs:
 
       - name: Show interpreter
         run: python -c "import sys; print(sys.version); print(sys.executable)"
+
+      - name: Check embedded blocks against the sources
+        run: python extras/embed.py check
 
       - name: Quickstart tests
         run: python -m unittest discover -s extras/memory-governance/tests -p "test_quickstart.py" -v

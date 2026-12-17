@@ -68,6 +68,8 @@ python3 extras/memory-governance/quickstart.py --target /path/to/your-project mc
 
 See [the quickstart](docs/quickstart.md), [client setup](docs/clients.md), and [troubleshooting](docs/troubleshooting.md).
 
+To check which model an agent reported for a draft, ask it to look up the file with `memory_lookup` and `registry: docs`. Changed the draft? The [document history](extras/memory-governance/README.md#document-history) keeps earlier reports separate. A revision without a matching report shows `null`.
+
 ## What the benchmark measures
 
 LongMemEval-S asks 500 questions, each about a long history of chats with one user. Our kit writes each history into one Markdown file, one dated entry per chat, and lets the reader model search it with the Memory MCP's two read tools: `memory_locate`, then `memory_section`. So the benchmark measures the read side, finding a fact in a long file by its words. It does not measure the write side, which most of this repository is about: what goes into `MEMORY.md`, the closeout, the weekly checks.
@@ -81,7 +83,7 @@ An earlier run with Kimi K3.1 Pro as the reader is [written up on our blog](http
 - **Redaction is a backstop.** Before a line is saved, the write tools blank keys, tokens, emails, IP addresses, and passwords written after `password=` or its Chinese equivalent. They do not catch phone, ID card or bank card numbers, or a secret written any other way. Keep secrets out of memory files. The weekly health check looks for common key patterns in tracked files.
 - **The rules are instructions; the checks come after.** The entry file tells the agent when to read and write memory, and nothing forces it to. `doctor`, the health check and the weekly reconcile are deterministic and catch the drift afterwards.
 - **One project on one machine.** Several agents can share a project. IDs and the event log do not coordinate across machines.
-- **The optional layers are big.** The core is an entry file and a few Markdown files. The governance CLI is one file of about 6,500 lines and the MCP server one of about 2,500, both standard library only, and both can be skipped.
+- **The optional layers are big.** The core is an entry file and a few Markdown files. The governance CLI is one file of about 6,800 lines and the MCP server one of about 2,500, both standard library only, and both can be skipped.
 - **Made by an inference provider.** Wallaby sells LLM inference. The memory tools keep your files on your machine and work without a Wallaby account. The [release check](#updating) contacts GitHub by default. Only the benchmark kit calls a model, the one you point it at.
 
 ## The 30-second version

@@ -36,8 +36,9 @@ class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix="memory-stream-test-")
         self.root = Path(self.tmp.name)
-        self.env = {k: v for k, v in os.environ.items()
-                    if not k.startswith("WALLABY_MEMORY_") and k not in mg.AGENT_ENV_NAMES}
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith("WALLABY_MEMORY_")
+                    and k not in mg.AGENT_ENV_NAMES and k not in ("OPENCODE", "CURSOR_AGENT")
+                    and not k.endswith(("_AI_SHELL_ID", "_AGENT_NAME", "_SESSION_ID", "_CONVERSATION_ID"))}
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -207,6 +208,164 @@ class AgentTests(Base):
         self.assertEqual(mg.detect_agent({"CLAUDECODE": "1"}), "claude")
         self.assertEqual([mg.agent_name(n) for n in ("gemini-cli", "Cursor-CLI", "gpt_4o", "", None)],
                          ["gemini", "cursor", "gpt_4o", "", None])
+
+
+class DocumentTests(Base):
+    def setUp(self):
+        super().setUp()
+        self.project()
+        self.path = "docs/plan.md"
+        self.plan = self.write(self.path, "First draft\n")
+        self.cli("write", "index", "Release plan", "--path", self.path, env={"WALLABY_MEMORY_MODEL": "indexer"})
+        self.index = self.read("INDEX.md")
+
+    def row(self, *args):
+        return self.js("lookup", "--registry", "docs", "--query", self.path, *args)["rows"][0]
+
+    def test_registration_is_not_authorship_and_reading_never_fills_a_missing_model(self):
+        self.assertIsNone(self.row()["generation"])
+        self.cli("write", "log", "Drafted", "--files", self.path)
+        snap = self.snapshot()
+        out = self.js("lookup", "--registry", "docs", "--query", "release plan", "--detail",
+                      env={"WALLABY_MEMORY_MODEL": "reader", "WALLABY_MEMORY_REASONING_EFFORT": "high"})
+        self.assertEqual(out["total"], 1)
+        self.assertIsNone(out["rows"][0]["generation"])
+        self.assertEqual(out["rows"][0]["generation_history"], [])
+        self.assertEqual(snap, self.snapshot())
+
+    def test_host_markers_and_new_clients_never_record_session_ids(self):
+        before = self.snapshot()
+        self.assertEqual(self.js("events", "whoami"), {"actor": None, "source": None})
+        self.assertEqual(self.js("events", "whoami", env={"AI_AGENT": "person@example.org"})["actor"], None)
+        self.assertEqual(self.snapshot(), before)
+        for env, expected in [
+            ({"OPENCODE": "1"}, "opencode"),
+            ({"CURSOR_AGENT": "true"}, "cursor"),
+            ({"TRAE_AI_SHELL_ID": "sensitive-session"}, "Trae"),
+            ({"DOUBAO_OFFICE_AGENT_NAME": "doubao_moa"}, "Doubao"),
+            ({"CODEX_SESSION_ID": "sensitive-session", "CODEX_THREAD_ID": "sensitive-session"}, "codex"),
+            ({"NEWEDITOR_SESSION_ID": "sensitive-session", "NEWEDITOR_CONVERSATION_ID": "sensitive-session"}, "Neweditor"),
+            ({"NEXTEDIT_SESSION_ID": "sensitive-session", "NEXTEDIT_CURRENT_MODEL_ID": "delta"}, "Nextedit"),
+            ({"NEXTEDIT_SESSION_ID": "sensitive-session"}, "cli"),
+            ({"NEXTEDIT_AGENT_NAME": "unrelated"}, "cli"),
+            ({"OPENCODE": "1", "CURSOR_AGENT": "1"}, "cli"),
+            ({"AI_AGENT": "my-runner", "OPENCODE": "1"}, "my-runner"),
+            ({"CLAUDECODE": "1", "TRAE_AI_SHELL_ID": "sensitive-session"}, "cli"),
+        ]:
+            self.cli("write", "log", "Checked", env=env)
+            self.assertEqual(self.events()[-1]["actor"], expected)
+        env = {"CODEBUDDY_SESSION_ID": "sensitive-session", "CODEBUDDY_CURRENT_MODEL_ID": "client/model"}
+        self.assertEqual(self.js("events", "whoami", env=env), {"actor": "WorkBuddy", "source": "host_env"})
+        self.cli("write", "log", "Drafted", "--files", self.path, env=env)
+        report = self.row()["generation"]
+        self.assertEqual((report["actor"], report["model_source"], report["model"]), ("WorkBuddy", "host_env", "client/model"))
+        self.assertNotIn("sensitive-session", self.read(".memory/events.jsonl"))
+        self.cli("write", "log", "Different client", "--files", self.path, "--actor", "other", env=env)
+        self.assertNotIn("doc_generation", self.events()[-1])
+
+    def test_history_ignores_unrelated_fields_and_broken_links(self):
+        self.cli("write", "log", "Drafted", "--files", self.path, "--model", "alpha")
+        rows = self.events()
+        rows[-1]["doc_generation"][0]["prompt"] = "omit-this"
+        rows[-1]["doc_generation"].append({"path": [42]})
+        self.write(".memory/events.jsonl", "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows))
+        self.assertNotIn("omit-this", json.dumps(self.row()))
+        self.assertEqual(self.row()["generation"]["model"], "alpha")
+        self.write(".memory/events.jsonl", self.read(".memory/events.jsonl").replace("Release plan", "Edited plan"))
+        self.assertIsNone(self.row()["generation"])
+        self.assertIn("events verify", self.js("lookup", "--registry", "docs")["history_warning"])
+
+    def test_oversize_history_cannot_masquerade_as_an_unreported_revision(self):
+        self.write(".memory/events.jsonl", "x" * (8 * 1024 * 1024 + 1))
+        out = self.js("lookup", "--registry", "docs", "--query", self.path)
+        self.assertIsNone(out["rows"][0]["generation"])
+        self.assertIn("size", out["history_warning"])
+
+    @unittest.skipIf(os.name == "nt", "POSIX link setup")
+    def test_read_does_not_follow_a_linked_index_or_event_log(self):
+        self.cli("write", "log", "Drafted", "--files", self.path, "--model", "alpha")
+        events = self.root / ".memory/events.jsonl"
+        events.rename(self.root / "moved.jsonl")
+        events.symlink_to(self.root / "moved.jsonl")
+        self.assertIsNone(self.row()["generation"])
+        index = self.root / "INDEX.md"
+        index.rename(self.root / "moved.md")
+        index.symlink_to(self.root / "moved.md")
+        self.assertEqual(self.js("lookup", "--registry", "docs")["total"], 0)
+
+    def test_each_revision_keeps_its_first_report_across_retries_and_edits(self):
+        env = {"AI_AGENT": "test-editor", "WALLABY_MEMORY_MODEL": "example/alpha-1",
+               "WALLABY_MEMORY_REASONING_EFFORT": "high"}
+        self.cli("write", "log", "Drafted", "--files", self.path + ",scripts/run.py," + self.path, env=env)
+        self.assertEqual(len(self.events()[-1]["doc_generation"]), 1)
+        first = self.row()["generation"]
+        self.assertEqual((first["actor"], first["model"], first["reasoning_effort"]),
+                         ("test-editor", "example/alpha-1", "high"))
+        self.assertEqual((first["sha256"], first["model_source"]), (sha(self.plan), "reported_env"))
+        self.cli("write", "log", "Reviewed", "--files", self.path, "--model", "reviewer", env=env)
+        self.assertEqual(self.row()["generation"], first)
+        self.assertNotIn("generation_history", self.row())
+        self.write(self.path, "Revised\n")
+        self.assertIsNone(self.row()["generation"])
+        self.cli("write", "log", "Revised", "--files", self.path, "--model", "beta", "--actor", "other", env=env)
+        current = self.row("--detail")
+        self.assertEqual(current["generation_history"], [first])
+        second = current["generation"]
+        self.assertEqual((second["actor"], second["model"], second["model_source"]), ("other", "beta", "reported"))
+        self.assertIsNone(second["reasoning_effort"])
+        self.assertIsNone(second["effort_source"])
+        self.assertEqual(self.read("INDEX.md"), self.index)
+        self.assertEqual(self.read(self.path), "Revised\n")
+        self.assertNotIn("alpha-1", self.read("LOG.md"))
+        self.assertIn("EVENTS OK", self.cli("events", "verify").stdout)
+
+    def test_close_and_batch_keep_the_last_five_other_versions(self):
+        self.cli("write", "now", "Review the draft", "--pointer", self.path)
+        self.cli("write", "close", "Final copy", "--match", "Review the draft", "--pointer", self.path, "--files", self.path,
+                 "--model", "alpha", "--reasoning-effort", "low")
+        self.assertEqual(self.row()["generation"]["reasoning_effort"], "low")
+        for i in range(7):
+            self.write(self.path, "version %d" % i)
+            self.write("batch.jsonl", json.dumps({"face": "log", "text": "Revision %d" % i,
+                                                  "files": [self.path], "model": "draft-%d" % i}))
+            self.cli("write", "batch", "--file", str(self.root / "batch.jsonl"))
+        row = self.row("--detail")
+        self.assertEqual(row["generation"]["model"], "draft-6")
+        self.assertEqual([x["model"] for x in row["generation_history"]], ["draft-%d" % i for i in range(5, 0, -1)])
+
+    def test_only_delivered_documents_with_valid_metadata(self):
+        for flags, env in [
+            (["--dry-run"], {"WALLABY_MEMORY_MODEL": "unused"}),
+            ([], {"WALLABY_MEMORY_MODEL": "unused", "WALLABY_MEMORY_PROVENANCE": "0"}),
+            (["--model", "auto"], {}), (["--model", "sk-" + "A" * 30], {}),
+            (["--model", "model\nprompt"], {}), (["--model", "user@example.org"], {}),
+            (["--model", "x" * 100], {}), (["--reasoning-effort", "high"], {}),
+        ]:
+            self.cli("write", "log", "Testing", "--files", self.path, *flags, env=env)
+        self.cli("write", "now", "New task", "--pointer", self.path, "--files", self.path,
+                 env={"WALLABY_MEMORY_MODEL": "unused"})
+        self.write("docs/unlisted.md", "Outside the index")
+        self.cli("write", "log", "Unlisted", "--files", "docs/unlisted.md", "--model", "unused")
+        self.assertFalse(any("doc_generation" in r for r in self.events()))
+        self.assertIsNone(self.row()["generation"])
+
+    def test_an_unsafe_or_missing_document_cannot_stop_a_log_write(self):
+        names = ["docs/missing.md", "docs/private-key.md", "docs/.hidden.md", "docs/auth_token.md",
+                 "docs/large.md", "docs/linked.md", "docs/hard.md", "docs/examples.md"]
+        for path in names[1:4]:
+            self.write(path, "skip me")
+        self.write(names[4], "a" * (8 * 1024 * 1024 + 1))
+        if os.name != "nt":
+            (self.root / names[5]).symlink_to(self.plan)
+            os.link(self.root / names[1], self.root / names[6])
+        for path in names[:-1]:
+            self.cli("write", "index", "Example", "--path", path)
+        self.write(names[-1], "code sample")
+        self.write("INDEX.md", self.read("INDEX.md") + "\n```md\n- `docs/examples.md` | example\n```\n")
+        self.cli("write", "log", "Reviewed documents", "--files", ",".join(names), "--model", "alpha")
+        self.assertNotIn("doc_generation", self.events()[-1])
+        self.assertIn("Reviewed documents", self.read("LOG.md"))
+        self.assertEqual(self.js("lookup", "--registry", "docs", "--query", "examples.md")["total"], 0)
 
 
 class IdTests(Base):

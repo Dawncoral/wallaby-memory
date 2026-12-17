@@ -36,6 +36,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -1181,15 +1182,21 @@ def glob_hit(path: str, pattern: str):
     return len(ps) == len(qs) and all(fnmatch.fnmatchcase(a, b) for a, b in zip(ps, qs))
 
 
-def index_texts(root: Path):
+def index_texts(root: Path, reader=None):
     """INDEX.md plus the parts it points to (`INDEX/<part>.md`), one hop."""
-    main = root / INDEX_NAME
-    if not main.is_file():
+    def read(rel):
+        if reader:
+            return reader(rel)
+        return read_text(root / rel) if (root / rel).is_file() else None
+
+    main = read(INDEX_NAME)
+    if main is None:
         return []
-    out = [(INDEX_NAME, read_text(main))]
-    for rel in sorted(set(re.findall(r"`(INDEX/[^`\s]+\.md)`", out[0][1]))):
-        if (root / rel).is_file():
-            out.append((rel, read_text(root / rel)))
+    out = [(INDEX_NAME, main)]
+    for rel in sorted(set(re.findall(r"`(INDEX/[^`\s]+\.md)`", main))):
+        body = read(rel)
+        if body is not None:
+            out.append((rel, body))
     return out
 
 
@@ -1547,6 +1554,8 @@ def cmd_route(args):
 # ---------------------------------------------------------------------------
 
 def lookup(root: Path, registry: str, query="", status=None, limit=10, detail=False):
+    if registry == "docs":
+        return _lookup_documents(root, query, limit, detail)
     if registry == "goal":
         return _lookup_goals(root, query, limit, detail)
     rows = load_caps(root) if registry == "capability" else load_map(root)
@@ -1581,6 +1590,198 @@ def lookup(root: Path, registry: str, query="", status=None, limit=10, detail=Fa
     return result
 
 
+# Document reports live on the write that delivered the file. The index stays human-editable.
+_DOC_TYPES = {".md", ".mdx", ".markdown", ".rst", ".txt", ".html", ".pdf", ".docx", ".pptx", ".xlsx"}
+_DOC_LIMIT = 8 * 1024 * 1024
+# Same exclusions as memory_section. Also skip hidden paths and links at every level.
+_DOC_PRIVATE = re.compile(
+    r"secret|credential|password|passwd|private[_-]?key|api[_-]?key|access[_-]?key"
+    r"|^id_(?:rsa|dsa|ecdsa|ed25519)|\.(?:pem|key|p12|pfx|jks|keystore|ppk)$"
+    r"|(?:access|auth|bearer|refresh|github|gh|npm|pypi|hf|slack|bot)[_-]?tokens?\b", re.I)
+
+
+def _doc_path(rel):
+    return (isinstance(rel, str) and 0 < len(rel) <= 300 and redact(rel) == rel
+            and Path(rel).suffix.lower() in _DOC_TYPES and not re.search(r'[\\:*?<>|#\x00-\x1f]', rel)
+            and all(p and not p.startswith(".") and not _DOC_PRIVATE.search(p) for p in rel.split("/")))
+
+
+def _doc_bytes(root, rel, limit=_DOC_LIMIT):
+    """Only indexed names and the single fixed event log can reach this reader."""
+    if rel != ".memory/events.jsonl" and not _doc_path(rel):
+        return None
+    try:
+        path = root
+        for part in rel.split("/"):
+            path = path / part
+            st = path.lstat()
+            if stat.S_ISLNK(st.st_mode) or getattr(st, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                return None
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_size > limit:
+            return None
+        with inside_root(root, path).open("rb") as handle:
+            if not os.path.samestat(st, os.fstat(handle.fileno())):
+                return None
+            data = handle.read(limit + 1)
+        end = path.lstat()
+        if (os.path.samestat(st, end) and st.st_mtime_ns == end.st_mtime_ns
+                and st.st_size == end.st_size == len(data) <= limit):
+            return data
+    except (OSError, ValueError, GovernanceError):
+        pass
+    return None
+
+
+def _document_rows(root):
+    """Read the two standard index formats. Examples in comments and code blocks are not registrations."""
+    budget = _DOC_LIMIT
+
+    def read_part(rel):
+        nonlocal budget
+        data = _doc_bytes(root, rel, budget) if budget else None
+        if data is not None:
+            budget -= len(data)
+            return data.decode("utf-8", "replace")
+        return None
+
+    for name, body in index_texts(root, reader=read_part):
+        lines = body.splitlines()
+        hidden = _hidden_lines(lines)
+        for i, line in enumerate(lines):
+            if i in hidden:
+                continue
+            s = line.strip()
+            cells = s[2:].split("|", 1) if s.startswith("- ") else _cells(s)
+            if not cells:
+                continue
+            path = norm_path(clean(cells[0]))
+            if _doc_path(path):
+                yield dict(path=path, note=redact(clean(cells[1])) if len(cells) > 1 else "", file=name, line=i + 1)
+
+
+def _report_id(value, effort=False):
+    if not isinstance(value, str) or not 0 < len(value) <= (24 if effort else 80):
+        return None
+    pattern = (r"[a-zA-Z0-9][a-zA-Z0-9_-]*" if effort else
+               r"[a-zA-Z0-9][a-zA-Z0-9._+-]*(?:/[a-zA-Z0-9][a-zA-Z0-9._+-]*){0,2}")
+    if not re.fullmatch(pattern, value) or ".." in value or redact(value) != value:
+        return None
+    if value.lower() in ("default", "unknown", "null", "unavailable", "undefined", "auto") or (not effort and value.lower() == "none"):
+        return None
+    if re.search(r"(?:^|/)(?:sk[-_]|gh[pousr]_|github_pat_|xox[baprs]-|AKIA|AIza|eyJ[0-9a-z_-]{12})", value, re.I):
+        return None
+    if re.match(r"(?:Users|home|private|tmp|etc|var)/", value, re.I):
+        return None
+    return value
+
+
+def _document_reports(root, args, actor):
+    """Only files named on this delivery count. Never combine settings from different calls or sources."""
+    if os.environ.get("WALLABY_MEMORY_PROVENANCE") == "0":
+        return []
+    source = "reported"
+    if "model" in args or "reasoning_effort" in args:
+        model, effort = args.get("model"), args.get("reasoning_effort")
+        if args.get("_mcp_meta") is True:
+            source = "mcp_meta"
+    elif "WALLABY_MEMORY_MODEL" in os.environ:
+        source = "reported_env"
+        model = os.environ["WALLABY_MEMORY_MODEL"]
+        effort = os.environ.get("WALLABY_MEMORY_REASONING_EFFORT")
+    else:
+        host, prefix = _host_signal()
+        label = resolve_actor(actor).casefold()
+        if not host or (host.casefold() != label and not (prefix == "CODEBUDDY" and label == "codebuddy")):
+            return []
+        source = "host_env"
+        model = os.environ.get(prefix + "_CURRENT_MODEL_ID")
+        effort = os.environ.get(prefix + "_CURRENT_REASONING_EFFORT")
+    model, effort = _report_id(model), _report_id(effort, effort=True)
+    if not model:
+        return []
+    paths = dict.fromkeys(p for p in files_arg(args) if _doc_path(p) and p not in (LOG_NAME, INDEX_NAME, "NOW.md"))
+    if not paths:
+        return []
+    registered = {r["path"] for r in _document_rows(root)}
+    reports = []
+    for path in paths:
+        if path not in registered:
+            continue
+        data = _doc_bytes(root, path)
+        if data is not None:
+            reports.append(dict(path=path, sha256=hashlib.sha256(data).hexdigest(), model=model, model_source=source,
+                                reasoning_effort=effort, effort_source=source if effort else None))
+            if len(reports) == 10:
+                break
+    return reports
+
+
+def _document_history(root, paths):
+    """Project only checked fields. Reading history never consults the caller's model or identity."""
+    history = {p: {} for p in paths}
+    data = _doc_bytes(root, ".memory/events.jsonl")
+    if data is None:
+        if memory_dir(root).is_symlink() or os.path.lexists(events_path(root)):
+            return {}, "Event history unavailable. Check file size, links and permissions."
+        return history, None
+    prev, seq = "", 0
+    for raw in data.splitlines():
+        if not raw.strip():
+            continue
+        seq += 1
+        try:
+            row = json.loads(raw)
+        except (ValueError, RecursionError):
+            return {}, "Invalid event log. Run events verify."
+        if not isinstance(row, dict) or row.get("seq") != seq or row.get("prev", "") != prev:
+            return {}, "Broken event chain. Run events verify."
+        prev = hashlib.sha256(raw).hexdigest()[:16]
+        if row.get("event") not in ("write.log", "write.close") or not isinstance(row.get("doc_generation"), list):
+            continue
+        actor, ts, files = row.get("actor"), row.get("ts"), row.get("files")
+        if (not isinstance(actor, str) or not actor or resolve_actor(actor) != actor or not isinstance(files, list)
+                or not isinstance(ts, str) or not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d", ts)):
+            continue
+        for item in row["doc_generation"][:10]:
+            if not isinstance(item, dict):
+                continue
+            path, digest, source = item.get("path"), item.get("sha256"), item.get("model_source")
+            model = _report_id(item.get("model"))
+            if (not isinstance(path, str) or path not in history or path not in files or not model
+                    or not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest)
+                    or source not in ("reported", "reported_env", "host_env", "mcp_meta")):
+                continue
+            effort = _report_id(item.get("reasoning_effort"), effort=True) if item.get("effort_source") == source else None
+            # A retry or a review of identical bytes cannot take credit for a revision.
+            history[path].setdefault(digest, dict(seq=seq, ts=ts, actor=actor, sha256=digest, model=model, model_source=source,
+                                                  reasoning_effort=effort, effort_source=source if effort else None))
+    return history, None
+
+
+def _lookup_documents(root, query, limit, detail):
+    terms = (query or "").casefold().split()
+    rows, total = [], 0
+    for row in _document_rows(root):
+        hay = (row["path"] + " " + row["note"]).casefold()
+        if all(word in hay for word in terms):
+            total += 1
+            if len(rows) < max(1, min(limit, 50)):
+                row["note"] = _clip(row["note"], detail)
+                rows.append(row)
+    history, warning = _document_history(root, [r["path"] for r in rows]) if rows else ({}, None)
+    for row in rows:
+        versions = history.get(row["path"], {})
+        data = _doc_bytes(root, row["path"]) if versions else None
+        digest = hashlib.sha256(data).hexdigest() if data is not None else None
+        row["generation"] = versions.get(digest)
+        if detail:
+            row["generation_history"] = [versions[h] for h in reversed(versions) if h != digest][:5]
+    result = OrderedDict(registry="docs", source=INDEX_NAME, query=query, status=None, total=total, rows=rows)
+    if warning:
+        result["history_warning"] = warning
+    return result
+
+
 def _lookup_goals(root: Path, query="", limit=10, detail=False):
     """Goals and values from MEMORY.md, each with how many NOW.md and LOG.md lines point to it."""
     result = OrderedDict(registry="goal", source=MEMORY_NAME, query=query, status=None, total=0, rows=[])
@@ -1609,8 +1810,21 @@ def cmd_lookup(args):
     if result.get("note"):
         print(result["note"])
         return 0
+    if result.get("history_warning"):
+        print(result["history_warning"])
     print(f"{result['source']}: {result['total']} row(s)" + (f", showing {len(result['rows'])}" if result["total"] > len(result["rows"]) else ""))
     for r in result["rows"]:
+        if args.registry == "docs":
+            print(f"  {r['path']} | {r['note']}  ({r['file']}:{r['line']})")
+            for label, reports in (("current", [r["generation"]]), ("earlier", r.get("generation_history", []))):
+                for report in reports:
+                    if not report:
+                        print("    current: no matching report")
+                        continue
+                    setting = report["reasoning_effort"] or "unknown"
+                    print(f"    {label} {report['sha256'][:12]}  {report['actor']}  {report['model']}  "
+                          f"effort={setting}  {report['model_source']}  event {report['seq']}")
+            continue
         print("  " + " | ".join(str(v) for k, v in r.items() if k != "line") + f"  (line {r['line']})")
     return 0
 
@@ -3682,11 +3896,53 @@ _ACTOR_BAD = re.compile(r"[^A-Za-z0-9_.:@/-]")
 _FENCE = re.compile(r"^\s*(```|~~~)")
 
 
+def _host_signal(env=None):
+    """Detect one local host by its markers. Never record session IDs or use a caller-supplied prefix."""
+    env, found = os.environ if env is None else env, {}
+    for key, brand in (("OPENCODE", "OpenCode"), ("CURSOR_AGENT", "Cursor")):
+        if env.get(key, "").lower() in ("1", "true"):
+            found[key.split("_")[0]] = brand
+    for key in env:
+        m = re.fullmatch(r"([A-Z][A-Z0-9_]{2,39})_(SESSION_ID|CONVERSATION_ID|AGENT_NAME|AI_SHELL_ID)", key)
+        if not m or not env[key].strip():
+            continue
+        prefix, field = m.groups()
+        brand = prefix.split("_", 1)[0]
+        if len(brand) < 3 or brand in {"SSH", "GPG", "USER", "SHELL", "TERMINAL"}:
+            continue
+        if field == "AGENT_NAME":
+            if not re.match(re.escape(brand) + r"(?:[-_. ]|$)", env[key], re.I):
+                continue
+        elif field != "AI_SHELL_ID" and prefix != "CODEBUDDY":
+            companion = "_CONVERSATION_ID" if field == "SESSION_ID" else "_SESSION_ID"
+            if not any(env.get(prefix + suffix) for suffix in (companion, "_THREAD_ID", "_CURRENT_MODEL_ID")):
+                continue
+        found.setdefault(prefix, "WorkBuddy" if prefix == "CODEBUDDY" else brand.capitalize())
+    if len(found) != 1:
+        return "", ""
+    prefix, name = next(iter(found.items()))
+    return name, prefix
+
+
+def actor_identity(value=None):
+    """Who writes, and how we know: --actor, $WALLABY_MEMORY_ACTOR, AI_AGENT, or the host's own variables.
+    The generic log label cli is not an identity, and the operating-system user name is never used."""
+    if value:
+        raw, source = value, "argument"
+    elif os.environ.get(ACTOR_ENV):
+        raw, source = os.environ[ACTOR_ENV], ACTOR_ENV
+    else:
+        raw, source = _detect(os.environ)
+    raw = str(raw or "").strip()
+    if redact(raw) != raw or raw.startswith(("/", "\\")):
+        raw = ""
+    actor = _ACTOR_BAD.sub("", raw)[:64] or None
+    return {"actor": actor, "source": source if actor else None}
+
+
 def resolve_actor(value=None):
-    """--actor, else $WALLABY_MEMORY_ACTOR, else the agent this command runs under (detect_agent), else "cli".
-    The operating-system user name is never used."""
-    raw = str(value or os.environ.get(ACTOR_ENV) or detect_agent() or "").strip()
-    return _ACTOR_BAD.sub("", raw)[:64] or "cli"
+    """--actor, else $WALLABY_MEMORY_ACTOR, else the agent this command runs under (actor_identity), else "cli"."""
+    return actor_identity(value)["actor"] or "cli"
 
 
 # Who is who, with nothing to set up. An agent says who it is in two places: the client name its MCP
@@ -3723,15 +3979,25 @@ KNOWN_AGENT_NAMES = OrderedDict([
     ("dsh-mcp-client", "dsh"),
 ])
 _AGENT_TAIL = re.compile(r"(@.*|_\d[\d.-]*_agent)$")   # devin@1, claude-code_2-1-347_agent
+_AGENT_FAMILIES = set(KNOWN_AGENT_NAMES.values()) | {agent for agent, _ in AGENT_ENV_MARKERS}
 
 
 def detect_agent(env=None):
-    """The agent this process runs under, from its environment: AI_AGENT, else an agent's own variable."""
-    env = os.environ if env is None else env
+    """The agent this process runs under, from its environment: AI_AGENT, else the one agent whose own variables
+    are set. None when two agents' variables are set, as in an agent started from another agent's shell."""
+    return _detect(os.environ if env is None else env)[0]
+
+
+def _detect(env):
     named = str(env.get(AGENT_ENV) or "").strip()
-    if named:
-        return named
-    return next((agent for agent, markers in AGENT_ENV_MARKERS if any(env.get(m) for m in markers)), None)
+    if (re.fullmatch(r"[A-Za-z][A-Za-z0-9_.@ -]{0,63}", named)
+            and named.lower() not in ("true", "false", "unknown", "none", "null", "agent", "cli")):
+        return named, AGENT_ENV
+    found = OrderedDict((agent, agent) for agent, markers in AGENT_ENV_MARKERS if any(env.get(m) for m in markers))
+    host = _host_signal(env)[0]
+    if host:
+        found.setdefault(host.casefold(), host)
+    return (next(iter(found.values())), "host_env") if len(found) == 1 else (None, None)
 
 
 def agent_name(name):
@@ -3742,6 +4008,8 @@ def agent_name(name):
     key = _AGENT_TAIL.sub("", low) or low
     if key in KNOWN_AGENT_NAMES:
         return KNOWN_AGENT_NAMES[key]
+    if key in _AGENT_FAMILIES:
+        return key   # Codex, codex
     return key if key != low else name
 
 
@@ -3921,6 +4189,10 @@ def events_who(root: Path, as_json=False):
 
 def cmd_events(args):
     root = Path(args.target).resolve()
+    if args.action == "whoami":
+        identity = actor_identity(args.actor)
+        _emit(identity, args.json, [identity["actor"] or "No host identified"])
+        return 0
     if args.action == "verify":
         st = events_status(root)
         if args.json:
@@ -5021,6 +5293,7 @@ def write_entry(root: Path, face: str, a, actor=None, dry_run=False):
         result["files"] = [ed.report() for ed in edits]
         if dry_run:
             return result
+        reports = _document_reports(root, a, actor) if lock and face in ("log", "close") and a.get("files") else []
         done = []
         try:
             for ed in edits:
@@ -5043,6 +5316,8 @@ def write_entry(root: Path, face: str, a, actor=None, dry_run=False):
         result["domains"] = doms
     if face in ("log", "now", "close") and files_arg(a):
         extra["files"] = files_arg(a)
+        if reports:
+            extra["doc_generation"] = reports
     for i, ed in enumerate(edits):
         summary = ed.added[0]["text"] if ed.added else "removed: " + (ed.removed[0] if ed.removed else "")
         result["events"] += [r["seq"] for r in record_files(root, f"write.{face}", [ed.rel], actor=actor, ref=result["id"],
@@ -5102,7 +5377,7 @@ def cmd_write(args):
         _emit(results, args.json, [ln for r in results for ln in write_lines(r)] or ["Nothing to write."])
         return 0
     keys = ("text", "source", "pointer", "match", "reason", "section", "file", "date", "take", "id", "origin", "path", "update", "goal",
-            "domain", "files",
+            "domain", "files", "model", "reasoning_effort",
             "entry", "form", "triggers", "state", "call", "job", "keywords", "details", "area", "kind", "trigger",
             "observed", "expected", "root_cause", "fix", "check")
     a = {k: getattr(args, k) for k in keys if getattr(args, k, None) not in (None, "", False)}
@@ -6281,9 +6556,9 @@ def build_parser():
     prof.add_argument("--advance", action="store_true", help="harvest: after listing, move the cursor to today")
     prof.add_argument("--actor", help=f"who is asking; defaults to ${ACTOR_ENV}, then cli")
     prof.add_argument("--json", action="store_true")
-    lookup_p = sub.add_parser("lookup", help="read rows from CAPABILITIES.md or MAP.md")
-    lookup_p.add_argument("--registry", choices=["capability", "map", "goal"], required=True,
-                          help="capability (CAPABILITIES.md), map (MAP.md), or goal (the Goals section of MEMORY.md)")
+    lookup_p = sub.add_parser("lookup", help="look up capabilities, components, goals or documents")
+    lookup_p.add_argument("--registry", choices=["capability", "map", "goal", "docs"], required=True,
+                          help="capability (CAPABILITIES.md), map (MAP.md), goal (MEMORY.md) or docs (INDEX.md)")
     lookup_p.add_argument("--query", default="", help="words that must all appear in a row")
     lookup_p.add_argument("--status", help="capability state, e.g. active")
     lookup_p.add_argument("--limit", type=int, default=10)
@@ -6363,8 +6638,8 @@ def build_parser():
     dom_p.add_argument("--limit", type=int, help="recent: how many lines; default from the registry (15)")
     dom_p.add_argument("--today", help="YYYY-MM-DD; defaults to today")
     dom_p.add_argument("--json", action="store_true")
-    events = sub.add_parser("events", help="the log of what the CLI wrote: list, verify, adopt, who")
-    events.add_argument("action", choices=["list", "verify", "adopt", "who"], nargs="?", default="list")
+    events = sub.add_parser("events", help="the log of what the CLI wrote: list, verify, adopt, who wrote, whoami")
+    events.add_argument("action", choices=["list", "verify", "adopt", "who", "whoami"], nargs="?", default="list")
     events.add_argument("--since", type=int, help="list events after this seq, oldest first")
     events.add_argument("--actor", help="list: only this agent, under any name it came in as; adopt: who records the change")
     events.add_argument("--file", help="list: only events for this file")
@@ -6401,7 +6676,7 @@ def build_parser():
                 fp.add_argument(flag, action="store_true", help=opt_help)
             else:
                 fp.add_argument(flag, help=opt_help)
-        fp.add_argument("--actor", help=f"who is asking; defaults to ${ACTOR_ENV}, then cli")
+        fp.add_argument("--actor", help=f"who is asking (otherwise ${ACTOR_ENV}, AI_AGENT, detected host or cli)")
         fp.add_argument("--dry-run", action="store_true", help="show the line and where it would go; write nothing")
         fp.add_argument("--json", action="store_true")
         return fp
@@ -6411,16 +6686,18 @@ def build_parser():
     goal = "the goal or value this serves, e.g. G1 (must be listed under Goals in MEMORY.md)"
     dom = "the domain this belongs to, e.g. growth; several: a,b; none of them: none (asked for only when the project has domains)"
     files = "the files the work changed, comma-separated; they also decide the domain when --domain is not given"
+    generation = dict(model="model reported for the documents in --files",
+                      reasoning_effort="reasoning setting for that model on this call")
     face("log", "LOG.md: one dated line on top of its month", text="what happened",
          source='a pointer, or who says so; the user\'s exact words as user: "..." (add (answering "...") when they picked your option)',
-         date=day, take=take, id=ident, goal=goal, domain=dom, files=files)
+         date=day, take=take, id=ident, goal=goal, domain=dom, files=files, **generation)
     face("now", "NOW.md: one dated line under In flight", text="the item that moved",
          pointer="where the detail lives (required)", section="a heading other than In flight", date=day, take=take, id=ident,
          goal=goal, domain=dom, files=files)
     face("close", "finish tracked work in one action: the NOW.md line leaves, LOG.md gets the entry", text="what happened",
          match="words from the NOW.md line (required)",
          pointer="the evidence (required): a path, a commit, a link, an ID, or the user's words in quotes",
-         date=day, take=take, id=ident, goal=goal, domain=dom, files=files)
+         date=day, take=take, id=ident, goal=goal, domain=dom, files=files, **generation)
     face("propose", "PROPOSALS.md: queue a fact for a person to approve", text="the fact",
          source='where it comes from (required); the user\'s exact words as user: "..."',
          origin="the work that produced it, e.g. a task id, or harvest", date=day, take=take, id=ident)

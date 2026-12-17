@@ -214,6 +214,7 @@ Copies, backups and scratch folders hold old names on purpose. List them in `.me
 ```bash
 python3 scripts/memory_governance.py lookup --registry capability --query backup --status active
 python3 scripts/memory_governance.py lookup --registry map --query restore
+python3 scripts/memory_governance.py lookup --registry docs --query docs/plan.md --detail --json
 ```
 
 ### Does this task already have a capability?
@@ -408,9 +409,33 @@ Every form works the same way:
 
 In a project without `.memory/`, `write` still edits the file and skips the event log.
 
-### See what was written, and by whom
+### Document history
+
+Keep your existing `INDEX.md`. When you deliver a document in a project with `.memory/`, list the files you changed in `write log` or `write close`. Register each file once. This example uses a fictional model for `docs/plan.md`.
 
 ```bash
+python3 scripts/memory_governance.py write index "Release plan" --path docs/plan.md
+python3 scripts/memory_governance.py write log "Drafted the plan" --files docs/plan.md \
+  --model example/alpha --reasoning-effort high
+python3 scripts/memory_governance.py lookup --registry docs --query docs/plan.md --detail --json
+```
+
+The `generation` field shows the first report for this path and SHA-256. Change one byte and it returns `null` until the next report. With `--detail`, `generation_history` lists up to five other revisions, newest first. Updating the note in `INDEX.md` alone never assigns authorship.
+
+Each write takes the model and optional effort setting from one source. Explicit flags take priority. A runner can set `WALLABY_MEMORY_MODEL` and `WALLABY_MEMORY_REASONING_EFFORT` for a single command instead. If one host identifies itself and supplies a matching `*_CURRENT_MODEL_ID`, the CLI can use that and its `*_CURRENT_REASONING_EFFORT`. Leave unknown settings out. These fields describe what the caller reported. They cannot verify which model a provider ran or how much work it did.
+
+The report adds a `doc_generation` field to the existing event in `.memory/events.jsonl`. The CLI hashes up to ten indexed documents per write, each at most 8 MiB. It skips links, hidden paths and names that suggest secrets. The report contains no document text. Anyone who can read the event log can see the reports. Set `WALLABY_MEMORY_PROVENANCE=0` to stop adding them.
+
+Document lookup reads up to 8 MiB across `INDEX.md` and its parts. It returns `history_warning` if the event log exceeds 8 MiB or the chain breaks. You can still look up index rows.
+
+### See what was written, and by whom
+
+Check the writer before you log anything. `events whoami --json` returns the actor and the source of the name. If neither is available, both fields are `null`.
+
+A new client can identify itself in the MCP handshake. For command-line use, a pair of variables such as `EDITOR_SESSION_ID` and `EDITOR_THREAD_ID` can identify a host by their shared prefix. The event stores the label and leaves out the IDs.
+
+```bash
+python3 scripts/memory_governance.py events whoami --json
 python3 scripts/memory_governance.py events
 python3 scripts/memory_governance.py events list --since 41
 python3 scripts/memory_governance.py events verify
@@ -424,8 +449,8 @@ python3 scripts/memory_governance.py events who
 ```
 
 - `actor` is `--actor`, else the `WALLABY_MEMORY_ACTOR` environment variable, else the agent that started the command, else `cli`. The operating-system user name is never recorded.
-- The agent's name needs no setup. A command an agent starts carries `AI_AGENT`, the variable [vercel/detect-agent](https://github.com/vercel/detect-agent) reads first, or a variable of the agent's own, such as `CLAUDECODE` or `CODEX_THREAD_ID`. An MCP client sends its name when it connects. The log keeps one name per agent: `claude-code` from the MCP client and `claude-code_2-1-347_agent` from a shell both become `claude`, and the name that came in goes in `via`. An unknown name is kept as it came. An agent started from another agent's shell can inherit that agent's variables and be logged under it; `--actor` settles it. The name only says who wrote; it grants nothing, since anything that starts a process can set these variables.
-- `events who` lists each agent with its event count, the dates it was first and last seen, and the names it came in as. It flags names it does not know. `events list --actor claude` finds the agent under any of its names, older events included. The log itself is never rewritten.
+- The agent's name needs no setup. A command an agent starts carries `AI_AGENT`, the variable [vercel/detect-agent](https://github.com/vercel/detect-agent) reads first, or a variable of the agent's own, such as `CLAUDECODE` or `CODEX_THREAD_ID`. A host that sets neither is found by its session variables, such as `TRAE_AI_SHELL_ID`, when they point to one host. An MCP client sends its name when it connects. The log keeps one name per agent: `claude-code` from the MCP client and `claude-code_2-1-347_agent` from a shell both become `claude`, and the name that came in goes in `via`. An unknown name is kept as it came. When variables of two agents are set, as when one agent starts another from its shell, `actor` stays `cli`. An agent that sets none of these is logged under the agent whose shell started it; `--actor` settles both cases. The name only says who wrote; it grants nothing, since anything that starts a process can set these variables.
+- `events who` lists each agent with its event count, the dates it was first and last seen, and the names it came in as. It flags names it does not know. `events list --actor claude` finds the agent under any of its names, older events included. The log itself is never rewritten. `events whoami` shows who the next write would come from and how that was found. It writes nothing.
 - `seq` counts up by one. `events list --since <seq>` shows what happened after a point you noted, oldest first, so an agent can ask what changed while it worked.
 - `prev` ties each line to the one before it. `events verify` exits 1 when a line was edited, removed, or merged in from another copy.
 - `sha256` is the file's hash after the write. When a logged file changes without the CLI, `events verify` and `doctor` say so in one line and keep their exit codes. `events adopt` records the current state; add `--note` to say why.

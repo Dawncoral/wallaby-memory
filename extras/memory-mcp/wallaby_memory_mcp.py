@@ -29,16 +29,15 @@ The tools follow the protocol, not a free search:
                     with the fingerprint. Not in --tools all: name it to expose it
   memory_propose  — a new durable fact goes to PROPOSALS.md, dated and sourced, never into MEMORY.md;
                     a person (or an approving tool) promotes it
-  memory_note     — "note this": one dated line on top of this month in LOG.md
+  memory_note     — one dated line in LOG.md, with optional document reports in the event log
   memory_now      — tracked work moved: one dated line under "In flight" in NOW.md
   memory_close    — tracked work finished: its NOW.md line leaves and LOG.md gets the entry, in one action, with
                     evidence the governance CLI checks (1.5.5)
   memory_check    — run doctor when the governance CLI and .memory/ are there, else
                     scripts/health_check.py and scripts/reconcile.py when they are installed
   memory_status   — installed version vs this server's, counts, budget, upgrade hint
-  memory_lookup   — rows of CAPABILITIES.md (registry=capability), MAP.md (registry=map), or the Goals
-                    in MEMORY.md (registry=goal): search
-                    before building; same name and arguments as the central lookup tool it mirrors
+  memory_lookup   — rows of CAPABILITIES.md (capability), MAP.md (map), INDEX.md (docs)
+                    or the Goals in MEMORY.md (goal)
   memory_route    — the reflex card for a change: what to reuse, which map components, event types and
                     surfaces, the tier, and only the premises the changed paths touch (about 2 KB)
   memory_changes  — before you deliver: hand back the files you read with the fingerprints you saw;
@@ -882,12 +881,12 @@ KNOWN_SCRIPT_HASHES = frozenset("""
 52a3b81dffcb055c 53107b4cb8ccf4a9 550383e0a7a01fd6 574a4fb46239ff03 5e6c42d7974a1f49 5f7acc7d53fe6568
 60b55a0681cf359c 6371ec1b4262f9af 64b634e19068c0b6 6ba3550ca1b3a0e6 6d387d824dddcdb4 6d726fe479ada601
 6f1ebc0b01180f17 79b8f4041aa2c167 7b232791aeb2ec2e 83074e2b8c10ca2e 840309163126de0e 855c515ac680110d
-894124a070c1badd 8c9f074c640fdde5 958d2459581bc40a 9ad3687433589900 9b20e560b9ba2f0e a38bca5772f3c70a
-a44bd134e8c7ebdd a7b6bec50c564132 a81c5c25685e7360 ae4092b5b577fff0 b00987b7c1a0824f b19d50153da2eea0
-c1383d78505b3ee6 c6e5ab87fdc4959c c78ffea5b2ea80e2 c9746205689e5213 cfbec45adf75522b d168e2c84af9ac49
-d2c684dc45994eb8 d7f8fc1908c87af7 daee09830ba4b3fd dfa7753db78c7d50 e0abeaf7accafaa0 e0e0e8b4d8ba1751
-e264dd11d597d1cb eb01f0ffa61a42dc ec3b6daea79a8feb ef9273b4fb5f7d6e efc241ba914d25f9 f3b28145eead4302
-fcb2ac9a26699aee
+894124a070c1badd 8c9f074c640fdde5 9248e5c64d26814c 958d2459581bc40a 9ad3687433589900 9b20e560b9ba2f0e
+a38bca5772f3c70a a44bd134e8c7ebdd a7b6bec50c564132 a81c5c25685e7360 ae4092b5b577fff0 b00987b7c1a0824f
+b19d50153da2eea0 c1383d78505b3ee6 c6e5ab87fdc4959c c78ffea5b2ea80e2 c9746205689e5213 cfbec45adf75522b
+d168e2c84af9ac49 d2c684dc45994eb8 d7f8fc1908c87af7 daee09830ba4b3fd dfa7753db78c7d50 e0abeaf7accafaa0
+e0e0e8b4d8ba1751 e264dd11d597d1cb eb01f0ffa61a42dc ec3b6daea79a8feb ef9273b4fb5f7d6e efc241ba914d25f9
+f3b28145eead4302 fcb2ac9a26699aee
 """.split())
 
 
@@ -926,7 +925,7 @@ def safe_arg(value):
     return "./" + value if value.startswith("-") else value
 
 
-def run_governance(mem, argv):
+def run_governance(mem, argv, stdin=None):
     """Run the project's governance CLI (when trusted, see script_note; else the bundled copy) with --target; None when
     neither has the command."""
     tried = []
@@ -936,27 +935,42 @@ def run_governance(mem, argv):
         if not os.path.isfile(cli) or cli in tried:
             continue
         tried.append(cli)
-        r = subprocess.run([sys.executable, cli, "--target", mem.root] + argv, capture_output=True, text=True, timeout=60)
+        r = subprocess.run([sys.executable, cli, "--target", mem.root] + argv,
+                           input=stdin, capture_output=True, text=True, timeout=60)
         if r.returncode == 2 and "invalid choice" in r.stderr:
             continue  # a CLI older than 1.4.3 has no route/lookup
         return r
     return None
 
 
-def cli_write(mem, argv):
+def client_actor():
+    """Keep a short client label. A handshake grants no permissions."""
+    if not CLIENT or redact(CLIENT) != CLIENT or CLIENT.startswith(("/", "\\")):
+        return ""
+    return re.sub(r"[^A-Za-z0-9_.:@/-]", "", CLIENT)[:64]
+
+
+def cli_write(mem, argv, entry=None):
     """Send a write through the governance CLI when the project has .memory/. Returns (result, error):
     (None, None) means "write the file here, the old way": no .memory/, or no CLI with the write command."""
     if not os.path.isdir(os.path.join(mem.root, ".memory")):
         return None, None
-    actor = re.sub(r"[^A-Za-z0-9_.:@/-]", "", CLIENT)[:64] or "mcp"
-    r = run_governance(mem, ["write"] + argv + ["--json", "--actor", actor])
+    actor = client_actor()
+    stdin = None
+    if entry is not None:
+        # A single batch entry keeps per-call fields off the command line and out of the server's environment.
+        argv, stdin = ["batch", "--file", "-"], json.dumps(entry)
+    # In --call mode there is no handshake. Let the CLI identify its own host.
+    flags = ["--actor=" + (actor or "mcp")] if CLIENT is not None else []
+    r = run_governance(mem, ["write"] + argv + ["--json"] + flags, stdin)
     if r is None:
         return None, None
     if r.returncode != 0:
         return None, (r.stderr or r.stdout).strip()[:2000] or "the governance CLI failed without a message"
     try:
-        return json.loads(r.stdout), None
-    except ValueError:
+        result = json.loads(r.stdout)
+        return (result[0] if entry is not None else result), None
+    except (ValueError, KeyError, IndexError, TypeError):
         return None, "the governance CLI answered with text that is not JSON"
 
 
@@ -1903,7 +1917,7 @@ def t_propose(mem, args):
     return f"Proposed (not a fact until a person approves it):\n{line}", False
 
 
-def t_note(mem, args):
+def t_note(mem, args, meta=None):
     text = redact(one_line(args.get("text")))
     if not text:
         return "text is empty.", True
@@ -1911,7 +1925,32 @@ def t_note(mem, args):
     take, err = take_args(args)
     if err:
         return err, True
-    res, err = cli_write(mem, ["log", "--text=" + text, "--source=" + who] + take)
+    files = args.get("files", [])
+    if not isinstance(files, list) or len(files) > 10:
+        return "files must be a list of up to 10 project paths.", True
+    entry = None
+    if files:
+        for path in files:
+            if (not isinstance(path, str) or not path or path != one_line(path, 300) or path != redact(path)
+                    or re.search(r'[\\:*?<>|#]', path) or off_limits(path)
+                    or any(not p or p.startswith(".") for p in path.split("/"))):
+                return "Use relative file paths without hidden or sensitive names.", True
+        entry = dict(face="log", text=text, source=who, files=files)
+        if take:
+            entry["take"] = take[0].split("=", 1)[1]
+        fields = ("model", "modelId", "reasoning_effort", "reasoningEffort", "reasoning")
+        from_meta = isinstance(meta, dict) and any(k in meta for k in fields)
+        report = meta if from_meta else args
+        # A long-lived server cannot use its startup environment as evidence about a later call.
+        if meta is not None or any(k in args for k in fields):
+            model = report.get("model", report.get("modelId"))
+            effort = report.get("reasoning_effort", report.get("reasoningEffort"))
+            if effort is None and isinstance(report.get("reasoning"), dict):
+                effort = report["reasoning"].get("effort")
+            entry.update(model=model if isinstance(model, str) and len(model) <= 80 else None,
+                         reasoning_effort=effort if isinstance(effort, str) and len(effort) <= 24 else None,
+                         _mcp_meta=from_meta)
+    res, err = cli_write(mem, ["log", "--text=" + text, "--source=" + who] + take, entry)
     if err:
         return err, True
     if res is None and take:
@@ -2016,8 +2055,8 @@ def t_check(mem, args):
 
 def t_lookup(mem, args):
     registry = one_line(args.get("registry") or "capability", 20).lower()
-    if registry not in ("capability", "map", "goal"):
-        return "registry must be 'capability' (CAPABILITIES.md), 'map' (MAP.md), or 'goal' (Goals in MEMORY.md).", True
+    if registry not in ("capability", "map", "goal", "docs"):
+        return "registry must be 'capability', 'map', 'goal' or 'docs'.", True
     argv = ["lookup", "--json", "--registry", registry, "--query=" + one_line(args.get("query"), 200)]
     if args.get("status"):
         argv += ["--status=" + one_line(args.get("status"), 40)]
@@ -2028,6 +2067,8 @@ def t_lookup(mem, args):
     argv += ["--limit", str(limit)] + (["--detail"] if args.get("detail") else [])
     r = run_governance(mem, argv)
     if r is None:
+        if registry == "docs":
+            return "Document lookup needs memory_governance.py 1.5.5 or newer. Check both scripts with doctor.", True
         return NO_GOVERNANCE, True
     return (r.stdout.strip(), False) if r.returncode == 0 else ((r.stderr or r.stdout).strip()[:2000], True)
 
@@ -2055,11 +2096,28 @@ def t_route(mem, args):
     return (r.stdout.strip(), False) if r.returncode == 0 else ((r.stderr or r.stdout).strip()[:2000], True)
 
 
+def writer_identity(mem):
+    """Only --call uses the CLI host. A connected server reports its own handshake."""
+    if CLIENT is not None:
+        actor = client_actor()
+        return {"actor": actor or None, "source": "clientInfo" if actor else None}
+    try:
+        result = run_governance(mem, ["events", "whoami", "--json"])
+        if result is not None and result.returncode == 0:
+            identity = json.loads(result.stdout)
+            if isinstance(identity, dict) and identity.get("source") in ("AI_AGENT", "WALLABY_MEMORY_ACTOR", "host_env"):
+                return {"actor": identity["actor"], "source": identity["source"]}
+    except (OSError, ValueError, KeyError, subprocess.TimeoutExpired):
+        pass
+    return {"actor": None, "source": None}
+
+
 def t_status(mem, args):
     installed = mem.installed_version()
     memory = mem.read("MEMORY")
     facts = mem.lines("MEMORY")
     st = {"root": mem.root, "files_version": installed, "server_version": SERVER_VERSION,
+          "identity": writer_identity(mem),
           "rules_release": RULES_VERSION, "writes_format": CORE_FORMAT, "facts": len(facts),
           "release_checks": update_status(),
           "facts_by_section": {s: sum(1 for f in facts if f["section"] == s) for s in sorted({f["section"] for f in facts})},
@@ -2111,27 +2169,30 @@ def t_changes(mem, args):
 
 
 TOOLS = {
-    "memory_read": (t_read, "Call at the start of a task: MEMORY.md (core sections once it is big), NOW.md, the conflict rule, a status block. Pass task (the user's words) to see what may already exist; brief skips the files for a one-fact read.",
+    "memory_read": (t_read, "Start each task here for MEMORY.md, NOW.md, conflict rules and status. Pass task to find existing work. Use brief for one fact.",
                     {"type": "object", "properties": {
                         "task": {"type": "string", "description": "the user's words for the task"},
                         "paths": {"type": "array", "items": {"type": "string"}, "description": "files the task points to"},
                         "brief": {"type": "boolean"},
                         "full": {"type": "boolean", "description": "all of MEMORY.md"}}}),
-    "memory_locate": (t_locate, "Find a topic: entries, INDEX.md rows, and its latest state in NOW.md, MEMORY.md, LOG.md and PROPOSALS.md. Call it before you say something is done, shipped, or pending.",
+    "memory_locate": (t_locate, "Find entries, INDEX.md rows and current status before saying work is done, shipped or pending.",
                       {"type": "object", "properties": {"query": {"type": "string", "description": (
                           "1-5 short words, e.g. 'pricing spec', all on one line or in one entry; not a whole "
                           "question. On a miss, try other words")},
                                                         "limit": {"type": "integer"}},
                        "required": ["query"]}),
-    "memory_propose": (t_propose, "Propose a new durable fact or rule. It is queued in PROPOSALS.md for a person to approve; it does not become memory by itself.",
-                       {"type": "object", "properties": {"fact": {"type": "string", "description": "one line, the fact itself"},
-                                                         "source": {"type": "string", "description": "where it comes from: a path, a commit, the user's words"},
+    "memory_propose": (t_propose, "Queue a fact or rule in PROPOSALS.md. A person must approve it first.",
+                       {"type": "object", "properties": {"fact": {"type": "string", "description": "one line"},
+                                                         "source": {"type": "string", "description": "path, commit or user's words"},
                                                          "take": TAKE_DOC},
                         "required": ["fact", "source"]}),
-    "memory_note": (t_note, "Note something that happened (\"note this\"): one dated line on top of this month in LOG.md.",
-                    {"type": "object", "properties": {"text": {"type": "string"}, "source": {"type": "string"}, "take": TAKE_DOC},
-                     "required": ["text"]}),
-    "memory_now": (t_now, "Tracked work moved: add one dated line under 'In flight' in NOW.md, with a pointer to the detail.",
+    "memory_note": (t_note, "Add a dated line to LOG.md. List indexed documents you changed in files. Omit unknown model settings.",
+                    {"type": "object", "properties": {
+                        "text": {"type": "string"}, "source": {"type": "string"}, "take": TAKE_DOC,
+                        "files": {"type": "array", "items": {"type": "string"}, "maxItems": 10},
+                        "model": {"type": "string", "maxLength": 80},
+                        "reasoning_effort": {"type": "string", "maxLength": 24}}, "required": ["text"]}),
+    "memory_now": (t_now, "Add a dated update and a pointer under In flight in NOW.md.",
                    {"type": "object", "properties": {"item": {"type": "string"}, "pointer": {"type": "string"}}, "required": ["item", "pointer"]}),
     "memory_close": (t_close, "Work in NOW.md finished: its line leaves NOW.md and LOG.md gets the entry, in one action.",
                      {"type": "object", "properties": {
@@ -2142,16 +2203,16 @@ TOOLS = {
                       "required": ["match", "text", "pointer"]}),
     "memory_check": (t_check, "Weekly checks: doctor, else health_check.py and reconcile.py. Runs project scripts; no writes.",
                      {"type": "object", "properties": {}}),
-    "memory_status": (t_status, "Versions, counts and the memory budget; says when an upgrade is due.",
+    "memory_status": (t_status, "Client, versions, counts, budget and upgrades.",
                       {"type": "object", "properties": {}}),
-    "memory_lookup": (t_lookup, "Rows of CAPABILITIES.md, MAP.md, or the Goals in MEMORY.md. Search capabilities before building something new. Read-only JSON.",
+    "memory_lookup": (t_lookup, "Check capabilities before building. Use docs for the reported model and detail=true for revision history. Read-only JSON.",
                       {"type": "object", "properties": {
-                          "registry": {"type": "string", "enum": ["capability", "map", "goal"]},
+                          "registry": {"type": "string", "enum": ["capability", "map", "goal", "docs"]},
                           "query": {"type": "string", "description": "words that must all appear in a row"},
                           "status": {"type": "string", "description": "capability state: active, incubating, retired"},
                           "limit": {"type": "integer", "description": "1-50, default 10"},
                           "detail": {"type": "boolean", "description": "every column, untruncated"}}}),
-    "memory_route": (t_route, "Before or after a change: a card with what to reuse, the components and surfaces it touches, the tier, and the premises the paths depend on. Read-only JSON.",
+    "memory_route": (t_route, "Plan or review a change. Lists reuse options, affected components, tier and premises. Read-only JSON.",
                      {"type": "object", "properties": {
                          "intent": {"type": "string", "description": "the change in plain words"},
                          "paths": {"type": "array", "items": {"type": "string"}, "description": "paths the change touches"},
@@ -2159,7 +2220,7 @@ TOOLS = {
                          "reversible": {"type": "boolean", "description": "the change can be undone inside the project"},
                          "single_area": {"type": "boolean", "description": "the change stays inside one map area"},
                          "detail": {"type": "boolean", "description": "lift the 2 KB budget"}}}),
-    "memory_changes": (t_changes, "Before you deliver: give the files you read and the fingerprints you saw; it says which changed since. With files alone it takes fingerprints now. Read-only JSON.",
+    "memory_changes": (t_changes, "Before delivery, check refs for changes since you read them. Pass files alone to get fingerprints. Read-only JSON.",
                        {"type": "object", "properties": {
                            "refs": {"type": "array", "items": {"type": "object", "properties": {
                                "file": {"type": "string"}, "fingerprint": {"type": "string"}},
@@ -2381,7 +2442,7 @@ def serve(mem, allowed):
             continue
         if method == "initialize":
             info = params.get("clientInfo") if isinstance(params.get("clientInfo"), dict) else {}
-            CLIENT = str(info.get("name") or "")
+            CLIENT = info["name"] if isinstance(info.get("name"), str) else ""
             asked = params.get("protocolVersion")
             send({"jsonrpc": "2.0", "id": rid, "result": {
                 # the client's version back, so newer clients connect; only a date-shaped one, else ours
@@ -2408,7 +2469,11 @@ def serve(mem, allowed):
                 send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": "invalid params: arguments must be an object"}})
                 continue
             try:
-                text, is_err = TOOLS[name][0](mem, arguments)
+                if name == "memory_note":
+                    meta = params.get("_meta")
+                    text, is_err = t_note(mem, arguments, meta if isinstance(meta, dict) else {})
+                else:
+                    text, is_err = TOOLS[name][0](mem, arguments)
             except Exception as e:  # noqa: BLE001 — report, never crash the session
                 text, is_err = f"{type(e).__name__}: {e}", True
             content = [{"type": "text", "text": text}]
@@ -2434,8 +2499,9 @@ def main(argv=None):
     ap.add_argument("--args", default="{}", help="with --call: the tool's arguments as one JSON object")
     ap.add_argument("--describe", action="store_true", help="print each tool with its arguments, then exit")
     a = ap.parse_args(argv)
-    global ORIGIN, SECTION_ON
+    global ORIGIN, SECTION_ON, CLIENT
     ORIGIN = a.origin
+    CLIENT = None if a.call else ""
     if a.version:
         print(f"{SERVER_NAME} {SERVER_VERSION} (wallaby-memory {RULES_VERSION}, core format {CORE_FORMAT})")
         return 0

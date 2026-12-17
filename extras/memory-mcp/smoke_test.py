@@ -808,6 +808,63 @@ def chinese_checks():
         shutil.rmtree(base, ignore_errors=True)
 
 
+def document_checks():
+    with tempfile.TemporaryDirectory(prefix="memory-docs-") as root:
+        path = "docs/review plan.md"
+        _write(root, {"INDEX.md": "- `docs/review plan.md` | Review plan\n", path: "first",
+                      "LOG.md": "# Log\n"})
+        os.mkdir(os.path.join(root, ".memory"))
+        server = Server(root, env={"WALLABY_MEMORY_MODEL": "stale", "WALLABY_MEMORY_REASONING_EFFORT": "high",
+                                   "WALLABY_MEMORY_PROVENANCE": "1"})
+        try:
+            server.call("initialize", {"clientInfo": {"name": "new-editor", "version": "1.0"}})
+            status = json.loads(server.tool("memory_status")[0])
+            check("identity: previously unseen client over stdio",
+                  status["identity"] == {"actor": "new-editor", "source": "clientInfo"}, status["identity"])
+            check("identity: status alone creates no event", not os.listdir(os.path.join(root, ".memory")))
+            note = dict(text="Drafted", files=[path], model="ignored", reasoning_effort="low")
+            params = dict(name="memory_note", arguments=note,
+                          _meta={"modelId": "vendor/alpha", "reasoning": {"effort": "medium"}, "other": "private-extra"})
+            check("docs: report a revision over stdio", not server.call("tools/call", params)["result"]["isError"])
+
+            def lookup():
+                response, error = server.tool("memory_lookup", registry="docs", query="review", detail=True)
+                if error:
+                    raise AssertionError(response)
+                return json.loads(response)["rows"][0]
+
+            first = lookup()["generation"]
+            check("docs: take model and effort from this call only",
+                  first and first["actor"] == "new-editor" and first["model"] == "vendor/alpha"
+                  and first["reasoning_effort"] == "medium" and first["model_source"] == "mcp_meta", first)
+            _write(root, {path: "second"})
+            server.tool("memory_note", text="Revised", files=[path], model="beta")
+            row = lookup()
+            check("docs: a different model with no effort inherits nothing", row["generation"]["model"] == "beta"
+                  and row["generation"]["reasoning_effort"] is None and row["generation_history"] == [first], row)
+            _write(root, {path: "third"})
+            server.tool("memory_note", text="Amended", files=[path])
+            row = lookup()
+            check("docs: no inference from an earlier call or the server environment",
+                  row["generation"] is None and len(row["generation_history"]) == 2, row)
+            with open(os.path.join(root, ".memory", "events.jsonl"), encoding="utf-8") as f:
+                events = f.read()
+            check("docs: never copy unrelated metadata, defaults or overridden fields",
+                  all(v not in events for v in ("private-extra", "stale", "ignored", "high")), events)
+            for files in ("docs/plan.md", [None], ["../plan.md"], ["docs/api-key.md"], [path] * 11):
+                check("docs: reject invalid paths and lists", server.tool("memory_note", text="Invalid", files=files)[1])
+        finally:
+            server.close()
+        env = dict(os.environ, AI_AGENT="one-shot", WALLABY_MEMORY_ACTOR="")
+        run = [sys.executable, SERVER, "--root", root, "--call"]
+        info = json.loads(subprocess.check_output(run + ["memory_status"], env=env, text=True))
+        check("identity: --call identifies the local writer", info["identity"] == {"actor": "one-shot", "source": "AI_AGENT"})
+        subprocess.check_output(run + ["memory_note", "--args", json.dumps({"text": "Same writer"})], env=env)
+        with open(os.path.join(root, ".memory", "events.jsonl"), encoding="utf-8") as f:
+            last = json.loads(f.readlines()[-1])
+        check("identity: --call writes under the same name", last["actor"] == "one-shot", last)
+
+
 def main():
     tmp = tempfile.mkdtemp(prefix="memmcp-")
     try:
@@ -961,7 +1018,11 @@ def main():
         check("lookup: status filter", [r["capability"] for r in out["rows"]] == ["old_dump.sh"], out)
         out = json.loads(s5.tool("memory_lookup", registry="map", query="restore")[0])
         check("lookup: map rows", out["rows"] and out["rows"][0]["area"] == "Operations", out)
-        text, err = s5.tool("memory_lookup", registry="docs")
+        out = json.loads(s5.tool("memory_lookup", registry="docs", query="restore")[0])
+        check("lookup: documents in an index part without event history",
+              out["total"] == 1 and out["rows"][0]["path"] == "ops/restore.md"
+              and out["rows"][0]["generation"] is None, out)
+        text, err = s5.tool("memory_lookup", registry="unknown")
         check("lookup: unknown registry is an error", err)
         raw, err = s5.tool("memory_route", intent="change the nightly backup", paths=["scripts/backup.py"])
         card = json.loads(raw)
@@ -1040,9 +1101,9 @@ def main():
             s4 = Server(st)
             s4.call("initialize", {"protocolVersion": "2024-11-05"})
             raw = json.dumps(s4.call("tools/list")["result"])
-            # 1.5.5 raised it from 4,274 for memory_close (446 bytes), the query wording in memory_locate (82), and take
-            # on memory_note and memory_propose (190)
-            check("tool descriptions stay within 5,010 bytes", len(raw.encode()) <= 5010, len(raw.encode()))
+            # 1.5.5 raised it from 4,274 for memory_close, the query wording in memory_locate, take on memory_note and
+            # memory_propose, and files and the model on memory_note; shorter descriptions took some of it back
+            check("tool descriptions stay within 4,770 bytes", len(raw.encode()) <= 4770, len(raw.encode()))
             text, err = s4.tool("memory_locate", query="pricing")
             state = text.split("Latest state", 1)[-1]
             check("locate: index row and latest state by source",
@@ -1117,6 +1178,7 @@ def main():
         second_review_checks()
         third_review_checks()
         chinese_checks()
+        document_checks()
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     print(f"\n{PASS} passed, {FAIL} failed")

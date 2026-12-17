@@ -1110,8 +1110,52 @@ def handle(frame):
     return None
 
 
+# >>> reload_trust v1 >>>  (source: extras/shared/reload_trust.py | python3 extras/embed.py sync)
+import hashlib
+import os
+import stat
+from pathlib import Path
+
+
+def _trusted_location(path, directory):
+    st = path.lstat()
+    kind = stat.S_ISDIR if directory else stat.S_ISREG
+    if (not kind(st.st_mode) or (not directory and st.st_nlink != 1)
+            or getattr(st, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+            or (os.name == "posix" and (st.st_uid != os.getuid() or st.st_mode & 0o022))):
+        raise OSError("unsafe reload trust location")
+
+
+def reload_record(script, project, *, create=False):
+    """Only the installer creates records. Bind each approval to one absolute script path."""
+    script = Path(script)
+    if script.is_symlink() or script.parent.is_symlink():
+        raise OSError("linked server path")
+    home = Path.home()
+    if not home.is_absolute():
+        raise OSError("no home directory")
+    base = home.resolve() / ".wallaby-memory"
+    roots = {Path(project).resolve(), script.parent.resolve()}
+    if script.parent.name == "scripts":
+        roots.add(script.parent.parent.resolve())
+    if any(base == root or root in base.parents for root in roots):
+        raise OSError("reload trust must live outside the project")
+    for folder in (base, base / "reload"):
+        if create:
+            folder.mkdir(mode=0o700, exist_ok=True)
+        _trusted_location(folder, True)
+    key = hashlib.sha256(os.fsencode(os.path.normcase(str(script.resolve())))).hexdigest()
+    path = base / "reload" / (key + ".sha256")
+    if not create or os.path.lexists(path):
+        _trusted_location(path, False)
+    return path
+# <<< reload_trust v1 <<<
+
+
 # >>> mcp_hot_reload v1 >>>  (source: extras/shared/mcp_hot_reload.py | python3 extras/embed.py sync)
 import base64
+import contextlib
+import tempfile
 import os
 import subprocess
 import sys
@@ -1124,7 +1168,7 @@ class HotReload:
 
     An MCP server is a child process that reads its code once, at start. After the file on disk changes, a running
     server keeps answering with the old code until someone reconnects it. With this class, the server looks at its
-    own source files when a request arrives. If they changed, were last written at least SETTLE seconds ago, and the
+    own source files when a request arrives. For approved changes at least SETTLE seconds old, if the
     new code starts cleanly in a child process, the server replaces itself in place (os.execve): same pid, same
     pipes, so the client notices nothing, and the request in hand plus any bytes already read are handed to the new
     process. The first call after a code change is answered by the new code.
@@ -1139,6 +1183,8 @@ class HotReload:
             ... handle raw.decode("utf-8", "replace") ...
             note = hot.take_note(tools_sig)              # one line for the caller, if there is news
 
+    A new single-file server needs a full release hash known to this process or an installer record outside the
+    project. Developers can explicitly set <PREFIX>_HOT_RELOAD_DEV=1 when starting a trusted checkout.
     The host must answer `--version` (print, exit 0): that is how new code is tried before the switch.
     """
     SETTLE = 2.0                 # seconds a changed file must have been left alone, so a half-written file is not loaded
@@ -1151,8 +1197,23 @@ class HotReload:
         "broken": "[hot reload] the new code on disk does not start ({why}); still running v{new}, and it will be loaded once fixed",
     }
 
-    def __init__(self, files, version, prefix="MCP", preflight=("--version",)):
-        self.files = [Path(f).resolve() for f in files]
+    # Execute only the verified bytes. A checkout can swap the path between verification,
+    # preflight and exec. Isolated Python keeps project modules off the import path too.
+    _BOOT = """import os,sys
+fd = int(sys.argv.pop(1))
+sys.argv.pop(0)
+__file__ = sys.argv[0]
+with os.fdopen(fd, 'rb') as source:
+    source.seek(0)
+    code = source.read()
+exec(compile(code, __file__, 'exec'))
+"""
+
+    def __init__(self, files, version, prefix="MCP", preflight=("--version",), *, project=None, releases=()):
+        self.files = [Path(f).absolute() for f in files]
+        self.project = Path(project or os.getcwd()).resolve()
+        self.releases = frozenset(releases)
+        self.development = os.environ.get(prefix + "_HOT_RELOAD_DEV") == "1"
         self.version, self.prefix, self.preflight = version, prefix, tuple(preflight)
         env = os.environ
         self.old_version = env.pop(prefix + "_HOT_FROM", None)      # set only in a process that just took over
@@ -1173,10 +1234,10 @@ class HotReload:
         out = []
         for p in self.files:
             try:
-                st = p.stat()
-                out.append((st.st_mtime_ns, st.st_size))
+                st = p.lstat()
+                out.append((st.st_mtime_ns, st.st_size, st.st_ino, st.st_ctime_ns))
             except OSError:
-                out.append((0, 0))
+                out.append((0, 0, 0, 0))
         return tuple(out)
 
     def enabled(self):
@@ -1215,32 +1276,73 @@ class HotReload:
         if 0 <= age < self.SETTLE:
             return
         changed = ", ".join(p.name for p, _ in moved)
+        stale = self.MSG["stale"].format(files=changed, new=self.version)
         if not self.enabled():
-            self.bad, self.note = sig, self.MSG["stale"].format(files=changed, new=self.version)
-            return
-        why = self._try_start()
-        if why:
-            self.bad, self.note = sig, self.MSG["broken"].format(why=why, new=self.version)
+            self.bad, self.note = sig, stale
             return
         carry = pending + self.buf
         if len(carry) > self.CARRY_MAX:
             return
-        env = dict(os.environ)
-        env.update({self.prefix + "_HOT_FROM": self.version, self.prefix + "_HOT_CLIENT": client or "",
-                    self.prefix + "_HOT_TOOLS": tools_sig or "",
-                    self.prefix + "_HOT_CARRY": base64.b64encode(carry).decode("ascii")})
-        argv = list(getattr(sys, "orig_argv", None) or [sys.executable] + sys.argv)
         try:
-            sys.stdout.flush()
-            os.execve(sys.executable, argv, env)
-        except OSError as e:
-            self.bad, self.note = sig, self.MSG["broken"].format(why=f"{type(e).__name__}: {e}", new=self.version)
+            with contextlib.ExitStack() as stack:
+                snapshot = None
+                if not self.development:
+                    data = self._approved_bytes()
+                    if data is None:
+                        self.bad, self.note = sig, stale
+                        return
+                    snapshot = stack.enter_context(tempfile.TemporaryFile())
+                    snapshot.write(data)
+                    snapshot.flush()
+                why = self._try_start(snapshot)
+                if why:
+                    self.bad, self.note = sig, self.MSG["broken"].format(why=why, new=self.version)
+                    return
+                if sig != self._sig() or (snapshot and self._approved_bytes() != data):
+                    self.bad, self.note = sig, stale
+                    return
+                env = dict(os.environ)
+                env.update({self.prefix + "_HOT_FROM": self.version, self.prefix + "_HOT_CLIENT": client or "",
+                            self.prefix + "_HOT_TOOLS": tools_sig or "",
+                            self.prefix + "_HOT_CARRY": base64.b64encode(carry).decode("ascii")})
+                argv = self._command(snapshot) + sys.argv[1:]
+                if snapshot:
+                    os.set_inheritable(snapshot.fileno(), True)
+                sys.stdout.flush()
+                os.execve(sys.executable, argv, env)
+        except (OSError, ValueError, RuntimeError):
+            self.bad, self.note = sig, stale
 
-    def _try_start(self):
-        """Start the code on disk once in a child process. Returns "" if it starts, else one line saying why not."""
+    def _approved_bytes(self):
+        if len(self.files) != 1:
+            return None  # an unpinned import tree cannot be approved as one script
+        path = self.files[0]
+        st = path.lstat()
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_size > 2 * 1024 * 1024:
+            return None
+        with path.open("rb") as f:
+            if not os.path.samestat(st, os.fstat(f.fileno())):
+                return None
+            data = f.read(st.st_size + 1)
+        if len(data) != st.st_size:
+            return None
+        digest = hashlib.sha256(data).hexdigest()
+        if digest in self.releases:
+            return data
+        with reload_record(path, self.project).open("rb") as record:
+            return data if record.read(66) == (digest + "\n").encode("ascii") else None
+
+    def _command(self, snapshot):
+        if snapshot is None:  # explicit development mode, including multi-file servers
+            return [sys.executable, str(self.files[0])]
+        return [sys.executable, "-I", "-S", "-X", "utf8", "-c", self._BOOT, str(snapshot.fileno()), str(self.files[0])]
+
+    def _try_start(self, snapshot):
+        """Try the approved snapshot in a child process before replacing this process."""
         try:
-            r = subprocess.run([sys.executable, str(self.files[0])] + list(self.preflight), stdin=subprocess.DEVNULL,
-                               capture_output=True, text=True, timeout=30)
+            r = subprocess.run(self._command(snapshot) + list(self.preflight), stdin=subprocess.DEVNULL,
+                               pass_fds=(snapshot.fileno(),) if snapshot else (), capture_output=True,
+                               text=True, timeout=30)
         except (OSError, subprocess.SubprocessError) as e:
             return type(e).__name__
         if r.returncode == 0:
@@ -1267,7 +1369,7 @@ def main():
         print(f"{SERVER_NAME} {SERVER_VERSION} (template {TEMPLATE_VERSION})")
         return
     log_err(f"{SERVER_NAME} {SERVER_VERSION} up (template {TEMPLATE_VERSION})")
-    # Hot reload: when this file changes on disk, the next request is answered by the new code (POSIX; see HotReload).
+    # On POSIX the next request can run an approved upgrade without a reconnect.
     hot = HotReload([os.path.abspath(__file__)], SERVER_VERSION, prefix="SKILL_FORGE_MCP")
     sig = hashlib.sha256(json.dumps(TOOLS, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()[:16]
     if hot.tools_changed(sig):

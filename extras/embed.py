@@ -31,6 +31,7 @@ TARGETS = {
     "file_lock": (GOV, MCP, CLI),
     "write_lock": (GOV, MCP),
     "release_checks": (MCP, CLI),
+    "reload_trust": (MCP, FORGE, CLI),
     "mcp_hot_reload": (MCP, FORGE),
 }
 MARK = re.compile(r"^# (>>>|<<<) (\w+) v1 \1(?: .*)?$", re.M)

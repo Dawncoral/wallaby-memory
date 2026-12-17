@@ -7,6 +7,7 @@
   wallaby-memory init      [--target DIR] [--hosts auto|none|claude,cursor,...] [--dry-run] [--trust-scripts]
   wallaby-memory connect   [--target DIR] [--hosts ...] [--dry-run] [--trust-scripts]   # only the MCP part of init
   wallaby-memory doctor    [--target DIR] [--trust-scripts]
+  wallaby-memory upgrade   [--target DIR] [--apply]                     # replace only the installed MCP server
   wallaby-memory updates   [check|on|off|status] [--target DIR]         # optional GitHub release checks
   wallaby-memory restore   [--target DIR]                               # undo what connect wrote
   wallaby-memory serve     [--root DIR] [server options]                # the Memory MCP server over stdio
@@ -164,10 +165,12 @@ class CliError(Exception):
     pass
 
 
-def _write_atomic(path: Path, text: str) -> None:
+def _write_atomic(path: Path, text: str, *, private: bool = False) -> None:
     """Write through a temporary file. The file keeps its permissions; a new one gets the usual ones (umask)."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    if path.is_file():
+    if private:
+        mode = 0o600  # A group-writable pin would be rejected by the running server.
+    elif path.is_file():
         mode = path.stat().st_mode & 0o777
     else:
         mask = os.umask(0)
@@ -195,8 +198,54 @@ def is_inside_root(root, path):
 # <<< paths v1 <<<
 
 
+# >>> reload_trust v1 >>>  (source: extras/shared/reload_trust.py | python3 extras/embed.py sync)
+import hashlib
+import os
+import stat
+from pathlib import Path
+
+
+def _trusted_location(path, directory):
+    st = path.lstat()
+    kind = stat.S_ISDIR if directory else stat.S_ISREG
+    if (not kind(st.st_mode) or (not directory and st.st_nlink != 1)
+            or getattr(st, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+            or (os.name == "posix" and (st.st_uid != os.getuid() or st.st_mode & 0o022))):
+        raise OSError("unsafe reload trust location")
+
+
+def reload_record(script, project, *, create=False):
+    """Only the installer creates records. Bind each approval to one absolute script path."""
+    script = Path(script)
+    if script.is_symlink() or script.parent.is_symlink():
+        raise OSError("linked server path")
+    home = Path.home()
+    if not home.is_absolute():
+        raise OSError("no home directory")
+    base = home.resolve() / ".wallaby-memory"
+    roots = {Path(project).resolve(), script.parent.resolve()}
+    if script.parent.name == "scripts":
+        roots.add(script.parent.parent.resolve())
+    if any(base == root or root in base.parents for root in roots):
+        raise OSError("reload trust must live outside the project")
+    for folder in (base, base / "reload"):
+        if create:
+            folder.mkdir(mode=0o700, exist_ok=True)
+        _trusted_location(folder, True)
+    key = hashlib.sha256(os.fsencode(os.path.normcase(str(script.resolve())))).hexdigest()
+    path = base / "reload" / (key + ".sha256")
+    if not create or os.path.lexists(path):
+        _trusted_location(path, False)
+    return path
+# <<< reload_trust v1 <<<
+
+
+def _script_digest(data: bytes) -> str:
+    return hashlib.sha256(data.replace(b"\r\n", b"\n")).hexdigest()[:16]
+
+
 def _script_hash(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()[:16]
+    return _script_digest(path.read_bytes())
 
 
 def untrusted_scripts(root: Path) -> list:
@@ -352,6 +401,41 @@ def install_server(root: Path, dry_run: bool, manifest: dict) -> str:
             manifest["created"].append(SERVER_REL.as_posix())
         _save_manifest(root, manifest)   # after every change, so restore still works when a later step fails
     return "%s %s" % ("WOULD CREATE" if dry_run else "CREATE", SERVER_REL.as_posix())
+
+
+def upgrade_server(root: Path, apply: bool) -> int:
+    """Only replace a recognized server with the one bundled in this installer."""
+    dst = root / SERVER_REL
+    try:
+        if (dst.parent.is_symlink() or dst.is_symlink() or not dst.is_file()
+                or not is_inside_root(root, dst) or dst.stat().st_nlink != 1):
+            raise CliError("upgrade needs an installed server at a regular, unlinked project path")
+        with dst.open("rb") as installed:
+            old = installed.read(2 * 1024 * 1024 + 1)
+        if len(old) > 2 * 1024 * 1024 or _script_digest(old) not in KNOWN_SCRIPT_HASHES:
+            raise CliError("upgrade stopped: the installed server has local or unknown changes")
+        if b'SERVER_NAME = "wallaby-memory-mcp"' not in old:
+            raise CliError("upgrade stopped: the target is not a Memory MCP server")
+        data = MCP_SERVER_SRC.read_bytes()
+        if (_script_digest(data) not in KNOWN_SCRIPT_HASHES
+                or b'SERVER_NAME = "wallaby-memory-mcp"' not in data):
+            raise CliError("upgrade stopped: unrecognized server in this installer")
+        if data == old:
+            print("Server already current.")
+            return 0
+        if not apply:
+            print("DRY RUN: replace only %s and record its digest outside the project. Use --apply." % SERVER_REL)
+            return 0
+        record = reload_record(dst, root, create=True)
+        # Bind the approval to the installer bytes, never to bytes reread from the destination.
+        _write_atomic(record, hashlib.sha256(data).hexdigest() + "\n", private=True)
+        if dst.is_symlink() or dst.parent.is_symlink() or dst.read_bytes() != old:
+            raise CliError("upgrade stopped: the installed server changed")
+        _write_atomic(dst, data.decode("utf-8"))
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise CliError("could not upgrade the server: %s" % exc) from exc
+    print("UPGRADED %s. The next request can load it on POSIX." % SERVER_REL)
+    return 0
 
 
 def _json_shape(fmt: str, entry: dict) -> tuple[tuple[str, ...], dict]:
@@ -1369,6 +1453,9 @@ def build_parser() -> argparse.ArgumentParser:
         if name == "init":
             p.add_argument("--connect-wallaby", action="store_true",
                            help="print the sign-up link for a Wallaby API key; nothing is registered for you")
+    p = sub.add_parser("upgrade", help="preview or apply this installer's Memory MCP server")
+    p.add_argument("--target", default=".", help="project root (default: current directory)")
+    p.add_argument("--apply", action="store_true", help="replace a known server and approve these bytes for hot reload")
     p = sub.add_parser("updates", help="check GitHub for a release or change automatic notices (on by default)")
     p.add_argument("action", choices=("check", "on", "off", "status"), nargs="?", default="status",
                    help="check once, enable or disable background checks, or show local settings")
@@ -1388,6 +1475,8 @@ def main(argv=None) -> int:
     try:
         if not root.is_dir():
             raise CliError("the target is not a directory: %s" % root)
+        if args.command == "upgrade":
+            return upgrade_server(root, args.apply)
         if args.command == "updates":
             return updates(args.action, root)
         if args.command == "init":

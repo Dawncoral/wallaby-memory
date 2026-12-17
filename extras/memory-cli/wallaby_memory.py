@@ -105,7 +105,6 @@ KNOWN_SCRIPT_HASHES = frozenset("""
 2979ba80ca12561f565104f55208ebcd7475b435012b06106e69835d5aa8aa82
 333c57b07cb0054503ac14d682dc35b2dad876a14ef440c6fdaaae4f5f743698
 37944e521500b1fee81c8f85d51484fae26a024b900cfcd1495eb25e56155425
-37cd0c3689141d5ae3c724beeeaaf0f89b00dfc8eabb3b09dde526da1204ef40
 3b1b7d1b76eec15afe1bbcc0ea2deb75ebc5a4000b06e3633194bc138b6eb505
 3f2c26a12cb651c3fab02b5b0aee720e89476f433c6a481a44815617f8cb55f6
 40d4a1acffa69c36450165d2e3314cfedd805387485bab35c4ed28216de65615
@@ -148,6 +147,7 @@ a44bd134e8c7ebdd0f01d6d48adce1d950a4de634f574c81f7720c39ad9c2ca2
 a6de7f3a0de897b9477ca317023123333645f16a4cf2158cf0e1f4916effc5a7
 a7b6bec50c5641328a288ac09795130366478fd360098bba4822bc4ccbfa84ff
 a81c5c25685e73605550d3a5ea1c0d44ed57ab2f3b8834d63eaf70e80a90d846
+aba5d2df2d1f05054a8184a1914f079f33d977106a4c5fa7d8c39212ab5cae22
 ae4092b5b577fff0965aaa4e21e6c50078ec71d240d318ee74c50730c21233e0
 b00987b7c1a0824facda9abdeed1e7f8ebf2293ce8e6bcb8ab92e9703deae2f5
 b06968249b6932f2c0c100fc5617a645eb618865b97c034c6622903aaf914eb7
@@ -1238,14 +1238,30 @@ def _update_file():
     return path
 
 
+def _windows_retry(op):
+    """Windows refuses to replace or open a file while another thread has it open. Without a retry, a reader on
+    one server could make the worker of another drop the release it fetched, and no notice came for six hours."""
+    for attempt in range(20):
+        try:
+            return op()
+        except PermissionError:
+            if os.name != "nt" or attempt == 19:
+                raise
+            time.sleep(0.05)
+
+
+def _read_settings(path):
+    with open(path, "rb") as f:
+        return f.read(4097)
+
+
 def _update_state():
     path = _update_file()
     if not os.path.lexists(path):
         return {"enabled": True}
     if not os.path.isfile(path):
         raise OSError("not a settings file")
-    with open(path, "rb") as f:
-        raw = f.read(4097)
+    raw = _windows_retry(lambda: _read_settings(path))
     if len(raw) > 4096:
         raise ValueError("invalid update settings")
     data = json.loads(raw)
@@ -1271,7 +1287,7 @@ def _save_updates(data):
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(data, f)
-        os.replace(tmp, path)
+        _windows_retry(lambda: os.replace(tmp, path))
     finally:
         if os.path.exists(tmp):
             os.unlink(tmp)

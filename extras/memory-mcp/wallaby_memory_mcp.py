@@ -590,14 +590,30 @@ def _update_file():
     return path
 
 
+def _windows_retry(op):
+    """Windows refuses to replace or open a file while another thread has it open. Without a retry, a reader on
+    one server could make the worker of another drop the release it fetched, and no notice came for six hours."""
+    for attempt in range(20):
+        try:
+            return op()
+        except PermissionError:
+            if os.name != "nt" or attempt == 19:
+                raise
+            time.sleep(0.05)
+
+
+def _read_settings(path):
+    with open(path, "rb") as f:
+        return f.read(4097)
+
+
 def _update_state():
     path = _update_file()
     if not os.path.lexists(path):
         return {"enabled": True}
     if not os.path.isfile(path):
         raise OSError("not a settings file")
-    with open(path, "rb") as f:
-        raw = f.read(4097)
+    raw = _windows_retry(lambda: _read_settings(path))
     if len(raw) > 4096:
         raise ValueError("invalid update settings")
     data = json.loads(raw)
@@ -623,7 +639,7 @@ def _save_updates(data):
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(data, f)
-        os.replace(tmp, path)
+        _windows_retry(lambda: os.replace(tmp, path))
     finally:
         if os.path.exists(tmp):
             os.unlink(tmp)

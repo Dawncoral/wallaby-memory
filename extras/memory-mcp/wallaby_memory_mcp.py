@@ -69,6 +69,8 @@ from pathlib import Path
 import datetime
 import hashlib
 import json
+import queue
+import threading
 import os
 import re
 import subprocess
@@ -443,6 +445,7 @@ def write_lock(root, wait=LOCK_WAIT):
 class Memory:
     def __init__(self, root):
         self.root = os.path.abspath(os.path.expanduser(root))
+        self.notices = None
 
     def path(self, key):
         """The file's path. A link that leads out of the project is refused here, so no reader follows it."""
@@ -585,9 +588,9 @@ def _save_updates(data):
             os.unlink(tmp)
 
 
-def _update_lock(wait=LOCK_WAIT):
+def _update_lock(wait=LOCK_WAIT, *, create=True):
     # Different MCP clients may set different TMPDIRs. Share the lock beside the setting.
-    return FileLock(Path(_update_file()).with_suffix(".lock"), wait)
+    return FileLock(Path(_update_file()).with_suffix(".lock"), wait, create=create)
 
 
 def set_updates(enabled):
@@ -650,9 +653,6 @@ def update_status():
 # <<< release_checks v1 <<<
 
 
-AUTO_WAIT = 0.15  # a slow network must not hold up a local read
-
-
 def _check_due(state):
     return bool(state) and ("attempt" not in state or not 0 <= time.time() - state["attempt"] < CHECK_SECONDS)
 
@@ -666,7 +666,7 @@ def _pending_notice(state):
 
 def _refresh_release(attempt):
     try:
-        latest = _github_release(CHECK_TIMEOUT)
+        latest = latest_release()
         if latest:
             with _update_lock():
                 state = _update_state()
@@ -677,39 +677,105 @@ def _refresh_release(attempt):
         pass
 
 
-def update_notice():
-    """Announce a new release once per OS user. A slow answer waits for the next memory_read."""
+def _check_releases():
+    """Only the background worker reserves a request. Never hold the lock across the network."""
     if os.environ.get("WALLABY_MEMORY_NO_NETWORK") == "1":
-        return ""
+        return CHECK_SECONDS
     try:
         state = _update_state()
         if _check_due(state):
-            import threading
             with _update_lock(wait=0):
-                state = _update_state()  # another client might have checked or opted out
-                if not _check_due(state):
-                    return ""
-                state["attempt"] = int(time.time())
-                _save_updates(state)
-            worker = threading.Thread(target=_refresh_release, args=(state["attempt"],), daemon=True)
-            worker.start()
-            worker.join(AUTO_WAIT)
-            if worker.is_alive():
-                return ""
-            state = _update_state()
-        if not _pending_notice(state):
+                state = _update_state()
+                if _check_due(state):
+                    state["attempt"] = int(time.time())
+                    _save_updates(state)
+                    attempt = state["attempt"]
+                else:
+                    attempt = None
+            if attempt is not None:
+                _refresh_release(attempt)
+        elif _pending_notice(state):  # caches from an older release have no persistent lock yet
+            with _update_lock(wait=0):
+                pass
+        if state.get("attempt"):
+            return max(1, min(CHECK_SECONDS, state["attempt"] + CHECK_SECONDS - time.time()))
+    except (OSError, ValueError, RecursionError, LockError):
+        pass
+    return 60  # settings disabled, busy or unavailable
+
+
+class ReleaseNotices:
+    """One worker per server. A read can claim an existing result without creating or writing a file."""
+
+    def __init__(self):
+        self.acks = queue.Queue()
+        self.ready = threading.Event()
+        self.worker = threading.Thread(target=self.run, daemon=True)
+
+    def run(self):
+        delay = _check_releases()
+        self.ready.set()
+        deadline = time.monotonic() + delay
+        while True:
+            try:
+                job = self.acks.get(timeout=max(0, deadline - time.monotonic()))
+            except queue.Empty:
+                delay = _check_releases()
+                deadline = time.monotonic() + delay
+                continue
+            try:
+                if job is None:
+                    return
+                lock, state = job
+                try:
+                    _save_updates(state)
+                except (OSError, ValueError):
+                    pass
+                finally:
+                    lock.__exit__(None, None, None)
+            finally:
+                self.acks.task_done()
+
+    def stop(self):
+        self.acks.put_nowait(None)
+        self.worker.join(0.2)  # best effort on shutdown, never on a tool call
+
+    def take(self):
+        """Only a displayed notice counts. An idle server must not consume another client's notice."""
+        if os.environ.get("WALLABY_MEMORY_NO_NETWORK") == "1":
             return ""
-        with _update_lock(wait=0):
-            state = _update_state()
-            if not _pending_notice(state):
+        try:
+            if not _pending_notice(_update_state()):
                 return ""
-            latest = state["latest"]
-            state["notified"] = latest
-            _save_updates(state)
-            return (f"[update] wallaby-memory {latest} is available. This server uses {RULES_VERSION}. "
-                    f"See {RELEASE_URL}/tag/v{latest}")
-    except Exception:  # read-only home, lock held, broken cache: the memory call still works
-        return ""
+            # No mkdir, create, wait, write or network on the read path. Keep the nonblocking
+            # reservation across clients until the worker has recorded this delivery.
+            lock = _update_lock(wait=0, create=False)
+            lock.__enter__()
+            try:
+                state = _update_state()
+                if not _pending_notice(state):
+                    return ""
+                latest = state["latest"]
+                state["notified"] = latest
+                self.acks.put_nowait((lock, state))
+                lock = None  # the worker now owns it
+                return (f"[update] wallaby-memory {latest} is available. This server uses {RULES_VERSION}. "
+                        f"See {RELEASE_URL}/tag/v{latest}")
+            finally:
+                if lock is not None:
+                    lock.__exit__(None, None, None)
+        except (OSError, ValueError, RecursionError, LockError):
+            return ""
+
+
+def start_release_checks(mem):
+    if os.environ.get("WALLABY_MEMORY_NO_NETWORK") != "1":
+        notices = ReleaseNotices()
+        try:
+            notices.worker.start()
+        except RuntimeError:  # no thread available: memory still works
+            return
+        mem.notices = notices
 
 
 MAX_REFS = 50
@@ -815,7 +881,7 @@ def t_read(mem, args):
                 f"that folder first.", True)
     head = [f"[wallaby memory · files {mem.installed_version() or 'unmarked'} · server {SERVER_VERSION}]",
             CONFLICT_RULE]
-    notice = update_notice()
+    notice = mem.notices.take() if mem.notices else ""
     if notice:
         head.append(notice)
     blocks = [b for b in (hints_block(mem, args), domain_block(mem, args)) if b]
@@ -2618,6 +2684,16 @@ def _tools_sig(allowed):
 
 
 def serve(mem, allowed):
+    if "memory_read" in allowed:
+        start_release_checks(mem)
+    try:
+        _serve(mem, allowed)
+    finally:
+        if mem.notices:
+            mem.notices.stop()
+
+
+def _serve(mem, allowed):
     global CLIENT
 
     def send(obj):

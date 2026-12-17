@@ -35,7 +35,7 @@ What it will not do:
 versions and times in ~/.wallaby-memory/updates.json.
 
 Running setup twice changes nothing the second time. Standard library only. Setup works offline.
-The MCP server checks GitHub for releases by default on memory_read. Run `updates off` to opt out.
+The MCP server checks GitHub for releases in the background by default. Run `updates off` to opt out.
 The same file runs from a repository checkout, from the wheel (`uvx wallaby-memory`) and from the npm package
 (`npx wallaby-memory`): it finds the files it installs relative to its own location.
 """
@@ -930,7 +930,8 @@ def handshake(root: Path, entry: dict) -> tuple[bool, str]:
     try:
         r = subprocess.run([entry["command"]] + entry["args"], input="".join(json.dumps(x) + "\n" for x in lines),
                            capture_output=True, text=True, encoding="utf-8", errors="replace",
-                           timeout=HANDSHAKE_TIMEOUT, cwd=str(root))
+                           timeout=HANDSHAKE_TIMEOUT, cwd=str(root),
+                           env=dict(os.environ, WALLABY_MEMORY_NO_NETWORK="1"))
     except (OSError, subprocess.SubprocessError) as e:
         return False, "could not start (%s: %s)" % (type(e).__name__, e)
     replies = {}
@@ -1124,9 +1125,9 @@ def _save_updates(data):
             os.unlink(tmp)
 
 
-def _update_lock(wait=LOCK_WAIT):
+def _update_lock(wait=LOCK_WAIT, *, create=True):
     # Different MCP clients may set different TMPDIRs. Share the lock beside the setting.
-    return FileLock(Path(_update_file()).with_suffix(".lock"), wait)
+    return FileLock(Path(_update_file()).with_suffix(".lock"), wait, create=create)
 
 
 def set_updates(enabled):
@@ -1214,7 +1215,7 @@ def updates(action: str, root: Path) -> int:
         raise CliError(state["error"])
     print("Automatic release checks: " + ("on" if state["enabled"] else "off") + " for this user.")
     if state["enabled"]:
-        print("Servers from wallaby-memory 1.5.5 or later check GitHub on memory_read at most once every six hours.")
+        print("Servers from wallaby-memory 1.5.5 or later check GitHub in the background at most once every six hours.")
         if state.get("latest") and state.get("checked"):
             import datetime
             checked = datetime.datetime.fromtimestamp(state["checked"], datetime.timezone.utc).isoformat()
@@ -1330,7 +1331,7 @@ def init(root: Path, hosts_spec: str, dry_run: bool, trust: bool = False) -> int
     rc = doctor(root, trust)
     if rc == 0:
         print("New releases: " + RELEASE_URL + " (Watch > Custom > Releases).")
-        print("Servers from wallaby-memory 1.5.5 or later check GitHub on memory_read. To opt out: wallaby-memory updates off")
+        print("Servers from wallaby-memory 1.5.5 or later check GitHub in the background. To opt out: wallaby-memory updates off")
         next_steps(root, wired)
     return rc
 
@@ -1370,7 +1371,7 @@ def build_parser() -> argparse.ArgumentParser:
                            help="print the sign-up link for a Wallaby API key; nothing is registered for you")
     p = sub.add_parser("updates", help="check GitHub for a release or change automatic notices (on by default)")
     p.add_argument("action", choices=("check", "on", "off", "status"), nargs="?", default="status",
-                   help="check once, enable or disable checks on memory_read, or show local settings")
+                   help="check once, enable or disable background checks, or show local settings")
     p.add_argument("--target", default=".", help="compare this project with the CLI on a one-time check")
     # main() hands everything after `serve` to the server before argparse sees it; this entry is for --help.
     sub.add_parser("serve", help="run the Memory MCP server over stdio: --root DIR, then the server's own options",

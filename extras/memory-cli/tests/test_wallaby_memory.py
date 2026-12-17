@@ -769,9 +769,19 @@ class ReleaseChecks(unittest.TestCase):
         self.reply.read.return_value = json.dumps(data).encode()
 
     def read(self, **kwargs):
-        text, error = self.s.t_read(self.mem, kwargs)
-        self.assertFalse(error)
-        return text
+        # Each simulated client starts its own worker. Only this deterministic test harness
+        # waits for one polling cycle, so time jumps and simulated replies have a fixed order.
+        mem = self.s.Memory(self.mem.root)
+        self.s.start_release_checks(mem)
+        try:
+            if mem.notices:
+                self.assertTrue(mem.notices.ready.wait(5))
+            text, error = self.s.t_read(mem, kwargs)
+            self.assertFalse(error)
+            return text
+        finally:
+            if mem.notices:
+                mem.notices.stop()
 
     def test_opt_out_before_first_read_and_explicit_check(self):
         self.assertIn("off", run("updates", "off")[1])
@@ -931,17 +941,62 @@ class ReleaseChecks(unittest.TestCase):
                 finished.set()
         original = self.s._refresh_release
         with mock.patch.object(self.s, "_refresh_release", side_effect=slow):
-            self.s.AUTO_WAIT = 0
+            self.s.start_release_checks(self.mem)
+            self.addCleanup(self.mem.notices.stop)
             try:
-                self.assertIn("A private note", self.read())
-                self.assertNotIn("[update]", self.read())
+                self.assertIn("A private note", self.s.t_read(self.mem, {})[0])
+                self.assertNotIn("[update]", self.s.t_read(self.mem, {})[0])
                 self.assertFalse(finished.is_set())
             finally:
                 pending.set()
                 self.assertTrue(finished.wait(4))
-        self.assertIn("[update]", self.read())
-        self.assertNotIn("[update]", self.read())
+        self.assertIn("[update]", self.s.t_read(self.mem, {})[0])
+        self.assertNotIn("[update]", self.s.t_read(self.mem, {})[0])
         self.assertEqual(self.https.call_count, 1)
+
+    def test_read_alone_never_starts_a_worker_or_changes_the_cache(self):
+        from unittest import mock
+        with mock.patch("threading.Thread.start") as start, mock.patch.object(self.s, "_save_updates") as save:
+            self.assertIn("A private note", self.s.t_read(self.mem, {})[0])
+            self.assertFalse(self.state.exists())
+            self.https.assert_not_called()
+            start.assert_not_called()
+            save.assert_not_called()
+
+    def test_serving_polls_before_any_read_and_only_the_worker_records_a_notice(self):
+        import threading
+        from unittest import mock
+        saves = []
+        original = self.s._save_updates
+
+        def save(data):
+            saves.append(threading.get_ident())
+            original(data)
+
+        def serve(mem, allowed):
+            self.assertTrue(mem.notices.ready.wait(5))
+            self.https.assert_called_once()
+            self.assertNotIn("notified", self.s._update_state())
+            with mock.patch("threading.Thread.start") as start, mock.patch.object(self.s, "_github_release") as get:
+                self.assertIn("[update]", self.s.t_read(mem, {})[0])
+                self.assertNotIn("[update]", self.s.t_read(mem, {})[0])
+                start.assert_not_called()
+                get.assert_not_called()
+
+        with mock.patch.object(self.s, "_save_updates", side_effect=save), mock.patch.object(self.s, "_serve", serve):
+            self.s.serve(self.mem, {"memory_read"})
+        self.assertEqual(self.s._update_state()["notified"], "1.5.10")
+        self.assertEqual(set(saves), {self.mem.notices.worker.ident})
+        self.assertNotIn(threading.get_ident(), saves)
+
+    def test_idle_client_never_uses_up_a_notice(self):
+        self.s.start_release_checks(self.mem)
+        self.addCleanup(self.mem.notices.stop)
+        self.assertTrue(self.mem.notices.ready.wait(5))
+        self.assertNotIn("notified", self.s._update_state())
+        self.assertIn("[update]", self.read())
+        self.assertNotIn("[update]", self.s.t_read(self.mem, {})[0])
+        self.https.assert_called_once()
 
     def test_late_result_cannot_reenable_notifications(self):
         self.s._save_updates({"enabled": True, "attempt": 123})

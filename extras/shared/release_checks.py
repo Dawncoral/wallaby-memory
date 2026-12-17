@@ -63,9 +63,9 @@ def _save_updates(data):
             os.unlink(tmp)
 
 
-def _update_lock(wait=LOCK_WAIT):
+def _update_lock(wait=LOCK_WAIT, *, create=True):
     # Different MCP clients may set different TMPDIRs. Share the lock beside the setting.
-    return FileLock(Path(_update_file()).with_suffix(".lock"), wait)
+    return FileLock(Path(_update_file()).with_suffix(".lock"), wait, create=create)
 
 
 def set_updates(enabled):

@@ -30,6 +30,7 @@ verify names the findings that are new since its receipt opened.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import fnmatch
 import hashlib
 import json
@@ -1689,30 +1690,40 @@ def _doc_path(rel):
             and all(p and not p.startswith(".") and not _DOC_PRIVATE.search(p) for p in rel.split("/")))
 
 
-def _doc_bytes(root, rel, limit=_DOC_LIMIT):
-    """Only indexed names and the single fixed event log can reach this reader."""
+@contextlib.contextmanager
+def _checked_document(root, rel, limit=None):
+    """Verify the path and the opened inode, and reject replacement, truncation or growth during a read."""
     if rel != ".memory/events.jsonl" and not _doc_path(rel):
-        return None
-    try:
-        path = root
-        for part in rel.split("/"):
-            path = path / part
-            st = path.lstat()
-            if stat.S_ISLNK(st.st_mode) or getattr(st, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
-                return None
-        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_size > limit:
-            return None
-        with require_inside_root(root, path).open("rb") as handle:
-            if not os.path.samestat(st, os.fstat(handle.fileno())):
-                return None
-            data = handle.read(limit + 1)
+        raise ValueError("unsafe document path")
+    path = root
+    for part in rel.split("/"):
+        path = path / part
+        st = path.lstat()
+        if stat.S_ISLNK(st.st_mode) or getattr(st, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            raise ValueError("linked document")
+    if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or (limit is not None and st.st_size > limit):
+        raise ValueError("invalid document type or size")
+    with require_inside_root(root, path).open("rb") as handle:
+        if not os.path.samestat(st, os.fstat(handle.fileno())):
+            raise ValueError("document changed before open")
+        yield handle
         end = path.lstat()
-        if (os.path.samestat(st, end) and st.st_mtime_ns == end.st_mtime_ns
-                and st.st_size == end.st_size == len(data) <= limit):
-            return data
+        if (not os.path.samestat(st, end) or st.st_mtime_ns != end.st_mtime_ns
+                or st.st_size != end.st_size or end.st_nlink != 1 or handle.tell() != st.st_size):
+            raise ValueError("document changed while reading")
+
+
+def _doc_bytes(root, rel, limit=_DOC_LIMIT):
+    try:
+        with _checked_document(root, rel, limit) as handle:
+            return handle.read(min(limit, os.fstat(handle.fileno()).st_size) + 1)
     except (OSError, ValueError, GovernanceError):
-        pass
-    return None
+        return None
+
+
+def _doc_digest(root, rel):
+    data = _doc_bytes(root, rel)
+    return hashlib.sha256(data).hexdigest() if data is not None else None
 
 
 def _document_rows(root):
@@ -1797,26 +1808,35 @@ def _document_reports(root, args, actor):
     return reports
 
 
-def _document_history(root, paths):
-    """Project only checked fields. Reading history never consults the caller's model or identity."""
-    history = {p: {} for p in paths}
-    data = _doc_bytes(root, ".memory/events.jsonl")
-    if data is None:
-        if memory_dir(root).is_symlink() or os.path.lexists(events_path(root)):
-            return {}, "Event history unavailable. Check file size, links and permissions."
-        return history, None
+_EVENT_LINE_LIMIT = 1024 * 1024  # a single event, including its line ending
+
+
+def _checked_events(handle):
     prev, seq = "", 0
-    for raw in data.splitlines():
+    while True:
+        line = handle.readline(_EVENT_LINE_LIMIT + 1)
+        if not line:
+            return
+        if len(line) > _EVENT_LINE_LIMIT:
+            raise GovernanceError("Event line exceeds the size limit. Run events verify.")
+        raw = line.rstrip(b"\r\n")
         if not raw.strip():
             continue
         seq += 1
         try:
             row = json.loads(raw)
         except (ValueError, RecursionError):
-            return {}, "Invalid event log. Run events verify."
-        if not isinstance(row, dict) or row.get("seq") != seq or row.get("prev", "") != prev:
-            return {}, "Broken event chain. Run events verify."
+            raise GovernanceError("Invalid event log. Run events verify.")
+        if (not isinstance(row, dict) or type(row.get("seq")) is not int
+                or row["seq"] != seq or row.get("prev", "") != prev):
+            raise GovernanceError("Broken event chain. Run events verify.")
         prev = hashlib.sha256(raw).hexdigest()[:16]
+        yield row
+
+
+def _history_reports(handle, paths):
+    """Project only checked fields. The caller's current model and identity are irrelevant."""
+    for row in _checked_events(handle):
         if row.get("event") not in ("write.log", "write.close") or not isinstance(row.get(_DOC_EVENT), list):
             continue
         actor, ts, files = row.get("actor"), row.get("ts"), row.get("files")
@@ -1827,14 +1847,73 @@ def _document_history(root, paths):
             if not isinstance(item, dict):
                 continue
             path, digest, source = item.get("path"), item.get("sha256"), item.get("model_source")
-            model = _report_id(item.get("model"))
-            if (not isinstance(path, str) or path not in history or path not in files or not model
+            if (not isinstance(path, str) or path not in paths or path not in files
                     or not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest)
                     or source not in _DOC_SOURCES):
                 continue
+            model = _report_id(item.get("model"))
+            if not model:
+                continue
             effort = _report_id(item.get("reasoning_effort"), effort=True) if item.get("effort_source") == source else None
-            # A retry or a review of identical bytes cannot take credit for a revision.
-            history[path].setdefault(digest, dict(seq=seq, ts=ts, actor=actor, sha256=digest, **generation_fields(model, source, effort)))
+            yield path, digest, dict(seq=row["seq"], ts=ts, actor=actor, sha256=digest,
+                                     **generation_fields(model, source, effort))
+
+
+class _RevisionSet:
+    """Exact deduplication after eviction. Only temporary numeric IDs and digests go to disk."""
+
+    def __init__(self):
+        self.db = None
+
+    def replace(self, number, digest, old):
+        import sqlite3
+        try:
+            if self.db is None:
+                self.db = sqlite3.connect("")  # private temporary database, removed on close
+                self.db.execute("PRAGMA cache_size=-256")
+                self.db.execute("PRAGMA journal_mode=OFF")
+                self.db.execute("CREATE TABLE seen (doc INTEGER, sha BLOB, PRIMARY KEY(doc,sha)) WITHOUT ROWID")
+            if self.db.execute("SELECT 1 FROM seen WHERE doc=? AND sha=?",
+                               (number, bytes.fromhex(digest))).fetchone():
+                return False
+            self.db.execute("INSERT INTO seen VALUES (?,?)", (number, bytes.fromhex(old)))
+            return True
+        except sqlite3.Error as exc:
+            raise GovernanceError("Event history unavailable. Check temporary storage.") from exc
+
+    def close(self):
+        if self.db is not None:
+            self.db.close()
+
+
+def _document_history(root, paths):
+    """Keep the current revision and five others per requested document, even on a dense event stream."""
+    history = {p: {} for p in paths}
+    if not memory_dir(root).is_symlink() and not os.path.lexists(events_path(root)):
+        return history, None
+    numbers = {p: n for n, p in enumerate(history)}
+    pinned, evicted = {}, _RevisionSet()
+    try:
+        with _checked_document(root, ".memory/events.jsonl") as handle:
+            for path, digest, report in _history_reports(handle, history):
+                versions = history[path]
+                if digest in versions:
+                    continue  # first report wins, even if the document was later reverted
+                if len(versions) == 6:
+                    # A retry of an evicted revision must not reappear as a *new* revision.
+                    if path not in pinned:
+                        pinned[path] = _doc_digest(root, path)
+                    old = next(h for h in versions if h != pinned[path])
+                    if not evicted.replace(numbers[path], digest, old):
+                        continue
+                    del versions[old]
+                versions[digest] = report
+    except GovernanceError as exc:
+        return {}, str(exc)
+    except (OSError, ValueError, ImportError):
+        return {}, "Event history unavailable. Check links, permissions and temporary storage."
+    finally:
+        evicted.close()
     return history, None
 
 
@@ -1851,8 +1930,7 @@ def _lookup_documents(root, query, limit, detail):
     history, warning = _document_history(root, [r["path"] for r in rows]) if rows else ({}, None)
     for row in rows:
         versions = history.get(row["path"], {})
-        data = _doc_bytes(root, row["path"]) if versions else None
-        digest = hashlib.sha256(data).hexdigest() if data is not None else None
+        digest = _doc_digest(root, row["path"]) if versions else None
         row["generation"] = versions.get(digest)
         if detail:
             row["generation_history"] = [versions[h] for h in reversed(versions) if h != digest][:5]

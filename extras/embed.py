@@ -32,6 +32,7 @@ TARGETS = {
     "document_fields": (GOV,),
     "file_lock": (GOV, MCP, CLI, FORGE),
     "write_lock": (GOV, MCP),
+    "script_hash": (CLI, MCP),
     "release_checks": (MCP, CLI),
     "reload_trust": (MCP, FORGE, CLI),
     "mcp_hot_reload": (MCP, FORGE),

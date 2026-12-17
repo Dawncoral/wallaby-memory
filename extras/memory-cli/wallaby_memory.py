@@ -92,7 +92,7 @@ PROJECT_SCRIPTS = {
     "scripts/health_check.py": REPO_ROOT / "templates" / "health_check.py",
     "scripts/reconcile.py": REPO_ROOT / "templates" / "reconcile.py",
 }
-# sha256 (first 16 hex digits, CRLF read as LF) of every earlier version of those four files.
+# SHA-256 (64 hex digits, CRLF read as LF) of every earlier version of those four files.
 # test_an_earlier_release_of_the_scripts_is_recognized fails until the files of this version are listed here too.
 KNOWN_SCRIPT_HASHES = frozenset("""
 00ab26343dbd0e01 02686d0af572a202 053ae9d1d7ec9989 222f45997b949bcc 2272c708da713e45 280d89e5f293dcc0
@@ -240,8 +240,11 @@ def reload_record(script, project, *, create=False):
 # <<< reload_trust v1 <<<
 
 
+# >>> script_hash v1 >>>  (source: extras/shared/script_hash.py | python3 extras/embed.py sync)
 def _script_digest(data: bytes) -> str:
-    return hashlib.sha256(data.replace(b"\r\n", b"\n")).hexdigest()[:16]
+    """Match entire script releases across Git LF and CRLF checkouts."""
+    return hashlib.sha256(data.replace(b"\r\n", b"\n")).hexdigest()
+# <<< script_hash v1 <<<
 
 
 def _script_hash(path: Path) -> str:
@@ -270,13 +273,13 @@ def check_scripts(root: Path, trust: bool) -> bool:
     bad = untrusted_scripts(root)
     if not bad:
         return True
-    if trust and all(len(h) == 16 for _, h in bad):
+    if trust and all(re.fullmatch(r"[a-f0-9]{64}", h) for _, h in bad):
         for rel, h in bad:
-            print("TRUST %s (sha256 %s…, this run only, with --trust-scripts)" % (rel, h))
+            print("TRUST %s (sha256 %s, this run only, with --trust-scripts)" % (rel, h))
         return True
     print("These project scripts are not a copy any wallaby-memory version ships:")
     for rel, h in bad:
-        print("  %s (%s)" % (rel, h if len(h) != 16 else "sha256 %s…" % h))
+        print("  %s (%s)" % (rel, h if len(h) != 64 else "sha256 %s" % h))
     print("They are code that the client config, the server and doctor would run. Nothing was run or wired.")
     print(TRUST_HINT)
     return False
@@ -1050,7 +1053,7 @@ def project_versions(root: Path) -> None:
             if len(raw) > 2 * 1024 * 1024:
                 different.append(f"{rel} (too large to verify)")
                 continue
-            h = hashlib.sha256(raw.replace(b"\r\n", b"\n")).hexdigest()[:16]
+            h = _script_digest(raw)
             if src.is_file() and h == _script_hash(src):
                 continue
         except OSError:

@@ -1216,7 +1216,7 @@ SERVER_DIR = os.path.dirname(os.path.realpath(__file__))
 TRUST_ENV = "WALLABY_MEMORY_TRUST_SCRIPTS"
 
 
-# sha256 (first 16 hex digits, CRLF read as LF) of every memory_governance.py, health_check.py and reconcile.py a
+# SHA-256 (64 hex digits, CRLF read as LF) of every memory_governance.py, health_check.py and reconcile.py a
 # wallaby-memory release has shipped. test_release_metadata checks that this version's files are listed and that the
 # list stays inside the installer's KNOWN_SCRIPT_HASHES.
 KNOWN_SCRIPT_HASHES = frozenset("""
@@ -1240,6 +1240,13 @@ def project_copy(mem):
     return os.path.realpath(os.path.join(mem.root, "scripts")) == SERVER_DIR
 
 
+# >>> script_hash v1 >>>  (source: extras/shared/script_hash.py | python3 extras/embed.py sync)
+def _script_digest(data: bytes) -> str:
+    """Match entire script releases across Git LF and CRLF checkouts."""
+    return hashlib.sha256(data.replace(b"\r\n", b"\n")).hexdigest()
+# <<< script_hash v1 <<<
+
+
 def script_note(mem, name):
     """Why this server will not run <root>/scripts/<name>; "" when it may. The scripts there are code. It runs one only
     when it is itself the copy installed there and the script is a copy some wallaby-memory release shipped, or when
@@ -1255,12 +1262,12 @@ def script_note(mem, name):
         if os.path.getsize(path) > MAX_SCAN_FILE:
             return "not run: it is bigger than any copy a wallaby-memory release ships."
         with open(path, "rb") as f:
-            digest = hashlib.sha256(f.read().replace(b"\r\n", b"\n")).hexdigest()[:16]
+            digest = _script_digest(f.read())
     except OSError:
         return "not run: it could not be read."
     if digest in KNOWN_SCRIPT_HASHES:
         return ""
-    return (f"not run: it is not a copy any wallaby-memory release ships (sha256 {digest}…), so it may be a hand edit "
+    return (f"not run: it is not a copy any wallaby-memory release ships (sha256 {digest}), so it may be a hand edit "
             f"or code that came with the repository. Read it, then run it yourself or set {TRUST_ENV}=1 for this server.")
 
 

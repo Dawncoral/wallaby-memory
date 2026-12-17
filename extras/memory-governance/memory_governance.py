@@ -146,44 +146,96 @@ def atomic_json(path: Path, data):
             os.unlink(tmp)
 
 
-LOCK_STALE_SECONDS = 120
-WINDOWS = os.name == "nt"   # FileLock reads this; tests set it to try the other system
+# >>> file_lock v1 >>>  (source: extras/shared/file_lock.py | python3 extras/embed.py sync)
+import errno
+import stat
+from pathlib import Path
+
+WINDOWS = os.name == "nt"
+LOCK_WAIT = 10.0
+
+
+class LockError(RuntimeError):
+    pass
 
 
 class FileLock:
-    """One writer at a time on one machine. A lock older than two minutes belongs to a run that died, so it is removed."""
+    """One inode per resource. The kernel releases ownership on exit, even after a crash."""
 
-    def __init__(self, path: Path):
-        self.path = path
+    def __init__(self, path, wait=LOCK_WAIT, *, create=True):
+        self.path, self.wait, self.create = Path(path), wait, create
         self.fd = None
 
+    @staticmethod
+    def _lock(fd):
+        if os.name == "nt":
+            import msvcrt
+            # Byte zero may be past EOF. Each open starts at offset zero.
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
     def __enter__(self):
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        for _ in range(50):
+        if self.fd is not None:
+            raise LockError("lock already held")
+        if self.create:
+            self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if self.path.parent.is_symlink() or self.path.is_symlink():
+            raise LockError("refusing a linked lock or lock directory")
+        flags = os.O_RDWR | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        if self.create:
+            flags |= os.O_CREAT
+        deadline = time.monotonic() + self.wait
+        while True:
             try:
-                self.fd = os.open(str(self.path), os.O_CREAT | os.O_EXCL | os.O_RDWR)
-                return self
-            except FileExistsError:
-                try:
-                    if time.time() - self.path.stat().st_mtime > LOCK_STALE_SECONDS:
-                        self.path.unlink()
-                        continue
-                except OSError:
-                    pass
+                fd = os.open(str(self.path), flags, 0o600)
             except PermissionError:
-                # Windows refuses to create a lock file that another writer is still deleting: wait as for a held lock.
                 if not WINDOWS:
                     raise
+            else:
+                try:
+                    st = os.fstat(fd)
+                    if (not stat.S_ISREG(st.st_mode) or st.st_nlink != 1
+                            or not os.path.samestat(st, self.path.lstat())):
+                        raise LockError("expected a regular lock file")
+                    try:
+                        self._lock(fd)
+                    except OSError as exc:
+                        if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+                            raise
+                    else:
+                        self.fd = fd
+                        return self
+                finally:
+                    if self.fd is None:
+                        os.close(fd)
+            if time.monotonic() >= deadline:
+                raise LockError(f"could not acquire lock {self.path}; another writer may be active")
             time.sleep(0.1)
-        raise GovernanceError(f"could not acquire lock {self.path}; another writer may be active")
 
     def __exit__(self, *_):
-        if self.fd is not None:
-            os.close(self.fd)
-        try:
-            self.path.unlink()
-        except FileNotFoundError:
-            pass
+        fd, self.fd = self.fd, None
+        if fd is not None:
+            os.close(fd)  # Never unlink. A waiter may already have opened this very inode.
+# <<< file_lock v1 <<<
+
+
+# >>> write_lock v1 >>>  (source: extras/shared/write_lock.py | python3 extras/embed.py sync)
+def write_lock(root, wait=LOCK_WAIT):
+    """Uninitialized projects stay unchanged. CLI and MCP agree even with different TMPDIRs."""
+    root = Path(root).resolve()
+    folder = root / ".memory"
+    if folder.is_symlink():
+        raise LockError("refusing a linked memory directory")
+    if folder.is_dir():
+        return FileLock(folder / "write.lock", wait)
+    private = Path.home() / ".wallaby-memory"
+    if not private.is_absolute() or private.is_symlink():
+        raise LockError("expected a private lock directory")
+    key = hashlib.sha256(os.fsencode(os.path.normcase(str(root)))).hexdigest()
+    return FileLock(private / ("write-" + key + ".lock"), wait)
+# <<< write_lock v1 <<<
 
 
 def memory_dir(root: Path):
@@ -2542,7 +2594,7 @@ def converge_apply(root: Path, plan, actor=None):
         raise GovernanceError("no .memory/ here: run init first. apply keeps the replaced text in "
                               f".memory/{CONVERGE_DIR}/ so that undo can put it back")
     path = guard_write(root / CAPS_NAME)
-    with FileLock(config_path(root, "write.lock")):
+    with write_lock(root):
         level, reasons = converge_risk(root, plan)
         if level == "none":
             return None, reasons
@@ -2566,7 +2618,7 @@ def converge_undo(root: Path, cid: str, actor=None):
     if not keep.is_file() or not done:
         raise GovernanceError(f"{cid} is not a converge change recorded here")
     path = guard_write(root / CAPS_NAME)
-    with FileLock(config_path(root, "write.lock")):
+    with write_lock(root):
         if file_sha(path) != done[-1].get("sha256"):
             raise GovernanceError(f"{CAPS_NAME} changed after {cid}, so undo would lose that change. "
                                   f"The text from before {cid} is in .memory/{CONVERGE_DIR}/{cid}.md")
@@ -4224,7 +4276,7 @@ def record_files(root: Path, event: str, files, actor=None, ref=None, summary=""
     for i, rel in enumerate(files):
         try:
             row = record_event(root, event, actor=actor, file=rel, ref=ref, summary=summary, extra=extra if i == 0 else None)
-        except GovernanceError as e:
+        except (GovernanceError, LockError, OSError) as e:
             print(f"WARNING event not recorded for {rel}: {e}", file=sys.stderr)
             continue
         if row:
@@ -5307,7 +5359,7 @@ def write_entry(root: Path, face: str, a, actor=None, dry_run=False):
     day = local_today(a.get("date"))
     series = a.get("take") or ("F" if face == "failure" else None)
     result = OrderedDict(face=face, id=None, dry_run=bool(dry_run), files=[], events=[])
-    lock = FileLock(config_path(root, "write.lock")) if memory_dir(root).is_dir() else None
+    lock = None if dry_run else write_lock(root)
     if lock:
         lock.__enter__()
     try:
@@ -5329,7 +5381,7 @@ def write_entry(root: Path, face: str, a, actor=None, dry_run=False):
         result["files"] = [ed.report() for ed in edits]
         if dry_run:
             return result
-        reports = _document_reports(root, a, actor) if lock and face in ("log", "close") and a.get("files") else []
+        reports = _document_reports(root, a, actor) if memory_dir(root).is_dir() and face in ("log", "close") and a.get("files") else []
         done = []
         try:
             for ed in edits:
@@ -6795,7 +6847,7 @@ def main(argv=None):
     _WRITE_ROOT = Path(target).resolve() if target else None
     try:
         return _dispatch(args)
-    except GovernanceError as e:
+    except (GovernanceError, LockError, OSError) as e:
         print(f"ERROR {e}", file=sys.stderr)
         return 2
     finally:

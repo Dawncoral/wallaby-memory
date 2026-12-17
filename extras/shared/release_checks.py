@@ -65,10 +65,7 @@ def _save_updates(data):
 
 def _update_lock(wait=LOCK_WAIT):
     # Different MCP clients may set different TMPDIRs. Share the lock beside the setting.
-    path = _update_file()
-    folder = os.path.dirname(path)
-    os.makedirs(folder, mode=0o700, exist_ok=True)
-    return _memory_lock(path, wait=wait, directory=folder)
+    return FileLock(Path(_update_file()).with_suffix(".lock"), wait)
 
 
 def set_updates(enabled):

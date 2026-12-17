@@ -42,7 +42,6 @@ The same file runs from a repository checkout, from the wheel (`uvx wallaby-memo
 from __future__ import annotations
 
 import argparse
-import contextlib
 import time
 import hashlib
 import json
@@ -985,43 +984,79 @@ def project_versions(root: Path) -> None:
         print("Review the migration steps before replacing any files: " + RELEASE_URL)
 
 
-# >>> update_lock v1 >>>  (source: extras/shared/update_lock.py | python3 extras/embed.py sync)
-LOCK_WAIT = 10.0    # seconds a write waits for another writer
-LOCK_STALE = 120    # seconds after which a left-behind lock belongs to a process that died
+# >>> file_lock v1 >>>  (source: extras/shared/file_lock.py | python3 extras/embed.py sync)
+import errno
+import stat
+from pathlib import Path
+
+WINDOWS = os.name == "nt"
+LOCK_WAIT = 10.0
 
 
-@contextlib.contextmanager
-def _memory_lock(root, wait=LOCK_WAIT, directory=None):
-    """One writer at a time for this root, across processes. Without .memory/ the project gets no new file:
-    the lock normally lives in the system temp directory, named after the root."""
-    name = "wallaby-memory-" + hashlib.sha256(os.path.realpath(root).encode("utf-8")).hexdigest()[:16] + ".lock"
-    lock = os.path.join(directory or tempfile.gettempdir(), name)
-    deadline = time.time() + wait
-    while True:
-        try:
-            fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
-            break
-        except FileExistsError:
+class LockError(RuntimeError):
+    pass
+
+
+class FileLock:
+    """One inode per resource. The kernel releases ownership on exit, even after a crash."""
+
+    def __init__(self, path, wait=LOCK_WAIT, *, create=True):
+        self.path, self.wait, self.create = Path(path), wait, create
+        self.fd = None
+
+    @staticmethod
+    def _lock(fd):
+        if os.name == "nt":
+            import msvcrt
+            # Byte zero may be past EOF. Each open starts at offset zero.
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def __enter__(self):
+        if self.fd is not None:
+            raise LockError("lock already held")
+        if self.create:
+            self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if self.path.parent.is_symlink() or self.path.is_symlink():
+            raise LockError("refusing a linked lock or lock directory")
+        flags = os.O_RDWR | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        if self.create:
+            flags |= os.O_CREAT
+        deadline = time.monotonic() + self.wait
+        while True:
             try:
-                if time.time() - os.lstat(lock).st_mtime > LOCK_STALE:
-                    os.unlink(lock)
-                    continue
-            except OSError:
-                pass
-        except PermissionError:
-            pass   # Windows: the file is still being deleted by the last writer
-        if time.time() >= deadline:
-            raise RuntimeError("another write to this memory is still running; try again")
-        time.sleep(0.02)
-    try:
-        yield
-    finally:
-        os.close(fd)
-        try:
-            os.unlink(lock)
-        except OSError:
-            pass
-# <<< update_lock v1 <<<
+                fd = os.open(str(self.path), flags, 0o600)
+            except PermissionError:
+                if not WINDOWS:
+                    raise
+            else:
+                try:
+                    st = os.fstat(fd)
+                    if (not stat.S_ISREG(st.st_mode) or st.st_nlink != 1
+                            or not os.path.samestat(st, self.path.lstat())):
+                        raise LockError("expected a regular lock file")
+                    try:
+                        self._lock(fd)
+                    except OSError as exc:
+                        if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+                            raise
+                    else:
+                        self.fd = fd
+                        return self
+                finally:
+                    if self.fd is None:
+                        os.close(fd)
+            if time.monotonic() >= deadline:
+                raise LockError(f"could not acquire lock {self.path}; another writer may be active")
+            time.sleep(0.1)
+
+    def __exit__(self, *_):
+        fd, self.fd = self.fd, None
+        if fd is not None:
+            os.close(fd)  # Never unlink. A waiter may already have opened this very inode.
+# <<< file_lock v1 <<<
 
 
 # >>> release_checks v1 >>>  (source: extras/shared/release_checks.py | python3 extras/embed.py sync)
@@ -1091,10 +1126,7 @@ def _save_updates(data):
 
 def _update_lock(wait=LOCK_WAIT):
     # Different MCP clients may set different TMPDIRs. Share the lock beside the setting.
-    path = _update_file()
-    folder = os.path.dirname(path)
-    os.makedirs(folder, mode=0o700, exist_ok=True)
-    return _memory_lock(path, wait=wait, directory=folder)
+    return FileLock(Path(_update_file()).with_suffix(".lock"), wait)
 
 
 def set_updates(enabled):

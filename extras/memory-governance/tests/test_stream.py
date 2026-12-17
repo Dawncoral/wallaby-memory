@@ -465,14 +465,15 @@ class IdTests(Base):
         self.cli("write", "log", "D-007 · no ID system here", "--date", DAY)
         self.assertIn("--id needs .memory/", self.cli("write", "log", "x", "--id", "D-001", ok=2).stderr)
 
-    def test_a_lock_left_by_a_dead_run_is_removed(self):
+    def test_a_lock_left_by_a_dead_run_is_reused(self):
         self.project()
         lock = self.root / ".memory" / "ids.lock"
         lock.write_text("", encoding="utf-8")
         old = time.time() - 600
         os.utime(lock, (old, old))
         self.assertEqual(self.cli("id", "take", "D").stdout.strip(), "D-001")
-        self.assertFalse(lock.exists())
+        self.assertTrue(lock.is_file())
+        self.assertEqual(int(lock.stat().st_mtime), int(old))
 
     def test_audit_reports_an_id_defined_twice(self):
         self.project()
@@ -551,12 +552,12 @@ class KeyTests(Base):
 
 
 class LockTests(unittest.TestCase):
-    """FileLock on Windows: creating a lock file that another writer is still deleting fails with PermissionError."""
+    """Opening a busy lock can transiently fail with PermissionError on Windows."""
 
-    def test_windows_waits_while_another_writer_deletes_the_lock(self):
+    def test_windows_waits_until_the_same_lock_is_accessible(self):
         real_open, calls = os.open, []
 
-        def deleting_then_free(path, flags, *rest):
+        def busy_then_free(path, flags, *rest):
             calls.append(path)
             if len(calls) == 1:
                 raise PermissionError(13, "Permission denied", path)
@@ -564,13 +565,16 @@ class LockTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as d:
             lock = mg.FileLock(Path(d) / "ids.lock")
-            with mock.patch.object(mg, "WINDOWS", True), mock.patch.object(mg.os, "open", deleting_then_free), \
+            with mock.patch.object(mg, "WINDOWS", True), mock.patch.object(mg.os, "open", busy_then_free), \
                     mock.patch.object(mg.time, "sleep") as sleep:
                 with lock:
                     self.assertTrue(lock.path.exists())
             self.assertEqual(len(calls), 2)
             sleep.assert_called_once_with(0.1)
-            self.assertFalse(lock.path.exists())
+            self.assertTrue(lock.path.is_file())
+            with mg.FileLock(lock.path, wait=0):
+                self.assertTrue(lock.path.is_file())
+            self.assertEqual(lock.path.read_bytes(), b"")
 
     def test_elsewhere_a_permission_error_is_reported_at_once(self):
         def denied(path, flags, *rest):
@@ -993,7 +997,9 @@ class UpgradeTests(Base):
         self.cli("upgrade", "--source", str(CLI), "--apply")
         after = self.snapshot()
         changed = sorted(k for k in after if after[k] != before.get(k))
-        self.assertEqual(changed, [f".memory/backups/memory_governance_{version}.py", "scripts/memory_governance.py"])
+        self.assertEqual(changed, [f".memory/backups/memory_governance_{version}.py", ".memory/upgrade.lock",
+                                   "scripts/memory_governance.py"])
+        self.assertEqual(after[".memory/upgrade.lock"], b"")
         self.assertEqual(after[f".memory/backups/memory_governance_{version}.py"], before["scripts/memory_governance.py"])
         self.assertEqual(sorted(set(before) - set(after)), [])
 
@@ -1020,7 +1026,9 @@ class UpgradeTests(Base):
         self.assertIn(before["LOG.md"].decode("utf-8").split("## 2026-09")[1], final["LOG.md"].decode("utf-8"))
         added = sorted(set(final) - set(before))
         self.assertEqual(added, [".memory/audit_baseline.json", f".memory/backups/memory_governance_{version}.py",
-                                 ".memory/events.jsonl", ".memory/ids.json", ".memory/rules_baseline.json"])
+                                 ".memory/events.jsonl", ".memory/events.jsonl.lock", ".memory/ids.json",
+                                 ".memory/ids.lock", ".memory/receipts.jsonl.lock", ".memory/rules_baseline.json",
+                                 ".memory/upgrade.lock", ".memory/write.lock"])
 
     def test_upgrade_from_published_1_4_2(self):
         self.check_upgrade("1.4.2")
@@ -1048,7 +1056,9 @@ class UpgradeTests(Base):
         self.cli("upgrade", "--source", str(CLI), "--apply")
         after = self.snapshot()
         changed = sorted(k for k in after if after[k] != before.get(k))
-        self.assertEqual(changed, [f".memory/backups/memory_governance_{version}.py", "scripts/memory_governance.py"])
+        self.assertEqual(changed, [f".memory/backups/memory_governance_{version}.py", ".memory/upgrade.lock",
+                                   "scripts/memory_governance.py"])
+        self.assertEqual(after[".memory/upgrade.lock"], b"")
         self.assertEqual(after[f".memory/backups/memory_governance_{version}.py"], before["scripts/memory_governance.py"])
         # the current commands work on the older data, and the old records stay as they were
         self.assertIn("DOCTOR", self.cli("doctor", ok=None, cli=installed).stdout)

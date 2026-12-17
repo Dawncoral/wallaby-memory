@@ -28,7 +28,8 @@ TARGETS = {
     "agent_names": (GOV, MCP),
     "actor": (GOV, MCP),
     "document_fields": (GOV,),
-    "update_lock": (MCP, CLI),
+    "file_lock": (GOV, MCP, CLI),
+    "write_lock": (GOV, MCP),
     "release_checks": (MCP, CLI),
     "mcp_hot_reload": (MCP, FORGE),
 }

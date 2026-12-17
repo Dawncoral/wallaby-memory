@@ -35,7 +35,8 @@ class WriteOrderTests(unittest.TestCase):
         return r
 
     def test_a_split_and_a_write_at_once_keep_every_line(self):
-        (self.root / "LOG.md").write_text(log_text(["2026-10", "2026-11"]), encoding="utf-8")
+        # bytes, so Windows writes no CR: the split refuses a file with CR line endings
+        (self.root / "LOG.md").write_bytes(log_text(["2026-10", "2026-11"]).encode("utf-8"))
         writer = []
         layout = mg.volume_layout
 

@@ -5,7 +5,7 @@
 
 Zero dependencies. Python 3.9+. The scanner is read-only; only explicit init,
 impact --record, route --record, verify, contradiction mutations, map sync,
-rules sync, split, write, id take, events adopt, and doctor --record write
+rules sync, split, write, id take, key run, events adopt, and doctor --record write
 (.memory/findings.json: the findings and the day each was first seen).
 
 1.4.3 closes the loop between the registries and the memory files:
@@ -30,12 +30,14 @@ verify names the findings that are new since its receipt opened.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import fnmatch
 import hashlib
 import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -44,7 +46,7 @@ from collections import Counter, OrderedDict, defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-VERSION = "1.5.4"
+VERSION = "1.5.5"
 SKIP_DIRS = {
     ".git", ".hg", ".svn", ".credentials", ".memory", "node_modules",
     ".venv", "venv", "env", "__pycache__", ".pytest_cache", "dist",
@@ -127,7 +129,7 @@ _WRITE_ROOT = None   # main() sets it: every file this CLI writes must land unde
 
 def guard_write(path: Path):
     if _WRITE_ROOT is not None:
-        inside_root(_WRITE_ROOT, path)
+        require_inside_root(_WRITE_ROOT, path)
     return path
 
 
@@ -145,44 +147,96 @@ def atomic_json(path: Path, data):
             os.unlink(tmp)
 
 
-LOCK_STALE_SECONDS = 120
-WINDOWS = os.name == "nt"   # FileLock reads this; tests set it to try the other system
+# >>> file_lock v1 >>>  (source: extras/shared/file_lock.py | python3 extras/embed.py sync)
+import errno
+import stat
+from pathlib import Path
+
+WINDOWS = os.name == "nt"
+LOCK_WAIT = 10.0
+
+
+class LockError(RuntimeError):
+    pass
 
 
 class FileLock:
-    """One writer at a time on one machine. A lock older than two minutes belongs to a run that died, so it is removed."""
+    """One inode per resource. The kernel releases ownership on exit, even after a crash."""
 
-    def __init__(self, path: Path):
-        self.path = path
+    def __init__(self, path, wait=LOCK_WAIT, *, create=True):
+        self.path, self.wait, self.create = Path(path), wait, create
         self.fd = None
 
+    @staticmethod
+    def _lock(fd):
+        if os.name == "nt":
+            import msvcrt
+            # Byte zero may be past EOF. Each open starts at offset zero.
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
     def __enter__(self):
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        for _ in range(50):
+        if self.fd is not None:
+            raise LockError("lock already held")
+        if self.create:
+            self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if self.path.parent.is_symlink() or self.path.is_symlink():
+            raise LockError("refusing a linked lock or lock directory")
+        flags = os.O_RDWR | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        if self.create:
+            flags |= os.O_CREAT
+        deadline = time.monotonic() + self.wait
+        while True:
             try:
-                self.fd = os.open(str(self.path), os.O_CREAT | os.O_EXCL | os.O_RDWR)
-                return self
-            except FileExistsError:
-                try:
-                    if time.time() - self.path.stat().st_mtime > LOCK_STALE_SECONDS:
-                        self.path.unlink()
-                        continue
-                except OSError:
-                    pass
+                fd = os.open(str(self.path), flags, 0o600)
             except PermissionError:
-                # Windows refuses to create a lock file that another writer is still deleting: wait as for a held lock.
                 if not WINDOWS:
                     raise
+            else:
+                try:
+                    st = os.fstat(fd)
+                    if (not stat.S_ISREG(st.st_mode) or st.st_nlink != 1
+                            or not os.path.samestat(st, self.path.lstat())):
+                        raise LockError("expected a regular lock file")
+                    try:
+                        self._lock(fd)
+                    except OSError as exc:
+                        if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+                            raise
+                    else:
+                        self.fd = fd
+                        return self
+                finally:
+                    if self.fd is None:
+                        os.close(fd)
+            if time.monotonic() >= deadline:
+                raise LockError(f"could not acquire lock {self.path}; another writer may be active")
             time.sleep(0.1)
-        raise GovernanceError(f"could not acquire lock {self.path}; another writer may be active")
 
     def __exit__(self, *_):
-        if self.fd is not None:
-            os.close(self.fd)
-        try:
-            self.path.unlink()
-        except FileNotFoundError:
-            pass
+        fd, self.fd = self.fd, None
+        if fd is not None:
+            os.close(fd)  # Never unlink. A waiter may already have opened this very inode.
+# <<< file_lock v1 <<<
+
+
+# >>> write_lock v1 >>>  (source: extras/shared/write_lock.py | python3 extras/embed.py sync)
+def write_lock(root, wait=LOCK_WAIT):
+    """Uninitialized projects stay unchanged. CLI and MCP agree even with different TMPDIRs."""
+    root = Path(root).resolve()
+    folder = root / ".memory"
+    if folder.is_symlink():
+        raise LockError("refusing a linked memory directory")
+    if folder.is_dir():
+        return FileLock(folder / "write.lock", wait)
+    private = Path.home() / ".wallaby-memory"
+    if not private.is_absolute() or private.is_symlink():
+        raise LockError("expected a private lock directory")
+    key = hashlib.sha256(os.fsencode(os.path.normcase(str(root)))).hexdigest()
+    return FileLock(private / ("write-" + key + ".lock"), wait)
+# <<< write_lock v1 <<<
 
 
 def memory_dir(root: Path):
@@ -361,42 +415,56 @@ def version_tuple(version: str):
         raise GovernanceError(f"invalid version {version!r}; expected x.y.z")
 
 
+def _upgrade_path(root, path):
+    """Reject links before inspecting a version, making a backup or replacing a file."""
+    current = root
+    for part in path.relative_to(root).parts:
+        current = current / part
+        try:
+            st = current.lstat()
+        except FileNotFoundError:
+            break
+        if (stat.S_ISLNK(st.st_mode) or getattr(st, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+                or (current == path and (not stat.S_ISREG(st.st_mode) or st.st_nlink != 1))):
+            raise GovernanceError(f"upgrade refuses a link or special file: {current}")
+    return require_inside_root(root, path)
+
+
 def cmd_upgrade(args):
     root = Path(args.target).resolve()
-    target = root / "scripts" / "memory_governance.py"
-    source = Path(args.source).resolve() if args.source else Path(__file__).resolve()
+    target = _upgrade_path(root, root / "scripts" / "memory_governance.py")
+    source = Path(args.source).absolute() if args.source else Path(__file__).resolve()
+    if source.is_symlink() or not source.is_file():
+        raise GovernanceError("upgrade needs a regular source file, not a link")
     target_version = script_version(target)
     source_version = script_version(source)
     print(f"CURRENT {target_version} {target}")
     print(f"AVAILABLE {source_version} {source}")
-    if source.resolve() == target.resolve() or source.read_bytes() == target.read_bytes():
+    old, new = target.read_bytes(), source.read_bytes()
+    if source.resolve() == target.resolve() or new == old:
         print("Already current; no files changed.")
         return 0
     if version_tuple(source_version) < version_tuple(target_version):
         raise GovernanceError(f"refusing downgrade {target_version} -> {source_version}")
-    backup = memory_dir(root) / "backups" / f"memory_governance_{target_version}.py"
+    backup = _upgrade_path(root, memory_dir(root) / "backups" / f"memory_governance_{target_version}.py")
     print(f"BACKUP {backup}")
     if not args.apply:
         print(f"DRY RUN would replace only the CLI {target} -> {source_version}; memory data and all other files stay untouched.")
         print("Run with --apply to back up and replace the CLI, then verify it starts.")
         return 0
     with FileLock(memory_dir(root) / "upgrade.lock"):
-        backup.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(target, backup)
-        fd, tmp_name = tempfile.mkstemp(prefix="memory_governance.upgrade.", dir=str(target.parent))
+        if _upgrade_path(root, target).read_bytes() != old:
+            raise GovernanceError("the installed CLI changed during upgrade")
+        mode = target.stat().st_mode & 0o777
+        write_bytes_atomic(_upgrade_path(root, backup), old, mode)
+        write_text_atomic(_upgrade_path(root, target), new.decode("utf-8"), mode)
         try:
-            with os.fdopen(fd, "wb") as tmp:
-                tmp.write(source.read_bytes())
-            os.replace(tmp_name, target)
-        finally:
-            if os.path.exists(tmp_name):
-                os.unlink(tmp_name)
-        try:
-            result = subprocess.run([sys.executable, str(target), "--version"], text=True, capture_output=True)
+            result = subprocess.run([sys.executable, "-I", str(_upgrade_path(root, target)), "--version"],
+                                    text=True, capture_output=True, timeout=30)
             if result.returncode != 0 or result.stdout.strip() != source_version:
                 raise GovernanceError("new CLI failed the version check")
         except Exception as e:
-            shutil.copy2(backup, target)
+            write_bytes_atomic(_upgrade_path(root, target), old, mode)
             raise GovernanceError(f"upgrade failed; original CLI restored: {e}")
     print(f"UPGRADED {target_version} -> {source_version}; backup={backup}")
     print("Memory data, configs, receipts, and all other project files were not modified.")
@@ -1038,12 +1106,20 @@ def norm_path(p: str):
     return p
 
 
-def inside_root(root: Path, path: Path, what=None):
-    """Refuse a path whose real place (links followed) is not under the real project root. Returns the path."""
-    real_root = os.path.realpath(str(root))
-    real = os.path.realpath(str(path))
-    if os.path.commonpath([real_root, real]) != real_root:
-        raise GovernanceError(f"{what or path} is outside the project root ({real}); nothing was written")
+# >>> paths v1 >>>  (source: extras/shared/paths.py | python3 extras/embed.py sync)
+def is_inside_root(root, path):
+    """Compare resolved paths, including on systems where drives can differ."""
+    try:
+        Path(path).resolve().relative_to(Path(root).resolve())
+        return True
+    except (OSError, RuntimeError, ValueError):
+        return False
+# <<< paths v1 <<<
+
+
+def require_inside_root(root: Path, path: Path, what=None):
+    if not is_inside_root(root, path):
+        raise GovernanceError(f"{what or path} is outside the project root ({os.path.realpath(path)}); nothing was written")
     return path
 
 
@@ -1181,15 +1257,32 @@ def glob_hit(path: str, pattern: str):
     return len(ps) == len(qs) and all(fnmatch.fnmatchcase(a, b) for a, b in zip(ps, qs))
 
 
-def index_texts(root: Path):
+# >>> index_parts v1 >>>  (source: extras/shared/index_parts.py | python3 extras/embed.py sync)
+_INDEX_PART = re.compile(r"`(INDEX/[^`\s]+\.md)`")
+
+
+def index_part_refs(main):
+    """One hop, using the forward-slash references emitted by the splitter."""
+    return sorted({rel for rel in _INDEX_PART.findall(main)
+                   if "\\" not in rel and ".." not in rel.split("/")})
+# <<< index_parts v1 <<<
+
+
+def index_texts(root: Path, reader=None):
     """INDEX.md plus the parts it points to (`INDEX/<part>.md`), one hop."""
-    main = root / INDEX_NAME
-    if not main.is_file():
+    def read(rel):
+        if reader:
+            return reader(rel)
+        return read_text(root / rel) if (root / rel).is_file() else None
+
+    main = read(INDEX_NAME)
+    if main is None:
         return []
-    out = [(INDEX_NAME, read_text(main))]
-    for rel in sorted(set(re.findall(r"`(INDEX/[^`\s]+\.md)`", out[0][1]))):
-        if (root / rel).is_file():
-            out.append((rel, read_text(root / rel)))
+    out = [(INDEX_NAME, main)]
+    for rel in index_part_refs(main):
+        body = read(rel)
+        if body is not None:
+            out.append((rel, body))
     return out
 
 
@@ -1547,6 +1640,8 @@ def cmd_route(args):
 # ---------------------------------------------------------------------------
 
 def lookup(root: Path, registry: str, query="", status=None, limit=10, detail=False):
+    if registry == "docs":
+        return _lookup_documents(root, query, limit, detail)
     if registry == "goal":
         return _lookup_goals(root, query, limit, detail)
     rows = load_caps(root) if registry == "capability" else load_map(root)
@@ -1581,6 +1676,249 @@ def lookup(root: Path, registry: str, query="", status=None, limit=10, detail=Fa
     return result
 
 
+# Document reports live on the write that delivered the file. The index stays human-editable.
+# >>> document_fields v1 >>>  (source: extras/shared/document_fields.py | python3 extras/embed.py sync)
+# Shared by writers and history readers. Only regular, single files qualify.
+_DOC_TYPES = frozenset((".md", ".mdx", ".markdown", ".rst", ".txt", ".html", ".pdf", ".docx", ".pptx", ".xlsx", ".pages"))
+_DOC_SOURCES = ("reported", "reported_env", "host_env", "mcp_meta")
+_DOC_EVENT = "doc_generation"
+_MODEL_FIELDS = ("model", "model_source", "reasoning_effort", "effort_source")
+
+
+def generation_fields(model, source, effort):
+    return dict(model=model, model_source=source, reasoning_effort=effort, effort_source=source if effort else None)
+# <<< document_fields v1 <<<
+
+
+_DOC_LIMIT = 8 * 1024 * 1024
+# Same exclusions as memory_section. Also skip hidden paths and links at every level.
+
+
+
+def _doc_path(rel):
+    return (isinstance(rel, str) and 0 < len(rel) <= 300 and redact(rel) == rel
+            and Path(rel).suffix.lower() in _DOC_TYPES and not re.search(r'[\\:*?<>|#\x00-\x1f]', rel)
+            and all(p and not p.startswith(".") and not SECRET_NAME_RE.search(p) for p in rel.split("/")))
+
+
+@contextlib.contextmanager
+def _checked_document(root, rel, limit=None):
+    """Verify the path and the opened inode, and reject replacement, truncation or growth during a read."""
+    if rel != ".memory/events.jsonl" and not _doc_path(rel):
+        raise ValueError("unsafe document path")
+    path = root
+    for part in rel.split("/"):
+        path = path / part
+        st = path.lstat()
+        if stat.S_ISLNK(st.st_mode) or getattr(st, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            raise ValueError("linked document")
+    if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or (limit is not None and st.st_size > limit):
+        raise ValueError("invalid document type or size")
+    with require_inside_root(root, path).open("rb") as handle:
+        if not os.path.samestat(st, os.fstat(handle.fileno())):
+            raise ValueError("document changed before open")
+        yield handle
+        end = path.lstat()
+        if (not os.path.samestat(st, end) or st.st_mtime_ns != end.st_mtime_ns
+                or st.st_size != end.st_size or end.st_nlink != 1 or handle.tell() != st.st_size):
+            raise ValueError("document changed while reading")
+
+
+def _doc_bytes(root, rel, limit=_DOC_LIMIT):
+    try:
+        with _checked_document(root, rel, limit) as handle:
+            return handle.read(min(limit, os.fstat(handle.fileno()).st_size) + 1)
+    except (OSError, ValueError, GovernanceError):
+        return None
+
+
+def _doc_digest(root, rel):
+    data = _doc_bytes(root, rel)
+    return hashlib.sha256(data).hexdigest() if data is not None else None
+
+
+def _document_rows(root):
+    """Read the two standard index formats. Examples in comments and code blocks are not registrations."""
+    budget = _DOC_LIMIT
+
+    def read_part(rel):
+        nonlocal budget
+        data = _doc_bytes(root, rel, budget) if budget else None
+        if data is not None:
+            budget -= len(data)
+            return data.decode("utf-8", "replace")
+        return None
+
+    for name, body in index_texts(root, reader=read_part):
+        lines = body.splitlines()
+        hidden = _hidden_lines(lines)
+        for i, line in enumerate(lines):
+            if i in hidden:
+                continue
+            s = line.strip()
+            cells = s[2:].split("|", 1) if s.startswith("- ") else _cells(s)
+            if not cells:
+                continue
+            path = norm_path(clean(cells[0]))
+            if _doc_path(path):
+                yield dict(path=path, note=redact(clean(cells[1])) if len(cells) > 1 else "", file=name, line=i + 1)
+
+
+def _report_id(value, effort=False):
+    if not isinstance(value, str) or not 0 < len(value) <= (24 if effort else 80):
+        return None
+    pattern = (r"[a-zA-Z0-9][a-zA-Z0-9_-]*" if effort else
+               r"[a-zA-Z0-9][a-zA-Z0-9._+-]*(?:/[a-zA-Z0-9][a-zA-Z0-9._+-]*){0,2}")
+    if not re.fullmatch(pattern, value) or ".." in value or redact(value) != value:
+        return None
+    if value.lower() in ("default", "unknown", "null", "unavailable", "undefined", "auto") or (not effort and value.lower() == "none"):
+        return None
+    if re.search(r"(?:^|/)(?:sk[-_]|gh[pousr]_|github_pat_|xox[baprs]-|AKIA|AIza|eyJ[0-9a-z_-]{12})", value, re.I):
+        return None
+    if re.match(r"(?:Users|home|private|tmp|etc|var)/", value, re.I):
+        return None
+    return value
+
+
+def _document_reports(root, args, actor):
+    """Only files named on this delivery count. Never combine settings from different calls or sources."""
+    if os.environ.get("WALLABY_MEMORY_PROVENANCE") == "0":
+        return []
+    source = "reported"
+    if "model" in args or "reasoning_effort" in args:
+        model, effort = args.get("model"), args.get("reasoning_effort")
+        if args.get("_mcp_meta") is True:
+            source = "mcp_meta"
+    elif "WALLABY_MEMORY_MODEL" in os.environ:
+        source = "reported_env"
+        model = os.environ["WALLABY_MEMORY_MODEL"]
+        effort = os.environ.get("WALLABY_MEMORY_REASONING_EFFORT")
+    else:
+        host, prefix = _host_signal()
+        if not host or _agent_family(host) != _agent_family(resolve_actor(actor)):
+            return []
+        source = "host_env"
+        model = os.environ.get(prefix + "_CURRENT_MODEL_ID")
+        effort = os.environ.get(prefix + "_CURRENT_REASONING_EFFORT")
+    model, effort = _report_id(model), _report_id(effort, effort=True)
+    if not model:
+        return []
+    paths = dict.fromkeys(p for p in files_arg(args) if _doc_path(p) and p not in (LOG_NAME, INDEX_NAME, "NOW.md"))
+    if not paths:
+        return []
+    registered = {r["path"] for r in _document_rows(root)}
+    reports = []
+    for path in paths:
+        if path not in registered:
+            continue
+        data = _doc_bytes(root, path)
+        if data is not None:
+            reports.append(dict(path=path, sha256=hashlib.sha256(data).hexdigest(), **generation_fields(model, source, effort)))
+            if len(reports) == 10:
+                break
+    return reports
+
+
+_EVENT_LINE_LIMIT = 1024 * 1024  # a single event, including its line ending
+
+
+def _checked_events(handle):
+    prev, seq = "", 0
+    while True:
+        line = handle.readline(_EVENT_LINE_LIMIT + 1)
+        if not line:
+            return
+        if len(line) > _EVENT_LINE_LIMIT:
+            raise GovernanceError("Event line exceeds the size limit. Run events verify.")
+        raw = line.rstrip(b"\r\n")
+        if not raw.strip():
+            continue
+        seq += 1
+        try:
+            row = json.loads(raw)
+        except (ValueError, RecursionError):
+            raise GovernanceError("Invalid event log. Run events verify.")
+        if (not isinstance(row, dict) or type(row.get("seq")) is not int
+                or row["seq"] != seq or row.get("prev", "") != prev):
+            raise GovernanceError("Broken event chain. Run events verify.")
+        prev = hashlib.sha256(raw).hexdigest()[:16]
+        yield row
+
+
+def _history_reports(handle, paths):
+    """Project only checked fields. The caller's current model and identity are irrelevant."""
+    for row in _checked_events(handle):
+        if row.get("event") not in ("write.log", "write.close") or not isinstance(row.get(_DOC_EVENT), list):
+            continue
+        actor, ts, files = row.get("actor"), row.get("ts"), row.get("files")
+        if (not isinstance(actor, str) or not actor or resolve_actor(actor) != actor or not isinstance(files, list)
+                or not isinstance(ts, str) or not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d", ts)):
+            continue
+        for item in row[_DOC_EVENT][:10]:
+            if not isinstance(item, dict):
+                continue
+            path, digest, source = item.get("path"), item.get("sha256"), item.get("model_source")
+            if (not isinstance(path, str) or path not in paths or path not in files
+                    or not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest)
+                    or source not in _DOC_SOURCES):
+                continue
+            model = _report_id(item.get("model"))
+            if not model:
+                continue
+            effort = _report_id(item.get("reasoning_effort"), effort=True) if item.get("effort_source") == source else None
+            yield path, digest, dict(seq=row["seq"], ts=ts, actor=actor, sha256=digest,
+                                     **generation_fields(model, source, effort))
+
+
+def _document_history(root, paths):
+    """Keep the current revision and five others per requested document, even on a dense event stream."""
+    history = {p: {} for p in paths}
+    if not memory_dir(root).is_symlink() and not os.path.lexists(events_path(root)):
+        return history, None
+    pinned, evicted = {}, {p: set() for p in history}
+    try:
+        with _checked_document(root, ".memory/events.jsonl") as handle:
+            for path, digest, report in _history_reports(handle, history):
+                versions = history[path]
+                if digest in versions or digest in evicted[path]:
+                    continue  # first report wins; a retry of an evicted revision is not a new one
+                if len(versions) == 6:
+                    if path not in pinned:
+                        pinned[path] = _doc_digest(root, path)
+                    old = next(h for h in versions if h != pinned[path])
+                    evicted[path].add(old)
+                    del versions[old]
+                versions[digest] = report
+    except GovernanceError as exc:
+        return {}, str(exc)
+    except (OSError, ValueError):
+        return {}, "Event history unavailable. Check links and permissions."
+    return history, None
+
+
+def _lookup_documents(root, query, limit, detail):
+    terms = (query or "").casefold().split()
+    rows, total = [], 0
+    for row in _document_rows(root):
+        hay = (row["path"] + " " + row["note"]).casefold()
+        if all(word in hay for word in terms):
+            total += 1
+            if len(rows) < max(1, min(limit, 50)):
+                row["note"] = _clip(row["note"], detail)
+                rows.append(row)
+    history, warning = _document_history(root, [r["path"] for r in rows]) if rows else ({}, None)
+    for row in rows:
+        versions = history.get(row["path"], {})
+        digest = _doc_digest(root, row["path"]) if versions else None
+        row["generation"] = versions.get(digest)
+        if detail:
+            row["generation_history"] = [versions[h] for h in reversed(versions) if h != digest][:5]
+    result = OrderedDict(registry="docs", source=INDEX_NAME, query=query, status=None, total=total, rows=rows)
+    if warning:
+        result["history_warning"] = warning
+    return result
+
+
 def _lookup_goals(root: Path, query="", limit=10, detail=False):
     """Goals and values from MEMORY.md, each with how many NOW.md and LOG.md lines point to it."""
     result = OrderedDict(registry="goal", source=MEMORY_NAME, query=query, status=None, total=0, rows=[])
@@ -1609,8 +1947,21 @@ def cmd_lookup(args):
     if result.get("note"):
         print(result["note"])
         return 0
+    if result.get("history_warning"):
+        print(result["history_warning"])
     print(f"{result['source']}: {result['total']} row(s)" + (f", showing {len(result['rows'])}" if result["total"] > len(result["rows"]) else ""))
     for r in result["rows"]:
+        if args.registry == "docs":
+            print(f"  {r['path']} | {r['note']}  ({r['file']}:{r['line']})")
+            for label, reports in (("current", [r["generation"]]), ("earlier", r.get("generation_history", []))):
+                for report in reports:
+                    if not report:
+                        print("    current: no matching report")
+                        continue
+                    setting = report["reasoning_effort"] or "unknown"
+                    print(f"    {label} {report['sha256'][:12]}  {report['actor']}  {report['model']}  "
+                          f"effort={setting}  {report['model_source']}  event {report['seq']}")
+            continue
         print("  " + " | ".join(str(v) for k, v in r.items() if k != "line") + f"  (line {r['line']})")
     return 0
 
@@ -1623,7 +1974,7 @@ def cmd_lookup(args):
 # words a person chose: the same no-guess contract as lookup. A hint, never a block.
 
 HINT_FILE_BYTES = 64 * 1024
-_IDENT_RE = re.compile(r"[A-Za-z0-9_\-]+\.(?:py|sh|js|mjs|cjs|ts|json|ya?ml|sql|toml|plist)\b")
+_IDENT_RE = re.compile(r"[A-Za-z0-9_\-]+\.(?:py|sh|js|mjs|cjs|ts|json|ya?ml|sql|toml|plist)(?![A-Za-z0-9_])")
 _IDENT_COMMON = {"package.json", "config.json", "settings.json", "tsconfig.json", "setup.py", "main.py", "index.js",
                  "test.py", "__init__.py", "memory_governance.py"}
 
@@ -1816,7 +2167,68 @@ AUDIT_KINDS = ("missing", "ghost", "orphan", "stub", "volume")
 AUDIT_BASELINE = "audit_baseline.json"
 STUB_MARK = "<!-- pointer-stub -->"
 STUB_LINE_RE = re.compile(r"^> Moved to `([^`]+)` on (\d{4}-\d{2}-\d{2})\. This is a pointer only; do not write here\.$")
+# >>> memory_text v1 >>>  (source: extras/shared/memory_text.py | python3 extras/embed.py sync)
+LOG_HEADER = "# LOG.md — dated log\n\n> Append-only. Newest entry on top. One line per thing that happened.\n\n"
+PROPOSALS_HEADER = ("# PROPOSALS.md — trust-building queue\n\n> New durable facts wait here until a human (or an approving tool) moves them\n"
+                    "> into MEMORY.md. One dated, sourced line per proposal.\n\n")
+
+NOW_IN_FLIGHT = ("in flight", "进行中", "正在做")
+NOW_IDLE_DAYS = 30
+
 _HEADING = re.compile(r"^(#{1,6})[ \t]+(.+?)[ \t]*$")
+_FENCE = re.compile(r"^\s*(```|~~~)")
+
+CONTROL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+DATED_LINE = re.compile(r"^- \[(\d{4}-\d{2}-\d{2})\]\s+(.*)$")
+TOPIC_MARK = "<!-- split:body -->"
+
+
+def one_line(text, limit=500):
+    """One line of plain text: control characters (NUL among them) become spaces, runs of space become one."""
+    return " ".join(CONTROL_RE.sub(" ", str(text or "")).split())[:limit]
+
+
+def est_tokens(text):
+    cjk = len(re.findall("[\u3000-\u9fff\uac00-\ud7af]", text))
+    return cjk + (len(text) - cjk) // 4
+
+
+def _hidden_lines(lines):
+    """Indices of lines inside an HTML comment or a fenced code block: examples, not entries."""
+    out, fence, comment = set(), False, False
+    for i, ln in enumerate(lines):
+        s = ln.strip()
+        if comment:
+            out.add(i)
+            if "-->" in s:
+                comment = False
+            continue
+        if _FENCE.match(ln):
+            out.add(i)
+            fence = not fence
+            continue
+        if fence:
+            out.add(i)
+            continue
+        if s.startswith("<!--"):
+            out.add(i)
+            if "-->" not in s:
+                comment = True
+    return out
+
+
+def _headings(lines):
+    """(index, level, title) of every Markdown heading outside comments and fenced code."""
+    hidden = _hidden_lines(lines)
+    out = []
+    for i, ln in enumerate(lines):
+        if i in hidden:
+            continue
+        m = _HEADING.match(ln.rstrip("\r\n"))
+        if m:
+            out.append((i, len(m.group(1)), m.group(2).strip()))
+    return out
+# <<< memory_text v1 <<<
 
 
 def stub_problems(root: Path):
@@ -2238,7 +2650,7 @@ def converge_apply(root: Path, plan, actor=None):
         raise GovernanceError("no .memory/ here: run init first. apply keeps the replaced text in "
                               f".memory/{CONVERGE_DIR}/ so that undo can put it back")
     path = guard_write(root / CAPS_NAME)
-    with FileLock(config_path(root, "write.lock")):
+    with write_lock(root):
         level, reasons = converge_risk(root, plan)
         if level == "none":
             return None, reasons
@@ -2262,7 +2674,7 @@ def converge_undo(root: Path, cid: str, actor=None):
     if not keep.is_file() or not done:
         raise GovernanceError(f"{cid} is not a converge change recorded here")
     path = guard_write(root / CAPS_NAME)
-    with FileLock(config_path(root, "write.lock")):
+    with write_lock(root):
         if file_sha(path) != done[-1].get("sha256"):
             raise GovernanceError(f"{CAPS_NAME} changed after {cid}, so undo would lose that change. "
                                   f"The text from before {cid} is in .memory/{CONVERGE_DIR}/{cid}.md")
@@ -2305,7 +2717,15 @@ def cmd_converge(args):
     plan, fixes, findings = converge_plan(root)
     applied = None
     if args.out and plan:
-        out = guard_write(Path(args.out))
+        out = Path(args.out)
+        try:
+            guard_write(out)
+        except GovernanceError:
+            # 1.5.5: --out is read from the folder you run in, like any path on a command line. Run from outside the
+            # project with --target, plan.json lands outside it and is refused; say which path would work.
+            inside = os.path.relpath(str(root / out.name))
+            raise GovernanceError(f"--out {args.out} is outside the project root ({os.path.realpath(str(out))}); nothing "
+                                  f"was written. A relative --out is read from the folder you run in: use --out {inside}")
         write_text_atomic(out, json.dumps(plan, ensure_ascii=False, indent=2) + "\n")
     if args.apply and plan:
         applied, _ = converge_apply(root, plan, actor=args.actor)
@@ -2336,8 +2756,8 @@ NESTED_NAMES = {"AGENTS.md", "CLAUDE.md", "GEMINI.md", ".cursorrules"}
 SKILL_DIRS = (".claude/skills", ".agents/skills", "skills", ".github/skills")
 RULE_DIRS = ((".cursor/rules", (".mdc", ".md")), (".claude/rules", (".md",)), (".github/instructions", (".md",)))
 RULES_BASELINE = "rules_baseline.json"
-RULE_WORDS = re.compile(r"(红线|必须|禁止|严禁|务必|一律|绝不|不许|不得|\bmust\b|\bnever\b|\balways\b|\bdo not\b"
-                        r"|\bdon't\b|\brequired\b|\bforbidden\b)", re.I)
+RULE_WORDS = re.compile(r"(红线|必须|禁止|严禁|务必|一律|绝不|不许|不得|(?<![A-Za-z0-9_])(?:must|never|always|do not"
+                        r"|don't|required|forbidden)(?![A-Za-z0-9_]))", re.I)
 RULE_SPLIT = re.compile(r"[；;。|]")
 DUP_MIN_GRAMS = 6
 DUP_JACCARD = 0.85
@@ -2944,7 +3364,6 @@ TOC_END = "<!-- volumes:end -->"
 TOC_ROW_RE = re.compile(r"^> - `([^`]+)` · ([\d,]+) sections? · sha256 ([0-9a-f]{12})$")
 ORDER_WORDS = {"desc": "newest-first", "asc": "oldest-first"}
 VOLUME_THRESHOLD = 128 * 1024
-TOPIC_MARK = "<!-- split:body -->"
 MEMORY_SOFT_LINES = 150
 MEMORY_MAX_TOKENS = 8192
 INDEX_SOFT_ROWS = 300
@@ -3380,11 +3799,6 @@ def volume_auto(root: Path, today=None, threshold=None, dry_run=False):
     return out
 
 
-def est_tokens(text: str):
-    cjk = len(re.findall("[　-鿿가-힯]", text))
-    return cjk + (len(text) - cjk) // 4
-
-
 def heading_spans(text: str):
     """Each ATX heading outside code fences, with its span up to the next heading of the same or higher level."""
     heads, pos, fence = [], 0, False
@@ -3668,16 +4082,223 @@ def topic_rollback(root: Path, tx: str):
 # ---------------------------------------------------------------------------
 
 EVENTS_NAME = "events.jsonl"
-ACTOR_ENV = "WALLABY_MEMORY_ACTOR"
 TZ_ENV = "WALLABY_MEMORY_TZ_OFFSET"
+
+
+# >>> secret_patterns v1 >>>  (source: extras/shared/secret_patterns.py | python3 extras/embed.py sync)
+# Key shapes carry a left boundary, so words such as risk-assessment or task-scheduler stay as they are. Boundaries are
+# spelled out as ASCII letters and digits, not \b or \w: in Python those count Chinese characters as word characters,
+# so a key or an address written right after a Chinese word would slip past. Phone numbers, ID card numbers and bank
+# card numbers are not redacted; keep them out of memory files.
+_KEY = "[REDACTED_KEY]"
+# A value runs to the first space, comma, semicolon, quote, Chinese character or full-width punctuation mark, so
+# "password=example123，下周改" keeps "，下周改" and "密码：见 1Password" is left alone.
+_VALUE = r"""[^\s,;"'“”‘’　-〿㐀-鿿豈-﫿＀-￯]"""
+SECRET_RULES = [
+    ("private key block", re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|\Z)"), "[REDACTED_PRIVATE_KEY]"),
+    ("generic API key (sk-…)", re.compile(r"(?<![A-Za-z0-9])sk-[A-Za-z0-9_\-]{16,}"), _KEY),
+    ("Stripe key", re.compile(r"(?<![A-Za-z0-9])(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{16,}"), _KEY),
+    ("Stripe webhook secret", re.compile(r"(?<![A-Za-z0-9])whsec_[A-Za-z0-9]{16,}"), _KEY),
+    ("GitHub token", re.compile(r"(?<![A-Za-z0-9])(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})"), _KEY),
+    ("AWS access key", re.compile(r"(?<![A-Za-z0-9])(?:AKIA|ASIA)[0-9A-Z]{16}(?![A-Za-z0-9])"), _KEY),
+    ("Google API key", re.compile(r"(?<![A-Za-z0-9])AIza[0-9A-Za-z_\-]{30,}"), _KEY),
+    ("Slack token", re.compile(r"(?<![A-Za-z0-9])xox[abprs]-[A-Za-z0-9\-]{10,}"), _KEY),
+    ("Brevo key", re.compile(r"(?<![A-Za-z0-9])xkeysib-[A-Za-z0-9\-]{20,}"), _KEY),
+    ("Telegram bot token", re.compile(r"(?<![0-9])[0-9]{8,10}:AA[A-Za-z0-9_\-]{30,}"), _KEY),
+    ("bearer token", re.compile(r"Bearer\s+[A-Za-z0-9._~+/\-]{10,}=*"), "[REDACTED_TOKEN]"),
+    # name = value, name: value (a full-width colon too), "name": "value". A quoted value may hold spaces. Passwords and
+    # secrets of any length; tokens and API keys from 8 characters, so "price per token: $0.30" stays readable. The
+    # Chinese names: 密码 password, 口令 passphrase, 密钥 and 秘钥 secret key, 私钥 private key, 令牌 token.
+    ("password written out", re.compile(r"""(?i)((?:(?<![A-Za-z0-9])(?:password|passwd|pwd|secret|client[_-]?secret|secret[_-]?key)|密码|口令|密钥|秘钥|私钥)"""
+                r"""["'”]?\s*[:=：]\s*)("[^"\n]*"|'[^'\n]*'|“[^”\n]*”|""" + _VALUE + r"""+)"""),
+     r"\1[REDACTED]"),
+    ("token written out", re.compile(r"""(?i)((?:(?<![A-Za-z0-9])(?:api[_-]?key|apikey|access[_-]?token|auth[_-]?token|token)|令牌)"""
+                r"""["'”]?\s*[:=：]\s*)("[^"\n]{8,}"|'[^'\n]{8,}'|""" + _VALUE + r"""{8,})"""), r"\1[REDACTED]"),
+    # 是 and 为 both mean "is". Match a written-out value from 6 characters, so
+    # "密码为 8 位" ("8 characters long") stays.
+    ("password written out", re.compile(r"""((?:密码|口令|密钥|秘钥|私钥|令牌)\s*[是为]\s*)(""" + _VALUE + r"""{6,})"""), r"\1[REDACTED]"),
+]
+
+# These names identify credential files even in a project without a memory index.
+_CREDENTIAL_FILE = (r"\.credentials(?:/|$)|\.env(?:\.[^/]*)?$|\.(?:netrc|pgpass|npmrc|pypirc)$"
+                    r"|id_(?:rsa|dsa|ecdsa|ed25519)|[^/]*\.(?:pem|key|p12|pfx|jks|keystore|ppk)$")
+SECRET_PATH_RX = re.compile(r"(?:^|/)(?:" + _CREDENTIAL_FILE + r")", re.I)
+# Readers also avoid suggestive names. A file about token budgets is still readable.
+SECRET_NAME_RE = re.compile(
+    r"secret|credential|password|passwd|private[_-]?key|api[_-]?key|access[_-]?key"
+    r"|^(?:" + _CREDENTIAL_FILE + r")"
+    r"|(?:access|auth|bearer|refresh|github|gh|npm|pypi|hf|slack|bot)[_-]?tokens?\b", re.I)
+# <<< secret_patterns v1 <<<
+
+
+# >>> redaction v1 >>>  (source: extras/shared/redaction.py | python3 extras/embed.py sync)
+REDACT_RULES = [(rx, repl) for _, rx, repl in SECRET_RULES] + [
+    (re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"), "[REDACTED_EMAIL]"),
+    (re.compile(r"(?<![A-Za-z0-9_])\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}(?![A-Za-z0-9_])"), "[REDACTED_IP]"),
+    (re.compile(r"(?<![A-Za-z0-9_:])(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}(?![A-Za-z0-9_:])"), "[REDACTED_IP]"),
+    (re.compile(r"(?<![A-Za-z0-9_:])(?:[0-9A-Fa-f]{1,4}:){1,6}:(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4}){0,5})?"
+                r"(?![A-Za-z0-9_:])"), "[REDACTED_IP]"),
+    (re.compile(r"/(?:Users|home)/[^/\s]+/"), "~/"),
+    (re.compile(r"(?i)(?<![A-Za-z0-9_])[A-Z]:\\Users\\[^\\\s]+\\"), r"~\\"),
+]
+
+
+def redact(text):
+    text = str(text)
+    for rx, repl in REDACT_RULES:
+        text = rx.sub(repl, text)
+    return text
+# <<< redaction v1 <<<
+
+
+# >>> agent_names v1 >>>  (source: extras/shared/agent_names.py | python3 extras/embed.py sync)
+def _host_signals(env):
+    """Collect every host so conflicting evidence cannot disappear. Never record session IDs or use a caller-supplied prefix."""
+    found = {}
+    for key, brand in (("OPENCODE", "OpenCode"), ("CURSOR_AGENT", "Cursor")):
+        if env.get(key, "").lower() in ("1", "true"):
+            found[key.split("_")[0]] = brand
+    for key in env:
+        m = re.fullmatch(r"([A-Z][A-Z0-9_]{2,39})_(SESSION_ID|CONVERSATION_ID|AGENT_NAME|AI_SHELL_ID)", key)
+        if not m or not env[key].strip():
+            continue
+        prefix, field = m.groups()
+        brand = prefix.split("_", 1)[0]
+        if len(brand) < 3 or brand in {"SSH", "GPG", "USER", "SHELL", "TERMINAL"}:
+            continue
+        if field == "AGENT_NAME":
+            if not re.match(re.escape(brand) + r"(?:[-_. ]|$)", env[key], re.I):
+                continue
+        elif field != "AI_SHELL_ID" and prefix != "CODEBUDDY":
+            companion = "_CONVERSATION_ID" if field == "SESSION_ID" else "_SESSION_ID"
+            if not any(env.get(prefix + suffix) for suffix in (companion, "_THREAD_ID", "_CURRENT_MODEL_ID")):
+                continue
+        found.setdefault(prefix, "WorkBuddy" if prefix == "CODEBUDDY" else brand.capitalize())
+    return found
+
+
+def _host_signal(env=None):
+    """A model setting needs exactly one namespace, even when aliases have the same owner."""
+    found = _host_signals(os.environ if env is None else env)
+    if len(found) != 1:
+        return "", ""
+    prefix, name = next(iter(found.items()))
+    return name, prefix
+
+
+# Who is who, with nothing to set up. An agent says who it is in two places: the client name its MCP
+# client sends in `initialize`, and the environment of each command it starts. There AI_AGENT is the
+# shared name agents are converging on (github.com/vercel/detect-agent); some agents set only a
+# variable of their own, listed below. The log keeps one name per agent and the name that came in as
+# `via`. These names say who wrote; they grant nothing, since anything that starts a process can set
+# them. A client name or variable missing here is a one-line pull request.
+AGENT_ENV = "AI_AGENT"
+AGENT_ENV_MARKERS = (
+    ("claude", ("CLAUDECODE",)),
+    ("codex", ("CODEX_THREAD_ID", "CODEX_SANDBOX", "CODEX_CI")),
+    ("gemini", ("GEMINI_CLI",)),
+    ("cursor", ("CURSOR_AGENT",)),
+    ("kimi", ("KIMI_PLUGIN_ROOT",)),
+    ("opencode", ("OPENCODE_CLIENT", "OPENCODE")),
+    ("cline", ("CLINE_ACTIVE",)),
+    ("antigravity", ("ANTIGRAVITY_AGENT",)),
+    ("goose", ("GOOSE_PROVIDER",)),
+    ("augment", ("AUGMENT_AGENT",)),
+    ("junie", ("JUNIE_DATA",)),
+    ("openclaw", ("OPENCLAW_SHELL",)),
+)
+AGENT_ENV_NAMES = (AGENT_ENV,) + tuple(m for _, markers in AGENT_ENV_MARKERS for m in markers)
+KNOWN_AGENT_NAMES = OrderedDict([
+    ("claude-code", "claude"), ("claude_code", "claude"),
+    ("codex-mcp-client", "codex"), ("codex_cli", "codex"), ("codex-cli", "codex"),
+    ("gemini_cli", "gemini"), ("gemini-cli", "gemini"),
+    ("cursor-cli", "cursor"),
+    ("kimi-code", "kimi"),
+    ("open_code", "opencode"),
+    ("github-copilot", "copilot"), ("github-copilot-cli", "copilot"),
+    ("antigravity-client", "antigravity"),
+    ("dsh-mcp-client", "dsh"),
+])
+_AGENT_TAIL = re.compile(r"(@.*|_\d[\d.-]*_agent)$")   # devin@1, claude-code_2-1-347_agent
+_AGENT_FAMILIES = set(KNOWN_AGENT_NAMES.values()) | {agent for agent, _ in AGENT_ENV_MARKERS}
+
+
+def detect_agent(env=None):
+    """All inherited names and markers must identify a single family."""
+    return _detect(os.environ if env is None else env)[0]
+
+
+def _agent_candidates(env):
+    named = str(env.get(AGENT_ENV) or "").strip()
+    if (re.fullmatch(r"[A-Za-z][A-Za-z0-9_. -]{0,63}(?:@v?[0-9][A-Za-z0-9_.+-]*)?", named)
+            and len(named) <= 64 and named.lower() not in ("true", "false", "unknown", "none", "null", "agent", "cli")):
+        yield named, AGENT_ENV
+    for family, markers in AGENT_ENV_MARKERS:
+        if any(str(env.get(m) or "").strip().lower() not in ("", "0", "false", "off") for m in markers):
+            yield family, "host_env"
+    for name in _host_signals(env).values():
+        yield name, "host_env"
+
+
+def _agent_family(name):
+    key = agent_name(name).casefold()
+    return "workbuddy" if key == "codebuddy" else key
+
+
+def _detect(env):
+    found = {}
+    for name, source in _agent_candidates(env):
+        found.setdefault(_agent_family(name), (name, source))
+    return next(iter(found.values())) if len(found) == 1 else (None, None)
+
+
+def agent_name(name):
+    """One name per agent: a known client name, or an AI_AGENT value with a version on it, maps to the agent."""
+    if not name:
+        return name
+    low = str(name).lower()
+    key = _AGENT_TAIL.sub("", low) or low
+    if key in KNOWN_AGENT_NAMES:
+        return KNOWN_AGENT_NAMES[key]
+    if key in _AGENT_FAMILIES:
+        return key   # Codex, codex
+    return key if key != low else name
+# <<< agent_names v1 <<<
+
+
+# >>> actor v1 >>>  (source: extras/shared/actor.py | python3 extras/embed.py sync)
+ACTOR_ENV = "WALLABY_MEMORY_ACTOR"
 _ACTOR_BAD = re.compile(r"[^A-Za-z0-9_.:@/-]")
-_FENCE = re.compile(r"^\s*(```|~~~)")
+
+
+def actor_identity(value=None, *, client=None):
+    """Who writes, and how we know: --actor, $WALLABY_MEMORY_ACTOR, client name, then agreement across environment signals.
+    The generic log label cli is not an identity, and the operating-system user name is never used."""
+    if value:
+        raw, source = value, "argument"
+    elif os.environ.get(ACTOR_ENV):
+        raw, source = os.environ[ACTOR_ENV], ACTOR_ENV
+    elif client:
+        raw, source = client, "clientInfo"
+    else:
+        raw, source = _detect(os.environ)
+    raw = str(raw or "").strip()
+    if redact(raw) != raw or raw.startswith(("/", "\\")):
+        raw = ""
+    actor = _ACTOR_BAD.sub("", raw)[:64] or None
+    return {"actor": actor, "source": source if actor else None}
 
 
 def resolve_actor(value=None):
-    """--actor, else $WALLABY_MEMORY_ACTOR, else "cli". The operating-system user name is never used."""
-    raw = str(value or os.environ.get(ACTOR_ENV) or "").strip()
-    return _ACTOR_BAD.sub("", raw)[:64] or "cli"
+    """--actor, else $WALLABY_MEMORY_ACTOR, else the agent this command runs under (actor_identity), else "cli"."""
+    return actor_identity(value)["actor"] or "cli"
+
+
+def actor_fields(came_as):
+    """Use the same spelling for status and new events. Keep an alias only when it differs."""
+    name = agent_name(came_as)
+    return {"actor": name, **({"via": came_as} if name != came_as else {})}
+# <<< actor v1 <<<
 
 
 def events_path(root: Path):
@@ -3721,11 +4342,11 @@ def record_event(root: Path, event: str, actor=None, file=None, summary="", ref=
             except (KeyError, TypeError, ValueError):
                 raise GovernanceError(".memory/events.jsonl does not end with a valid event; run events verify")
             prev = sha256_text(last)[:16]
-        row = OrderedDict(seq=seq, ts=now_iso(), actor=resolve_actor(actor), event=event)
+        row = OrderedDict(seq=seq, ts=now_iso(), **actor_fields(resolve_actor(actor)), event=event)
         if file:
             row["file"] = norm_path(file)
             try:
-                sha = file_sha(inside_root(root, root / row["file"]))
+                sha = file_sha(require_inside_root(root, root / row["file"]))
             except GovernanceError:
                 sha = None
             if sha:
@@ -3748,7 +4369,7 @@ def record_files(root: Path, event: str, files, actor=None, ref=None, summary=""
     for i, rel in enumerate(files):
         try:
             row = record_event(root, event, actor=actor, file=rel, ref=ref, summary=summary, extra=extra if i == 0 else None)
-        except GovernanceError as e:
+        except (GovernanceError, LockError, OSError) as e:
             print(f"WARNING event not recorded for {rel}: {e}", file=sys.stderr)
             continue
         if row:
@@ -3821,8 +4442,42 @@ def events_lines(status):
     return out
 
 
+def events_who(root: Path, as_json=False):
+    """Each agent in the log under one name: how many events, first and last seen, the names it came in as.
+    Events written before a name was known here count under the agent too; the log itself is not rewritten."""
+    seen = OrderedDict()
+    for r in read_events(root):
+        if r.get("_bad") or not r.get("actor"):
+            continue
+        came_as = r.get("via") or r["actor"]
+        who = agent_name(r["actor"])
+        a = seen.setdefault(who, OrderedDict(agent=who, events=0, first=r.get("ts", ""), last="", came_as=OrderedDict()))
+        a["events"] += 1
+        a["last"] = r.get("ts", "")
+        a["came_as"][came_as] = a["came_as"].get(came_as, 0) + 1
+    agents = sorted(seen.values(), key=lambda a: -a["events"])
+    for a in agents:
+        a["came_as"] = dict(a["came_as"])
+    known = set(KNOWN_AGENT_NAMES) | set(KNOWN_AGENT_NAMES.values()) | {a for a, _ in AGENT_ENV_MARKERS} | {"cli", "mcp"}
+    unknown = [a["agent"] for a in agents if a["agent"].lower() not in known]
+    lines = []
+    for a in agents:
+        names = ", ".join(f"{n} {c}" for n, c in a["came_as"].items() if n != a["agent"])
+        lines.append(f"{a['agent']}  {a['events']} events  {a['first'][:10]} .. {a['last'][:10]}" + (f"  came as: {names}" if names else ""))
+    if unknown:
+        lines.append(f"NOTE not a known agent name: {', '.join(unknown)}. Each is counted as its own agent; "
+                     "if one is an agent above under another name, it is one line in KNOWN_AGENT_NAMES (pull requests welcome)")
+    _emit(OrderedDict(agents=agents, unknown=unknown), as_json, lines or ["No events yet."])
+    return 0
+
+
 def cmd_events(args):
     root = Path(args.target).resolve()
+    if args.action == "whoami":
+        identity = actor_identity(args.actor)
+        identity.update(actor_fields(identity["actor"]))
+        _emit(identity, args.json, [identity["actor"] or "No host identified"])
+        return 0
     if args.action == "verify":
         st = events_status(root)
         if args.json:
@@ -3845,11 +4500,14 @@ def cmd_events(args):
         _emit([{"seq": r["seq"], "file": r["file"]} for r in rows], args.json,
               [f"ADOPTED seq={r['seq']} {r['file']}" for r in rows] or ["Nothing to adopt: every logged file matches its last event."])
         return 0
+    if args.action == "who":
+        return events_who(root, args.json)
     rows = [r for r in read_events(root) if not r.get("_bad")]
     if args.since is not None:
         rows = [r for r in rows if r["seq"] > args.since]
     if args.actor:
-        rows = [r for r in rows if r.get("actor") == args.actor]
+        wanted = agent_name(_ACTOR_BAD.sub("", args.actor))
+        rows = [r for r in rows if agent_name(r.get("actor")) == wanted]
     if args.file:
         rows = [r for r in rows if r.get("file") == norm_path(args.file)]
     total, limit = len(rows), max(1, args.limit)
@@ -3880,30 +4538,6 @@ SERIES_RE = re.compile(r"^[A-Z]{1,4}$")
 ID_HOME_FILES = (MEMORY_NAME, "NOW.md", LOG_NAME, "PROPOSALS.md", "FAILURES.md")
 ID_HOME_CONFIG = ("receipts.jsonl", "contradictions.json", "premises.json")
 UNUSED_ID_DAYS = 7
-
-
-def _hidden_lines(lines):
-    """Indices of lines inside an HTML comment or a fenced code block: examples, not entries."""
-    out, fence, comment = set(), False, False
-    for i, ln in enumerate(lines):
-        s = ln.strip()
-        if comment:
-            out.add(i)
-            if "-->" in s:
-                comment = False
-            continue
-        if _FENCE.match(ln):
-            out.add(i)
-            fence = not fence
-            continue
-        if fence:
-            out.add(i)
-            continue
-        if s.startswith("<!--"):
-            out.add(i)
-            if "-->" not in s:
-                comment = True
-    return out
 
 
 def _visible_text(text: str):
@@ -4017,6 +4651,88 @@ def unused_ids(root: Path):
     return [ref for ref in old if ref not in blob]
 
 
+# 1.5.5: a new ID reaches a memory file only through the tool, with --take (take the next one now) or --id (one that
+# id take returned). An ID typed at the front of the text is refused unless the files already hold it, which makes it
+# a reference to an existing entry. Before, two agents that read the files and both wrote "the next number" wrote the
+# same ID, and a number someone had taken but not yet written could be typed by another agent first.
+HEAD_ID_RE = re.compile(r"^\s*([A-Z]{1,4})-(\d{1,9})(?![0-9])")
+ID_TEXT_FACES = ("log", "now", "close", "propose", "fact")
+
+
+def _known_series(root: Path):
+    return set(DEFAULT_SERIES) | set(load_ids(root)["series"])
+
+
+def id_written_in(root: Path, series: str, number: int):
+    """The first memory file that already holds this ID (comments and code blocks aside), else None."""
+    rx = re.compile(r"(?<![A-Za-z0-9-])" + re.escape(series) + r"-0*" + str(number) + r"(?![0-9])")
+    for p, markdown in id_home_files(root):
+        try:
+            text = p.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if rx.search(_visible_text(text) if markdown else text):
+            try:
+                return p.relative_to(root).as_posix()
+            except ValueError:
+                return p.name
+    return None
+
+
+def _taken(root: Path):
+    out = set()
+    for r in read_events(root):
+        m = r.get("event") == "id.take" and re.fullmatch(r"([A-Z]{1,4})-(\d{1,9})", str(r.get("ref") or ""))
+        if m:
+            out.add((m.group(1), int(m.group(2))))
+    return out
+
+
+def check_new_id(root: Path, face: str, a):
+    """The --id to write with, checked, or None. Refuses a new ID typed at the front of the text."""
+    given, take = str(a.get("id") or "").strip().upper(), a.get("take")
+    if given and face not in ID_TEXT_FACES:
+        raise GovernanceError(f"--id goes with {', '.join(ID_TEXT_FACES)}")
+    if not memory_dir(root).is_dir():
+        if given:
+            raise GovernanceError("--id needs .memory/ (run init): only an ID that id take returned can be used")
+        return None
+    if given and take:
+        raise GovernanceError("give --take or --id, not both")
+    taken, key = None, None
+    if given:
+        m = re.fullmatch(r"([A-Z]{1,4})-(\d{1,9})", given)
+        if not m:
+            raise GovernanceError("--id is an ID that id take returned, for example D-004")
+        key, taken = (m.group(1), int(m.group(2))), _taken(root)
+        if key not in taken:
+            raise GovernanceError(f"{given} was never taken; use --take {key[0]}, or run id take {key[0]} and pass the ID it returns")
+        where = id_written_in(root, *key)
+        if where:
+            raise GovernanceError(f"{given} is already written in {where}; use --take {key[0]} for a new one")
+    h = HEAD_ID_RE.match(one_line(a.get("text")) if face in ID_TEXT_FACES else "")
+    if h and h.group(1) in _known_series(root):
+        series, number, ident = h.group(1), int(h.group(2)), h.group(0).strip()
+        if not id_written_in(root, series, number):
+            if (series, number) == key or take:
+                raise GovernanceError(f"leave {ident} out of the text: {'--id' if key else '--take'} puts the ID in front")
+            if (series, number) in (taken if taken is not None else _taken(root)):
+                raise GovernanceError(f"{ident} was taken and is not written yet: pass it as --id {ident} and leave it out of the text")
+            raise GovernanceError(f"{ident} was never taken, so it may be another agent's next number. Leave it out of the "
+                                  f"text and add --take {series}: the tool takes the next free {series} ID and puts it in front")
+    return given or None
+
+
+def hand_typed_ids(root: Path):
+    """Per series with a counter, the highest ID written above it: typed by hand instead of taken."""
+    out = []
+    for s, cfg in load_ids(root)["series"].items():
+        high = highest_in_use(root, s)
+        if high >= int(cfg.get("next", 1)):
+            out.append(f"{s}-{high:0{int(cfg.get('width', 3))}d}")
+    return out
+
+
 def cmd_id(args):
     root = Path(args.target).resolve()
     if args.action == "take":
@@ -4040,73 +4756,135 @@ def cmd_id(args):
     repeated = Counter(r.get("receipt") for r in read_receipts(root) if r.get("type") == "impact")
     legacy = sorted(k for k, n in repeated.items() if k and n > 1)
     unused = unused_ids(root)
+    by_hand = hand_typed_ids(root)
     lines = [f"DUPLICATE {d}" for d in dupes]
     if legacy:
         lines.append(f"NOTE {len(legacy)} receipt ID(s) were issued more than once by 1.4.0 to 1.4.2 and stay as they are: "
                      + ", ".join(legacy[:5]) + "; new receipts start above them")
     if unused:
         lines.append(f"NOTE taken more than {UNUSED_ID_DAYS} days ago and not written anywhere: " + ", ".join(unused[:10]))
+    if by_hand:
+        lines.append("NOTE written above the counter, so typed by hand rather than taken (the next take skips past it): "
+                     + ", ".join(by_hand))
     lines.append("IDS OK" if not dupes else f"IDS FINDINGS {len(dupes)}")
-    _emit(OrderedDict(duplicates=dupes, repeated_receipts=legacy, unused=unused), args.json, lines)
+    _emit(OrderedDict(duplicates=dupes, repeated_receipts=legacy, unused=unused, typed_by_hand=by_hand), args.json, lines)
     return 1 if dupes else 0
+
+
+# ---------------------------------------------------------------------------
+# 1.5.5 · key: hand a key to one command without printing it, and record each use
+# ---------------------------------------------------------------------------
+# From the authors' own memory system, where a key is taken only through one command that records which key, who, and
+# what for. A key read by hand lands in the agent's transcript and from there in summaries and memory files. `key run`
+# puts it in one command's environment and records the use in .memory/events.jsonl, the purpose but never the value.
+# It is a record and a habit, not a lock: an agent that can read files can still open the folder. A lock is the agent's
+# own permission setting that denies reads of the folder.
+
+KEYS_DIR = ".credentials"      # the folder the scanners already skip and the health check keeps out of git
+KEYS_ENV = "WALLABY_MEMORY_KEYS"
+KEY_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def keys_dir(root: Path, given=None):
+    p = Path(str(given or os.environ.get(KEYS_ENV) or KEYS_DIR)).expanduser()
+    return p if p.is_absolute() else root / p
+
+
+def _shown(root: Path, path: Path):
+    try:
+        return path.resolve().relative_to(root.resolve()).as_posix()
+    except ValueError:
+        return redact(str(path))
+
+
+def key_env_name(name: str):
+    """openai.txt -> OPENAI, stripe-live.key -> STRIPE_LIVE."""
+    stem = name.rsplit(".", 1)[0] if "." in name.strip(".") else name
+    env = re.sub(r"[^A-Z0-9]+", "_", stem.upper()).strip("_") or "KEY"
+    return env if not env[0].isdigit() else "KEY_" + env
+
+
+def _would_commit(root: Path, path: Path):
+    """Why git would carry this file, or None: tracked already, or not ignored. None too where git cannot tell."""
+    rel = _shown(root, path)
+    if rel.startswith(("~", "/")) or re.match(r"^[A-Za-z]:", rel):
+        return None   # outside the project
+    try:
+        tracked = subprocess.run(["git", "-C", str(root), "ls-files", "--error-unmatch", "--", rel], capture_output=True)
+        ignored = subprocess.run(["git", "-C", str(root), "check-ignore", "-q", "--", rel], capture_output=True)
+    except OSError:
+        return None
+    if tracked.returncode == 0:
+        return f"{rel} is tracked by git: remove it with git rm --cached, ignore the folder, and replace the key"
+    if ignored.returncode == 1:
+        return f"{rel} is not ignored by git, so a commit could carry it: add {rel.split('/')[0]}/ to .gitignore first"
+    return None
+
+
+def cmd_key(args):
+    root = Path(args.target).resolve()
+    folder = keys_dir(root, args.dir)
+    if args.action == "list":
+        names = sorted(p.name for p in folder.iterdir() if p.is_file() and not p.name.startswith(".")) \
+            if folder.is_dir() else []
+        _emit(OrderedDict(folder=_shown(root, folder), names=names), args.json,
+              names or [f"No keys in {_shown(root, folder)}."])
+        return 0
+    if args.action == "log":
+        rows = [r for r in read_events(root) if r.get("event") == "key.use"][-max(1, args.limit):]
+        _emit(rows, args.json, [f"{r.get('ts')}  {r.get('ref')}  by {r.get('actor')}  for: {r.get('summary', '')}"
+                                + (f"  est: {r['est']}" if r.get("est") else "") for r in rows]
+              or ["No key has been used through key run yet."])
+        return 0
+    name = str(args.name or "")
+    command = list(getattr(args, "key_command", None) or [])
+    if not memory_dir(root).is_dir():
+        raise GovernanceError("key run needs .memory/ (run init): each use is recorded there before the command starts")
+    if not KEY_NAME_RE.match(name):
+        raise GovernanceError("key run needs the key's file name, for example: key run openai.txt --purpose \"price check\" "
+                              "-- python3 check.py")
+    purpose = redact(one_line(args.purpose, 200))
+    if not purpose:
+        raise GovernanceError("key run needs --purpose: what the key is for this time; the purpose is recorded, the key is not")
+    if not command:
+        raise GovernanceError("key run needs the command after --, for example: key run openai.txt --purpose \"price check\" "
+                              "-- python3 check.py")
+    var = args.env or key_env_name(name)
+    if not ENV_NAME_RE.match(var):
+        raise GovernanceError(f"--env {var!r} is not an environment variable name")
+    path = folder / name
+    if not path.is_file():
+        raise GovernanceError(f"no key named {name} in {_shown(root, folder)}; key list shows the names")
+    problem = _would_commit(root, path)
+    if problem:
+        raise GovernanceError(problem)
+    try:
+        value = path.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError) as e:
+        raise GovernanceError(f"cannot read {name}: {e.__class__.__name__}")
+    if not value:
+        raise GovernanceError(f"{name} is empty")
+    extra = OrderedDict(env=var, command=Path(command[0]).name)
+    est = redact(one_line(args.est, 40))
+    if est:
+        extra["est"] = est
+    record_event(root, "key.use", actor=args.actor, ref=name, summary=purpose, extra=extra)
+    try:
+        done = subprocess.run(command, env=dict(os.environ, **{var: value}))
+    except OSError as e:
+        raise GovernanceError(f"could not start {command[0]}: {e.strerror or e}")
+    return done.returncode if done.returncode >= 0 else 128 - done.returncode
 
 
 # ---------------------------------------------------------------------------
 # 1.4.3 · write: one checked way to add a line to a memory file
 # ---------------------------------------------------------------------------
 
-# Redaction, run on every line a write tool puts in a memory file. The same list sits in
-# extras/memory-governance/memory_governance.py and extras/memory-mcp/wallaby_memory_mcp.py; a test keeps them equal.
-# Key shapes carry a left boundary, so words such as risk-assessment or task-scheduler stay as they are.
-_KEY = "[REDACTED_KEY]"
-REDACT_RULES = [
-    (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)"), "[REDACTED_PRIVATE_KEY]"),
-    (re.compile(r"(?<![A-Za-z0-9])sk-[A-Za-z0-9_\-]{16,}"), _KEY),
-    (re.compile(r"(?<![A-Za-z0-9])(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{16,}"), _KEY),
-    (re.compile(r"(?<![A-Za-z0-9])whsec_[A-Za-z0-9]{16,}"), _KEY),
-    (re.compile(r"(?<![A-Za-z0-9])(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})"), _KEY),
-    (re.compile(r"(?<![A-Za-z0-9])(?:AKIA|ASIA)[0-9A-Z]{16}(?![A-Za-z0-9])"), _KEY),
-    (re.compile(r"(?<![A-Za-z0-9])AIza[0-9A-Za-z_\-]{30,}"), _KEY),
-    (re.compile(r"(?<![A-Za-z0-9])xox[abprs]-[A-Za-z0-9\-]{10,}"), _KEY),
-    (re.compile(r"(?<![A-Za-z0-9])xkeysib-[A-Za-z0-9\-]{20,}"), _KEY),
-    (re.compile(r"(?<![0-9])[0-9]{8,10}:AA[A-Za-z0-9_\-]{30,}"), _KEY),
-    (re.compile(r"Bearer\s+[A-Za-z0-9._~+/\-]{10,}=*"), "[REDACTED_TOKEN]"),
-    # name = value, name: value, "name": "value". A quoted value may hold spaces. Passwords and secrets of any length;
-    # tokens and API keys from 8 characters, so "price per token: $0.30" stays readable.
-    (re.compile(r"""(?i)(?<![A-Za-z0-9])((?:password|passwd|pwd|secret|client[_-]?secret|secret[_-]?key)["']?\s*[:=]\s*)"""
-                r"""("[^"\n]*"|'[^'\n]*'|[^\s,;]+)"""), r"\1[REDACTED]"),
-    (re.compile(r"""(?i)(?<![A-Za-z0-9])((?:api[_-]?key|apikey|access[_-]?token|auth[_-]?token|token)["']?\s*[:=]\s*)"""
-                r"""("[^"\n]{8,}"|'[^'\n]{8,}'|[^\s,;"']{8,})"""), r"\1[REDACTED]"),
-    (re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"), "[REDACTED_EMAIL]"),
-    (re.compile(r"\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b"), "[REDACTED_IP]"),
-    (re.compile(r"(?<![\w:])(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}(?![\w:])"), "[REDACTED_IP]"),
-    (re.compile(r"(?<![\w:])(?:[0-9A-Fa-f]{1,4}:){1,6}:(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4}){0,5})?(?![\w:])"), "[REDACTED_IP]"),
-    (re.compile(r"/(?:Users|home)/[^/\s]+/"), "~/"),
-    (re.compile(r"(?i)\b[A-Z]:\\Users\\[^\\\s]+\\"), r"~\\"),
-]
-DATED_LINE = re.compile(r"^- \[(\d{4}-\d{2}-\d{2})\]\s+(.*)$")
-LOG_HEADER = "# LOG.md — dated log\n\n> Append-only. Newest entry on top. One line per thing that happened.\n\n"
-PROPOSALS_HEADER = ("# PROPOSALS.md — trust-building queue\n\n> New durable facts wait here until a human (or an approving tool) moves them\n"
-                    "> into MEMORY.md. One dated, sourced line per proposal.\n\n")
 FAILURE_FIELDS = (("trigger", "Trigger"), ("observed", "Observed"), ("expected", "Expected"),
                   ("root_cause", "Root cause"), ("fix", "Fix"), ("check", "Regression check"))
 INDEX_HEAD_WORDS = ("file", "path", "文件", "路径")
 WRITE_FACES = ("log", "now", "close", "propose", "promote", "reject", "confirm", "fact", "index", "capability", "map", "failure")
-
-
-def redact(text):
-    text = str(text)
-    for rx, repl in REDACT_RULES:
-        text = rx.sub(repl, text)
-    return text
-
-
-CONTROL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
-
-
-def one_line(text, limit=500):
-    """One line of plain text: control characters (NUL among them) become spaces, runs of space become one."""
-    return " ".join(CONTROL_RE.sub(" ", str(text or "")).split())[:limit]
 
 
 def local_today(value=None):
@@ -4130,7 +4908,7 @@ class Edit:
         self.root, self.rel = root, norm_path(rel)
         if not self.rel or Path(self.rel).is_absolute() or re.match(r"^[A-Za-z]:", self.rel):
             raise GovernanceError(f"{rel!r}: give a path relative to the project root")
-        self.path = inside_root(root, root / self.rel, self.rel)
+        self.path = require_inside_root(root, root / self.rel, self.rel)
         self.existed = self.path.is_file()
         self.old_text = read_text(self.path) if self.existed else header
         self.nl = "\r\n" if "\r\n" in self.old_text else "\n"
@@ -4173,19 +4951,6 @@ class Edit:
 
     def report(self):
         return OrderedDict(file=self.rel, created=not self.existed, added=self.added, removed=self.removed)
-
-
-def _headings(lines):
-    """(index, level, title) of every Markdown heading outside comments and fenced code."""
-    hidden = _hidden_lines(lines)
-    out = []
-    for i, ln in enumerate(lines):
-        if i in hidden:
-            continue
-        m = _HEADING.match(ln.rstrip("\r\n"))
-        if m:
-            out.append((i, len(m.group(1)), m.group(2).strip()))
-    return out
 
 
 def _section_span(lines, head, level):
@@ -4299,6 +5064,100 @@ def _log_edit(root: Path, line: str, day: str, rel=LOG_NAME):
     return ed
 
 
+# 1.5.5, from the rule the authors' own memory system closes work by: a closed item needs evidence a person can check,
+# and the tool checks it when it writes, instead of a weekly scan guessing from the wording afterwards. Any one of these:
+# a link; the user's words in quotes; a path in the project that exists; an ID that FAILURES.md, MEMORY.md, or a
+# .memory/ register holds; a commit this repository has. "Looks done" is not evidence.
+_EV_URL = re.compile(r"https?://\S+")
+_EV_QUOTE = re.compile(r"[\"“「『]([^\"”」』\n]{2,})[\"”」』]")
+_EV_PATH = re.compile(r"`([^`\n]+)`|((?:[\w.-]+/)+[\w.-]+|[\w-]+\.[A-Za-z0-9]{1,8})")
+_EV_ID = re.compile(r"(?<![A-Za-z0-9])([A-Z]{1,3}-\d{1,5})(?![A-Za-z0-9])")
+_EV_HASH = re.compile(r"(?<![0-9A-Za-z])([0-9a-f]{7,40})(?![0-9A-Za-z])")
+
+
+def close_evidence(root: Path, pointer: str):
+    """What kind of checkable evidence the pointer holds ("link", "quote", "path", "id", "commit"), or None."""
+    p = (pointer or "").strip()
+    if not p:
+        return None
+    if _EV_URL.search(p):
+        return "link"
+    if _EV_QUOTE.search(p):
+        return "quote"
+    for m in _EV_PATH.finditer(p):
+        cand = (m.group(1) or m.group(2) or "").split("#")[0].strip()
+        cand = re.sub(r":\d+(?:-\d+)?$", "", cand)
+        if cand and not os.path.isabs(cand):
+            path = root / cand
+            try:
+                if path.exists() and require_inside_root(root, path):
+                    return "path"
+            except GovernanceError:
+                continue
+    ids = _EV_ID.findall(p)
+    if ids:
+        texts = []
+        for rel in (MEMORY_NAME, "FAILURES.md"):
+            try:
+                texts.append((root / rel).read_text(encoding="utf-8"))
+            except OSError:
+                pass
+        reg = root / ".memory"
+        for f in sorted(reg.glob("*.json")) if reg.is_dir() else []:
+            try:
+                texts.append(f.read_text(encoding="utf-8"))
+            except OSError:
+                pass
+        blob = "\n".join(texts)
+        if any(re.search(r"(?<![A-Za-z0-9])" + re.escape(i) + r"(?![0-9])", blob) for i in ids):
+            return "id"
+    for h in _EV_HASH.findall(p):
+        try:
+            r = subprocess.run(["git", "--no-optional-locks", "-C", str(root), "cat-file", "-e", h + "^{commit}"],
+                               capture_output=True, timeout=30)
+        except (OSError, subprocess.SubprocessError):
+            break
+        if r.returncode == 0:
+            return "commit"
+    return None
+
+
+NOW_RECENT = ("recently", "最近")
+# 1.5.5: NOW.md's header has always said that anything idle for 30 days leaves at the next update. Until now that was
+# left to the agent at closeout, so Recently touched only grew. `write now` and `write close` now drop its lines dated
+# more than NOW_IDLE_DAYS ago in the same write. Each is a signpost: close wrote its LOG.md entry, and git keeps the
+# rest. In flight is never trimmed: an open item leaves only by close, with evidence.
+def _drop_idle_recent(ed: "Edit", day: str):
+    """Remove Recently touched lines dated more than NOW_IDLE_DAYS before day, the date of the entry being written."""
+    twos = [h for h in _headings(ed.lines) if h[1] == 2 and h[2].lower().startswith(NOW_RECENT)]
+    if not twos:
+        return
+    head = twos[0][0]
+    cutoff = (datetime.strptime(day, "%Y-%m-%d") - timedelta(days=NOW_IDLE_DAYS)).strftime("%Y-%m-%d")
+    hidden = _hidden_lines(ed.lines)
+    idle = []
+    for i in range(head + 1, _section_span(ed.lines, head, 2)):
+        m = i not in hidden and ed.origin[i] is not None and DATED_LINE.match(ed.lines[i].strip())
+        if m and m.group(1) < cutoff:
+            idle.append(i)
+    for i in reversed(idle):   # bottom up, so the indices above stay put
+        ed.remove(i)
+    if idle:
+        ed.removed[-len(idle):] = ed.removed[-len(idle):][::-1]   # reported in file order
+
+
+def _now_title(root: Path, names, default):
+    """The text of NOW.md's first level-2 heading that holds one of names, else default."""
+    try:
+        lines = (root / "NOW.md").read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return default
+    for _i, level, title in _headings(lines):
+        if level == 2 and any(n in title.lower() for n in names):
+            return title
+    return default
+
+
 def _section_edit(root: Path, rel: str, line: str, section, default_section=None, create_section=False):
     """Add one dated line on top of a section of NOW.md, MEMORY.md, or a topic file."""
     ed = Edit(root, rel)
@@ -4392,22 +5251,30 @@ def _build(root: Path, face: str, a, day: str, ident):
             raise GovernanceError("now needs the item that moved")
         if not pointer:
             raise GovernanceError("now needs --pointer: where the detail lives (a path or a link)")
-        return [_section_edit(root, "NOW.md", f"- [{day}] {tag}{text}; details: {pointer}", a.get("section"),
-                              default_section="In flight", create_section=True)]
+        ed = _section_edit(root, "NOW.md", f"- [{day}] {tag}{text}; details: {pointer}", a.get("section"),
+                           default_section=_now_title(root, NOW_IN_FLIGHT, "In flight"), create_section=True)
+        _drop_idle_recent(ed, day)
+        return [ed]
     if face == "close":
         match = one_line(a.get("match"), 200).lower()
         if not match or not text:
             raise GovernanceError("close needs --match (words from the NOW.md line) and the text of what happened")
+        pointer = redact(one_line(a.get("pointer"), 200))
+        if not close_evidence(root, pointer):
+            raise GovernanceError(
+                "close needs evidence a person can check, in --pointer: a path in this project that exists, a commit in "
+                "this repository, a link, an ID from FAILURES.md or MEMORY.md, or the user's words in quotes"
+                + (f"; \"{pointer}\" is none of these" if pointer else ""))
         now = Edit(root, "NOW.md")
         if not now.existed:
             raise GovernanceError("NOW.md does not exist; install the memory files first (see PROMPT.md)")
-        head, end = _find_section(now.lines, a.get("section") or "In flight", "NOW.md")
+        head, end = _find_section(now.lines, a.get("section") or _now_title(root, NOW_IN_FLIGHT, "In flight"), "NOW.md")
         now.remove(_one_match(now, head + 1, end, match, "in flight"))
-        twos = [h for h in _headings(now.lines) if h[1] == 2 and h[2].lower().startswith("recently")]
+        twos = [h for h in _headings(now.lines) if h[1] == 2 and h[2].lower().startswith(NOW_RECENT)]
         if twos:
             h2 = twos[0][0]
             _add_entry(now, _content_start(now.lines, h2, _section_span(now.lines, h2, 2)), [f"- [{day}] {text} → LOG.md"])
-        pointer = redact(one_line(a.get("pointer"), 200))
+        _drop_idle_recent(now, day)
         return [_log_edit(root, f"- [{day}] {tag}{text}" + (f" — {pointer}" if pointer else ""), day), now]
     if face == "propose":
         source = redact(one_line(a.get("source"), 200))
@@ -4420,7 +5287,7 @@ def _build(root: Path, face: str, a, day: str, ident):
                 return f"already in {rel}: nothing added"
         origin = re.sub(r"[^A-Za-z0-9_.:-]", "", str(a.get("origin") or ""))[:64]
         ed = Edit(root, "PROPOSALS.md", header=PROPOSALS_HEADER)
-        ed.add(len(ed.lines), [f"- [{day}] {text} — source: {source} (proposed" + (f" · from {origin}" if origin else "") + ")"])
+        ed.add(len(ed.lines), [f"- [{day}] {tag}{text} — source: {source} (proposed" + (f" · from {origin}" if origin else "") + ")"])
         return [ed]
     if face in ("promote", "reject"):
         match = one_line(a.get("match"), 200).lower()
@@ -4586,16 +5453,19 @@ def write_entry(root: Path, face: str, a, actor=None, dry_run=False):
     day = local_today(a.get("date"))
     series = a.get("take") or ("F" if face == "failure" else None)
     result = OrderedDict(face=face, id=None, dry_run=bool(dry_run), files=[], events=[])
-    lock = FileLock(config_path(root, "write.lock")) if memory_dir(root).is_dir() else None
+    lock = None if dry_run else write_lock(root)
     if lock:
         lock.__enter__()
     try:
-        placeholder = f"{_series_name(series)}-?" if series else None
+        given = check_new_id(root, face, a)                      # inside the lock: no other write lands in between
+        placeholder = given or (f"{_series_name(series)}-?" if series else None)
         edits = _build(root, face, a, day, placeholder)          # every error surfaces before an ID is taken
         if isinstance(edits, str):
             result["skipped"] = edits
             return result
-        if series and not dry_run:
+        if given:
+            result["id"] = given
+        elif series and not dry_run:
             result["id"] = take_id(root, series, actor=actor, record=False)
             edits = _build(root, face, a, day, result["id"])
         elif series:
@@ -4605,6 +5475,7 @@ def write_entry(root: Path, face: str, a, actor=None, dry_run=False):
         result["files"] = [ed.report() for ed in edits]
         if dry_run:
             return result
+        reports = _document_reports(root, a, actor) if memory_dir(root).is_dir() and face in ("log", "close") and a.get("files") else []
         done = []
         try:
             for ed in edits:
@@ -4627,6 +5498,8 @@ def write_entry(root: Path, face: str, a, actor=None, dry_run=False):
         result["domains"] = doms
     if face in ("log", "now", "close") and files_arg(a):
         extra["files"] = files_arg(a)
+        if reports:
+            extra[_DOC_EVENT] = reports
     for i, ed in enumerate(edits):
         summary = ed.added[0]["text"] if ed.added else "removed: " + (ed.removed[0] if ed.removed else "")
         result["events"] += [r["seq"] for r in record_files(root, f"write.{face}", [ed.rel], actor=actor, ref=result["id"],
@@ -4685,8 +5558,8 @@ def cmd_write(args):
                 raise GovernanceError(f"batch line {n} ({face}): {e}; {len(results)} entry(ies) before it were written")
         _emit(results, args.json, [ln for r in results for ln in write_lines(r)] or ["Nothing to write."])
         return 0
-    keys = ("text", "source", "pointer", "match", "reason", "section", "file", "date", "take", "origin", "path", "update", "goal",
-            "domain", "files",
+    keys = ("text", "source", "pointer", "match", "reason", "section", "file", "date", "take", "id", "origin", "path", "update", "goal",
+            "domain", "files", "model", "reasoning_effort",
             "entry", "form", "triggers", "state", "call", "job", "keywords", "details", "area", "kind", "trigger",
             "observed", "expected", "root_cause", "fix", "check")
     a = {k: getattr(args, k) for k in keys if getattr(args, k, None) not in (None, "", False)}
@@ -4708,7 +5581,7 @@ def _emit(data, as_json, lines):
 def cmd_split(args):
     root = Path(args.target).resolve()
     if getattr(args, "file", None):
-        inside_root(root, root / norm_path(args.file), args.file)
+        require_inside_root(root, root / norm_path(args.file), args.file)
     if args.split_kind == "domain":
         return cmd_split_domain(args, root)
     today = parse_today(getattr(args, "today", None))
@@ -4789,7 +5662,7 @@ DOMAIN_RECENT = OrderedDict([("days", 14), ("max_lines", 15), ("summary_chars", 
 DOMAIN_DOC_LINES = 150          # past this, doctor says the doc is getting long (a lamp, not a failure)
 DOMAIN_NOW_LINES = 5
 CONTRACT_BEGIN, CONTRACT_END = "<!-- domain-contract:begin -->", "<!-- domain-contract:end -->"
-DOMAIN_TAG = re.compile(r"\s*·\s*domain:\s*(none|[a-z][a-z0-9_]*(?:\s*,\s*[a-z][a-z0-9_]*)*)\b")
+DOMAIN_TAG = re.compile(r"\s*·\s*domain:\s*(none|[a-z][a-z0-9_]*(?:\s*,\s*[a-z][a-z0-9_]*)*)(?![A-Za-z0-9_])")
 BOOKKEEPING = re.compile(r"^(?:LOG\.md|NOW\.md|LOG/\d{4}-\d{2}\.md)$")   # the agent's own log and status lines
 CENTRAL_FILES = {MEMORY_NAME, INDEX_NAME, MAP_NAME, CAPS_NAME, "PROPOSALS.md", "FAILURES.md", "PROFILE.md"} | set(RESIDENT_FILES)
 _BARE_PATH = re.compile(r"(?:^|(?<=[\s(\[]))([^\s`'\"()<>\[\]{},;]+/[^\s`'\"()<>\[\]{},;]*)")
@@ -5372,7 +6245,7 @@ def cmd_domain(args):
 # `lookup --registry goal` lists them with the lines that point to each; `audit` and `doctor` flag a pointer to a goal that is not there.
 
 GOAL_LINE = re.compile(r"^- (?:\[\d{4}-\d{2}-\d{2}\]\s+)?\**([GV]\d{1,3})\**\s+·\s+(.+)$")
-GOAL_REF = re.compile(r"(?<![A-Za-z0-9])goal:\s*([GV]\d{1,3})\b")
+GOAL_REF = re.compile(r"(?<![A-Za-z0-9])goal[:：]\s*([GV]\d{1,3})(?![A-Za-z0-9_])")
 
 
 def goals_adopted(root: Path):
@@ -5610,9 +6483,9 @@ _H_CHAIN = re.compile(r"([^\"“「」”\n。]{0,8}?)[\"“「]([^\"”」\n]{2
 _H_CHAIN_STOP = re.compile(r"answer|asked|question|suggest|propos|答|问|建议|提议", re.I)
 _H_CJK = re.compile(r"[㐀-鿿]")
 HARVEST_SIGNALS = {
-    "rule": r"\b(always|never|every time|from now on|by default|in general)\b|以后|一律|每次|永远|默认|原则|一定要|必须|不能|别再|不要再",
-    "correction": r"\b(wrong|not what|that's not|stop|don't|instead|too (much|many|slow|long))\b|不对|错了|不是这样|重做|不够|没必要|多余|不该",
-    "standard": r"\b(should|must|need to|prefer|rather|keep it|make sure)\b|应该|需要|希望|尽量|优先|简单|清楚|成本|速度",
+    "rule": r"(?<![A-Za-z0-9_])(always|never|every time|from now on|by default|in general)(?![A-Za-z0-9_])|以后|一律|每次|永远|默认|原则|一定要|必须|不能|别再|不要再",
+    "correction": r"(?<![A-Za-z0-9_])(wrong|not what|that's not|stop|don't|instead|too (much|many|slow|long))(?![A-Za-z0-9_])|不对|错了|不是这样|重做|不够|没必要|多余|不该",
+    "standard": r"(?<![A-Za-z0-9_])(should|must|need to|prefer|rather|keep it|make sure)(?![A-Za-z0-9_])|应该|需要|希望|尽量|优先|简单|清楚|成本|速度",
 }
 
 
@@ -5626,10 +6499,17 @@ def _h_flat(text):
 
 def _h_known(quote, blob):
     """True when a handled record already holds the quote: all of it, or its first 40 characters
-    when it is longer, as whole words. A short reply such as "ok" does not match inside "Look"."""
+    when it is longer. An end of the quote that is a letter or a digit must not run on into another word, so a short
+    reply such as "ok" does not match inside "Look". 1.5.5: Chinese has no spaces between words, so a Chinese end
+    needs no boundary; 1.5.4 used \\w, which counts Chinese characters, and missed 回答要简短 inside
+    用户希望回答要简短 ("the user wants short answers")."""
     q = _h_flat(quote)
-    end = r"(?!\w)" if len(q) <= 40 else ""
-    return bool(q) and re.search(r"(?<!\w)" + re.escape(q[:40]) + end, blob) is not None
+    if not q:
+        return False
+    head = q[:40]
+    left = r"(?<![A-Za-z0-9_])" if re.match(r"[A-Za-z0-9_]", head) else ""
+    right = r"(?![A-Za-z0-9_])" if len(q) <= 40 and re.search(r"[A-Za-z0-9_]$", head) else ""
+    return re.search(left + re.escape(head) + right, blob) is not None
 
 
 def _h_quotes(text, speakers):
@@ -5755,7 +6635,7 @@ def cmd_harvest(args):
 # Help that an agent can act on without reading this file: three groups, and one copyable example per command.
 _RUN = "python3 scripts/memory_governance.py"
 HELP_GROUPS = """commands by how often you need them:
-  daily       write, id, route, verify, lookup, hints, doctor
+  daily       write, id, key, route, verify, lookup, hints, doctor
   now & then  profile, split, domain, map, rules, upgrade, init, events, audit, converge
   advanced    premise, contradict, impact (older form of route --terms --record)
 every command takes --help, which ends with an example you can copy."""
@@ -5777,15 +6657,16 @@ HELP_EXAMPLES = {
     "map": f"{_RUN} map sync",
     "rules": f"{_RUN} rules sync --check",
     "split": f"{_RUN} split volume plan --file LOG.md",
-    "events": f"{_RUN} events list",
+    "events": f"{_RUN} events list   |   {_RUN} events who",
     "domain": f"{_RUN} domain of --paths apps/web/app.js --recent   |   {_RUN} split domain propose",
     "id": f"{_RUN} id take D",
+    "key": f'{_RUN} key run openai.txt --env OPENAI_API_KEY --purpose "price check" -- python3 check.py',
     "write": f'{_RUN} write log "Shipped the pricing page" --source \'user: "ship it"\'',
 }
 WRITE_EXAMPLES = {
     "log": f'{_RUN} write log "Shipped the pricing page" --source \'user: "ship it today"\' --goal G1 --domain web',
     "now": f'{_RUN} write now "Pricing page rewrite" --pointer docs/pricing.md',
-    "close": f'{_RUN} write close "Pricing page shipped" --match "pricing page"',
+    "close": f'{_RUN} write close "Pricing page shipped" --match "pricing page" --pointer docs/pricing.md',
     "propose": f'{_RUN} write propose "Quote prices in USD" --source \'user: "always USD"\' --origin harvest',
     "promote": f'{_RUN} write promote --match "prices in usd" --section Active',
     "reject": f'{_RUN} write reject --match "prices in usd" --reason "one-off"',
@@ -5857,9 +6738,9 @@ def build_parser():
     prof.add_argument("--advance", action="store_true", help="harvest: after listing, move the cursor to today")
     prof.add_argument("--actor", help=f"who is asking; defaults to ${ACTOR_ENV}, then cli")
     prof.add_argument("--json", action="store_true")
-    lookup_p = sub.add_parser("lookup", help="read rows from CAPABILITIES.md or MAP.md")
-    lookup_p.add_argument("--registry", choices=["capability", "map", "goal"], required=True,
-                          help="capability (CAPABILITIES.md), map (MAP.md), or goal (the Goals section of MEMORY.md)")
+    lookup_p = sub.add_parser("lookup", help="look up capabilities, components, goals or documents")
+    lookup_p.add_argument("--registry", choices=["capability", "map", "goal", "docs"], required=True,
+                          help="capability (CAPABILITIES.md), map (MAP.md), goal (MEMORY.md) or docs (INDEX.md)")
     lookup_p.add_argument("--query", default="", help="words that must all appear in a row")
     lookup_p.add_argument("--status", help="capability state, e.g. active")
     lookup_p.add_argument("--limit", type=int, default=10)
@@ -5939,10 +6820,10 @@ def build_parser():
     dom_p.add_argument("--limit", type=int, help="recent: how many lines; default from the registry (15)")
     dom_p.add_argument("--today", help="YYYY-MM-DD; defaults to today")
     dom_p.add_argument("--json", action="store_true")
-    events = sub.add_parser("events", help="the log of what the CLI wrote: list, verify, adopt")
-    events.add_argument("action", choices=["list", "verify", "adopt"], nargs="?", default="list")
+    events = sub.add_parser("events", help="the log of what the CLI wrote: list, verify, adopt, who wrote, whoami")
+    events.add_argument("action", choices=["list", "verify", "adopt", "who", "whoami"], nargs="?", default="list")
     events.add_argument("--since", type=int, help="list events after this seq, oldest first")
-    events.add_argument("--actor", help="list: only this actor; adopt: who records the change")
+    events.add_argument("--actor", help="list: only this agent, under any name it came in as; adopt: who records the change")
     events.add_argument("--file", help="list: only events for this file")
     events.add_argument("--limit", type=int, default=20)
     events.add_argument("--note", help="adopt: why the file changed outside the write command")
@@ -5953,6 +6834,16 @@ def build_parser():
     ids.add_argument("--note", help="take: what the ID is for")
     ids.add_argument("--actor", help=f"who is asking; defaults to ${ACTOR_ENV}, then cli")
     ids.add_argument("--json", action="store_true")
+    key = sub.add_parser("key", help="hand a key to one command without printing it; each use is recorded")
+    key.add_argument("action", choices=["run", "list", "log"])
+    key.add_argument("name", nargs="?", help=f"run: the key's file name in {KEYS_DIR}/")
+    key.add_argument("--purpose", help="run: what the key is for this time (required); recorded, the key is not")
+    key.add_argument("--env", help="run: the variable that carries the key; default: the file name, e.g. OPENAI for openai.txt")
+    key.add_argument("--est", help="run: the expected cost, e.g. $0.01; recorded with the use")
+    key.add_argument("--dir", help=f"where the keys are; default: ${KEYS_ENV}, then {KEYS_DIR}/ in the project")
+    key.add_argument("--limit", type=int, default=10, help="log: how many recent uses")
+    key.add_argument("--actor", help=f"who is asking; defaults to ${ACTOR_ENV}, then cli")
+    key.add_argument("--json", action="store_true")
     write = sub.add_parser("write", help="add one checked line to a memory file; existing lines are never rewritten")
     faces = write.add_subparsers(dest="face", required=True)
 
@@ -5967,27 +6858,31 @@ def build_parser():
                 fp.add_argument(flag, action="store_true", help=opt_help)
             else:
                 fp.add_argument(flag, help=opt_help)
-        fp.add_argument("--actor", help=f"who is asking; defaults to ${ACTOR_ENV}, then cli")
+        fp.add_argument("--actor", help=f"who is asking (otherwise ${ACTOR_ENV}, matching environment signals or cli)")
         fp.add_argument("--dry-run", action="store_true", help="show the line and where it would go; write nothing")
         fp.add_argument("--json", action="store_true")
         return fp
 
     day, take = "YYYY-MM-DD; defaults to today", "take the next ID of this series and put it in front, e.g. D"
+    ident = "put an ID that id take returned in front, e.g. D-004; a new ID typed into the text is refused"
     goal = "the goal or value this serves, e.g. G1 (must be listed under Goals in MEMORY.md)"
     dom = "the domain this belongs to, e.g. growth; several: a,b; none of them: none (asked for only when the project has domains)"
     files = "the files the work changed, comma-separated; they also decide the domain when --domain is not given"
+    generation = dict(model="model reported for the documents in --files",
+                      reasoning_effort="reasoning setting for that model on this call")
     face("log", "LOG.md: one dated line on top of its month", text="what happened",
          source='a pointer, or who says so; the user\'s exact words as user: "..." (add (answering "...") when they picked your option)',
-         date=day, take=take, goal=goal, domain=dom, files=files)
+         date=day, take=take, id=ident, goal=goal, domain=dom, files=files, **generation)
     face("now", "NOW.md: one dated line under In flight", text="the item that moved",
-         pointer="where the detail lives (required)", section="a heading other than In flight", date=day, take=take, goal=goal,
-         domain=dom, files=files)
+         pointer="where the detail lives (required)", section="a heading other than In flight", date=day, take=take, id=ident,
+         goal=goal, domain=dom, files=files)
     face("close", "finish tracked work in one action: the NOW.md line leaves, LOG.md gets the entry", text="what happened",
-         match="words from the NOW.md line (required)", pointer="where the detail lives", date=day, take=take, goal=goal,
-         domain=dom, files=files)
+         match="words from the NOW.md line (required)",
+         pointer="the evidence (required): a path, a commit, a link, an ID, or the user's words in quotes",
+         date=day, take=take, id=ident, goal=goal, domain=dom, files=files, **generation)
     face("propose", "PROPOSALS.md: queue a fact for a person to approve", text="the fact",
          source='where it comes from (required); the user\'s exact words as user: "..."',
-         origin="the work that produced it, e.g. a task id, or harvest", date=day)
+         origin="the work that produced it, e.g. a task id, or harvest", date=day, take=take, id=ident)
     face("promote", "move one approved proposal from PROPOSALS.md into MEMORY.md",
          match="words from the proposal (required)", section="the MEMORY.md heading to put it under",
          file="a MEMORY/ topic file instead of MEMORY.md")
@@ -5997,7 +6892,7 @@ def build_parser():
          match="words from the line (required)", file="another file than PROFILE.md", source="the user's words", date=day)
     face("fact", "MEMORY.md: one dated, sourced line", text="the fact",
          source='where it comes from (required); the user\'s exact words as user: "..."',
-         section="the heading to put it under", file="a MEMORY/ topic file instead of MEMORY.md", date=day, take=take)
+         section="the heading to put it under", file="a MEMORY/ topic file instead of MEMORY.md", date=day, take=take, id=ident)
     face("index", "INDEX.md: register a file", text="what the file is, in a few words", path="the file (required)",
          section="the heading whose table gets the row", update="replace the note of a file that is already registered")
     face("capability", "CAPABILITIES.md: register a script, skill, template, or job", text="its name",
@@ -6026,14 +6921,27 @@ def build_parser():
     return p
 
 
+def _split_key_command(argv):
+    """(arguments for argparse, the command after --) for key run; argparse cannot take a free command after options."""
+    i = 0
+    while i < len(argv) and argv[i].startswith("-") and argv[i] != "--":
+        i += 2 if argv[i] == "--target" else 1
+    if i < len(argv) and argv[i] == "key" and "--" in argv[i:]:
+        cut = argv.index("--", i)
+        return argv[:cut], argv[cut + 1:]
+    return argv, None
+
+
 def main(argv=None):
     global _WRITE_ROOT
+    argv, key_command = _split_key_command(list(sys.argv[1:] if argv is None else argv))
     args = build_parser().parse_args(argv)
+    args.key_command = key_command
     target = getattr(args, "target", None)
     _WRITE_ROOT = Path(target).resolve() if target else None
     try:
         return _dispatch(args)
-    except GovernanceError as e:
+    except (GovernanceError, LockError, OSError) as e:
         print(f"ERROR {e}", file=sys.stderr)
         return 2
     finally:
@@ -6044,7 +6952,7 @@ def _dispatch(args):
     if _WRITE_ROOT is not None:
         for name in (".memory", "scripts"):   # every write lands under one of these or in a checked Edit
             if (_WRITE_ROOT / name).is_symlink():
-                inside_root(_WRITE_ROOT, _WRITE_ROOT / name, name + "/")
+                require_inside_root(_WRITE_ROOT, _WRITE_ROOT / name, name + "/")
     if args.command == "init":
         return cmd_init(args)
     if args.command == "impact":
@@ -6087,6 +6995,8 @@ def _dispatch(args):
         return cmd_domain(args)
     if args.command == "id":
         return cmd_id(args)
+    if args.command == "key":
+        return cmd_key(args)
     if args.command == "write":
         return cmd_write(args)
     return 2

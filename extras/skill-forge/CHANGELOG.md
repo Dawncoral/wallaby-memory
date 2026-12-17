@@ -1,5 +1,9 @@
 # Changelog — Skill Forge
 
+## 1.1.1 — 2026-12-17
+
+- Ledger redaction reads Chinese text. A full-width colon and the Chinese words for password, passphrase, secret key, private key, and token count as a name, and the value stops at Chinese punctuation, so the rest of the sentence stays. An IPv4 address written right after a Chinese word is redacted too: the boundary is now ASCII letters and digits, not `\b`, which treats Chinese characters as word characters.
+
 ## 1.1.0 — 2026-10-30
 
 - Add `core` as the default generated-skill form and `core-shell` as a lean form that still keeps executable steps, concrete red lines, and key completion criteria. Keep `single`, `layered`, `shell`, full mode, and combo's pointer-only shell behavior.

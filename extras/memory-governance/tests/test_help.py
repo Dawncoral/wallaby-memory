@@ -37,7 +37,7 @@ class HelpTests(unittest.TestCase):
             for argv in examples(text):
                 with self.subTest(argv=argv):
                     try:
-                        p.parse_args(argv)
+                        p.parse_args(mg._split_key_command(argv)[0])   # main() takes key run's command off first
                     except SystemExit as e:
                         self.fail(f"example does not parse: {argv} (exit {e.code})")
 

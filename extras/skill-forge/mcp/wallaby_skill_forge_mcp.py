@@ -39,9 +39,10 @@ import json
 import os
 import re
 import sys
+import time
 
 SERVER_NAME = "wallaby-skill-forge-mcp"
-SERVER_VERSION = "1.1.0"
+SERVER_VERSION = "1.1.1"
 TEMPLATE_VERSION = "1.1.0"  # protocol version; carried in every tool response to detect stale copies
 
 LEDGER_DIR = os.path.expanduser("~/.skill-forge")
@@ -105,23 +106,83 @@ def stakes_scan(text, domain="auto"):
     return hits
 
 
-# ── Ledger redaction (applied before every write) ──────────────────────────
-# Keys/tokens/emails/full IPv4/home-dir usernames. IPv4 must require all four
-# octets, or it misfires on identifier fragments like "F-151".
-REDACT_RULES = [
-    (re.compile(r"sk-[A-Za-z0-9_\-]{16,}"), "[REDACTED_KEY]"),
-    (re.compile(r"Bearer\s+[A-Za-z0-9._\-]{10,}"), "[REDACTED_TOKEN]"),
-    (re.compile(r"(?i)(token|apikey|api_key|secret|password)\s*[:=]\s*\S+"), r"\1=[REDACTED]"),
+# >>> secret_patterns v1 >>>  (source: extras/shared/secret_patterns.py | python3 extras/embed.py sync)
+# Key shapes carry a left boundary, so words such as risk-assessment or task-scheduler stay as they are. Boundaries are
+# spelled out as ASCII letters and digits, not \b or \w: in Python those count Chinese characters as word characters,
+# so a key or an address written right after a Chinese word would slip past. Phone numbers, ID card numbers and bank
+# card numbers are not redacted; keep them out of memory files.
+_KEY = "[REDACTED_KEY]"
+# A value runs to the first space, comma, semicolon, quote, Chinese character or full-width punctuation mark, so
+# "password=example123，下周改" keeps "，下周改" and "密码：见 1Password" is left alone.
+_VALUE = r"""[^\s,;"'“”‘’　-〿㐀-鿿豈-﫿＀-￯]"""
+SECRET_RULES = [
+    ("private key block", re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|\Z)"), "[REDACTED_PRIVATE_KEY]"),
+    ("generic API key (sk-…)", re.compile(r"(?<![A-Za-z0-9])sk-[A-Za-z0-9_\-]{16,}"), _KEY),
+    ("Stripe key", re.compile(r"(?<![A-Za-z0-9])(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{16,}"), _KEY),
+    ("Stripe webhook secret", re.compile(r"(?<![A-Za-z0-9])whsec_[A-Za-z0-9]{16,}"), _KEY),
+    ("GitHub token", re.compile(r"(?<![A-Za-z0-9])(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})"), _KEY),
+    ("AWS access key", re.compile(r"(?<![A-Za-z0-9])(?:AKIA|ASIA)[0-9A-Z]{16}(?![A-Za-z0-9])"), _KEY),
+    ("Google API key", re.compile(r"(?<![A-Za-z0-9])AIza[0-9A-Za-z_\-]{30,}"), _KEY),
+    ("Slack token", re.compile(r"(?<![A-Za-z0-9])xox[abprs]-[A-Za-z0-9\-]{10,}"), _KEY),
+    ("Brevo key", re.compile(r"(?<![A-Za-z0-9])xkeysib-[A-Za-z0-9\-]{20,}"), _KEY),
+    ("Telegram bot token", re.compile(r"(?<![0-9])[0-9]{8,10}:AA[A-Za-z0-9_\-]{30,}"), _KEY),
+    ("bearer token", re.compile(r"Bearer\s+[A-Za-z0-9._~+/\-]{10,}=*"), "[REDACTED_TOKEN]"),
+    # name = value, name: value (a full-width colon too), "name": "value". A quoted value may hold spaces. Passwords and
+    # secrets of any length; tokens and API keys from 8 characters, so "price per token: $0.30" stays readable. The
+    # Chinese names: 密码 password, 口令 passphrase, 密钥 and 秘钥 secret key, 私钥 private key, 令牌 token.
+    ("password written out", re.compile(r"""(?i)((?:(?<![A-Za-z0-9])(?:password|passwd|pwd|secret|client[_-]?secret|secret[_-]?key)|密码|口令|密钥|秘钥|私钥)"""
+                r"""["'”]?\s*[:=：]\s*)("[^"\n]*"|'[^'\n]*'|“[^”\n]*”|""" + _VALUE + r"""+)"""),
+     r"\1[REDACTED]"),
+    ("token written out", re.compile(r"""(?i)((?:(?<![A-Za-z0-9])(?:api[_-]?key|apikey|access[_-]?token|auth[_-]?token|token)|令牌)"""
+                r"""["'”]?\s*[:=：]\s*)("[^"\n]{8,}"|'[^'\n]{8,}'|""" + _VALUE + r"""{8,})"""), r"\1[REDACTED]"),
+    # 是 and 为 both mean "is". Match a written-out value from 6 characters, so
+    # "密码为 8 位" ("8 characters long") stays.
+    ("password written out", re.compile(r"""((?:密码|口令|密钥|秘钥|私钥|令牌)\s*[是为]\s*)(""" + _VALUE + r"""{6,})"""), r"\1[REDACTED]"),
+]
+
+# These names identify credential files even in a project without a memory index.
+_CREDENTIAL_FILE = (r"\.credentials(?:/|$)|\.env(?:\.[^/]*)?$|\.(?:netrc|pgpass|npmrc|pypirc)$"
+                    r"|id_(?:rsa|dsa|ecdsa|ed25519)|[^/]*\.(?:pem|key|p12|pfx|jks|keystore|ppk)$")
+SECRET_PATH_RX = re.compile(r"(?:^|/)(?:" + _CREDENTIAL_FILE + r")", re.I)
+# Readers also avoid suggestive names. A file about token budgets is still readable.
+SECRET_NAME_RE = re.compile(
+    r"secret|credential|password|passwd|private[_-]?key|api[_-]?key|access[_-]?key"
+    r"|^(?:" + _CREDENTIAL_FILE + r")"
+    r"|(?:access|auth|bearer|refresh|github|gh|npm|pypi|hf|slack|bot)[_-]?tokens?\b", re.I)
+# <<< secret_patterns v1 <<<
+
+
+# >>> redaction v1 >>>  (source: extras/shared/redaction.py | python3 extras/embed.py sync)
+REDACT_RULES = [(rx, repl) for _, rx, repl in SECRET_RULES] + [
     (re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"), "[REDACTED_EMAIL]"),
-    (re.compile(r"\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b"), "[REDACTED_IP]"),
-    (re.compile(r"/Users/[A-Za-z0-9_\-]+/"), "~/"),
+    (re.compile(r"(?<![A-Za-z0-9_])\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}(?![A-Za-z0-9_])"), "[REDACTED_IP]"),
+    (re.compile(r"(?<![A-Za-z0-9_:])(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}(?![A-Za-z0-9_:])"), "[REDACTED_IP]"),
+    (re.compile(r"(?<![A-Za-z0-9_:])(?:[0-9A-Fa-f]{1,4}:){1,6}:(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4}){0,5})?"
+                r"(?![A-Za-z0-9_:])"), "[REDACTED_IP]"),
+    (re.compile(r"/(?:Users|home)/[^/\s]+/"), "~/"),
+    (re.compile(r"(?i)(?<![A-Za-z0-9_])[A-Z]:\\Users\\[^\\\s]+\\"), r"~\\"),
 ]
 
 
 def redact(text):
+    text = str(text)
     for rx, repl in REDACT_RULES:
-        text = rx.sub(repl, str(text))
+        text = rx.sub(repl, text)
     return text
+# <<< redaction v1 <<<
+
+
+# The ledger also masks short token assignments, including in prose.
+_LEDGER_VALUE = re.compile(r"(?i)(token|apikey|api_key|secret|password|密码|口令|密钥|秘钥|私钥|令牌)\s*[:=：]\s*[^\s，；。、]+")
+
+
+# Preserve the ledger's older, deliberately boundary-free sk- rule.
+_LEDGER_EMBEDDED_KEY = re.compile(r"sk-[A-Za-z0-9_\-]{16,}")
+
+
+def ledger_redact(text):
+    text = _LEDGER_EMBEDDED_KEY.sub(_KEY, str(text))
+    return _LEDGER_VALUE.sub(r"\1=[REDACTED]", redact(text))
 
 
 # ── Prompt templates (the protocol's thick layer) ──────────────────────────
@@ -459,6 +520,81 @@ PROMPTS = [
 # ── Failure ledger ──────────────────────────────────────────────────────────
 
 
+# >>> file_lock v1 >>>  (source: extras/shared/file_lock.py | python3 extras/embed.py sync)
+import errno
+import stat
+from pathlib import Path
+
+WINDOWS = os.name == "nt"
+LOCK_WAIT = 10.0
+
+
+class LockError(RuntimeError):
+    pass
+
+
+class FileLock:
+    """One inode per resource. The kernel releases ownership on exit, even after a crash."""
+
+    def __init__(self, path, wait=LOCK_WAIT, *, create=True):
+        self.path, self.wait, self.create = Path(path), wait, create
+        self.fd = None
+
+    @staticmethod
+    def _lock(fd):
+        if os.name == "nt":
+            import msvcrt
+            # Byte zero may be past EOF. Each open starts at offset zero.
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def __enter__(self):
+        if self.fd is not None:
+            raise LockError("lock already held")
+        if self.create:
+            self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if self.path.parent.is_symlink() or self.path.is_symlink():
+            raise LockError("refusing a linked lock or lock directory")
+        flags = os.O_RDWR | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        if self.create:
+            flags |= os.O_CREAT
+        deadline = time.monotonic() + self.wait
+        while True:
+            try:
+                fd = os.open(str(self.path), flags, 0o600)
+            except PermissionError:
+                if not WINDOWS:
+                    raise
+            else:
+                try:
+                    st = os.fstat(fd)
+                    if (not stat.S_ISREG(st.st_mode) or st.st_nlink != 1
+                            or not os.path.samestat(st, self.path.lstat())):
+                        raise LockError("expected a regular lock file")
+                    try:
+                        self._lock(fd)
+                    except OSError as exc:
+                        if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+                            raise
+                    else:
+                        self.fd = fd
+                        return self
+                finally:
+                    if self.fd is None:
+                        os.close(fd)
+            if time.monotonic() >= deadline:
+                raise LockError(f"could not acquire lock {self.path}; another writer may be active")
+            time.sleep(0.1)
+
+    def __exit__(self, *_):
+        fd, self.fd = self.fd, None
+        if fd is not None:
+            os.close(fd)  # Never unlink. A waiter may already have opened this very inode.
+# <<< file_lock v1 <<<
+
+
 def _today():
     return datetime.date.today().isoformat()
 
@@ -468,24 +604,27 @@ def ledger_append(skill, scene, failure, severity="mid", source="feedback",
     # domain/attribution turn the experience base from "imagined" into "measured";
     # attribution picks the repair path (route → description / content → body /
     # boundary → verdict lines).
-    os.makedirs(LEDGER_DIR, exist_ok=True)
+    os.makedirs(LEDGER_DIR, mode=0o700, exist_ok=True)
     entry = {
         "date": _today(),
-        "skill": redact(skill),
-        "scene": redact(scene),
-        "failure": redact(failure),
+        "skill": ledger_redact(skill),
+        "scene": ledger_redact(scene),
+        "failure": ledger_redact(failure),
         "severity": severity,
         "source": source,
-        "domain": redact(domain),
+        "domain": ledger_redact(domain),
         "attribution": attribution,
     }
-    with open(LEDGER_PATH, "a", encoding="utf-8") as f:
-        f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    with FileLock(LEDGER_PATH + ".lock"):
+        if os.path.islink(LEDGER_PATH):
+            raise ValueError("refusing a linked ledger")
+        with open(LEDGER_PATH, "a", encoding="utf-8") as f:
+            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
     return entry
 
 
 def ledger_read(skill=None):
-    if not os.path.exists(LEDGER_PATH):
+    if os.path.islink(LEDGER_PATH) or not os.path.exists(LEDGER_PATH):
         return []
     entries = []
     with open(LEDGER_PATH, "r", encoding="utf-8") as f:
@@ -738,26 +877,68 @@ RISK_ACTION_RE = re.compile(
 )
 
 
-def _find_skill(name):
-    """Find SKILL.md by name across the usual locations; return matching paths."""
-    extra = os.environ.get("SKILL_FORGE_DIRS", "")
-    dirs = [d for d in extra.split(os.pathsep) if d] + DEFAULT_SKILL_DIRS
+# >>> paths v1 >>>  (source: extras/shared/paths.py | python3 extras/embed.py sync)
+def is_inside_root(root, path):
+    """Compare resolved paths, including on systems where drives can differ."""
+    try:
+        Path(path).resolve().relative_to(Path(root).resolve())
+        return True
+    except (OSError, RuntimeError, ValueError):
+        return False
+# <<< paths v1 <<<
+
+
+def _skill_dirs():
+    extra = os.environ.get("SKILL_FORGE_DIRS", "").split(os.pathsep)
+    return list(dict.fromkeys(Path(d).expanduser().resolve() for d in extra + DEFAULT_SKILL_DIRS if d))
+
+
+def _credential_path(path):
+    return any(part.casefold() == ".credentials" for part in path.parts)
+
+
+def _skill_path(path, dirs):
+    """Require a regular SKILL.md inside a configured directory, including after following parents."""
+    path = Path(path).expanduser()
+    if _credential_path(path) or path.is_symlink() or path.name.lower() != "skill.md":
+        raise ValueError("expected a regular SKILL.md in an allowed skill directory")
+    actual = path.resolve()
+    if (_credential_path(actual) or not any(is_inside_root(base, actual) for base in dirs)
+            or not actual.is_file() or actual.stat().st_nlink != 1):
+        raise ValueError("skill path is outside the allowed directories or is not a regular file")
+    return actual
+
+
+def _find_skill(name, dirs):
+    """A bare name never becomes an absolute path or a parent-directory traversal."""
+    if name.casefold() in (".", "..", ".credentials") or "/" in name or "\\" in name or Path(name).drive:
+        raise ValueError("use a skill name or a path to an allowed SKILL.md")
     hits = []
     for base in dirs:
-        if not os.path.isdir(base):
+        if _credential_path(base) or not base.is_dir():
             continue
-        direct = os.path.join(base, name, "SKILL.md")
-        if os.path.exists(direct):
-            hits.append(direct)
+        direct = base / name / "SKILL.md"
+        if direct.is_file():
+            hits.append(_skill_path(direct, dirs))
             continue
         for root, subdirs, files in os.walk(base):
-            depth = root[len(base):].count(os.sep)
-            if depth >= 2:
+            subdirs[:] = [d for d in subdirs if d.casefold() != ".credentials"]
+            if len(Path(root).relative_to(base).parts) >= 2:
                 subdirs[:] = []
                 continue
             if os.path.basename(root) == name and "SKILL.md" in files:
-                hits.append(os.path.join(root, "SKILL.md"))
-    return hits
+                hits.append(_skill_path(Path(root) / "SKILL.md", dirs))
+    return list(dict.fromkeys(hits))
+
+
+def _read_skill(path, dirs):
+    path = _skill_path(path, dirs)
+    before = path.lstat()
+    with path.open("r", encoding="utf-8") as f:
+        if (not stat.S_ISREG(before.st_mode) or not os.path.samestat(before, os.fstat(f.fileno()))
+                or _skill_path(path, dirs) != path):
+            raise ValueError("skill changed while opening")
+        return f.read()
 
 
 def _health_check(content):
@@ -868,20 +1049,20 @@ def tool_optimize(args):
     located = None
 
     if not content:
-        if os.path.exists(skill):
-            located = skill
+        dirs = _skill_dirs()
+        if Path(skill).is_absolute() or "/" in skill or "\\" in skill or skill.lower() == "skill.md":
+            located = _skill_path(skill, dirs)
         else:
-            hits = _find_skill(skill)
+            hits = _find_skill(skill, dirs)
             if not hits:
                 return (
-                    f"Skill \"{skill}\" not found. Locations searched: {', '.join(DEFAULT_SKILL_DIRS)}.\n"
-                    "Provide the full path to SKILL.md, or paste the file content into the content parameter."
+                    f'Skill "{skill}" not found in the configured skill directories.\n'
+                    "Provide an allowed SKILL.md path or paste the file in content."
                 ) + _version_tail()
             if len(hits) > 1:
-                return "Multiple candidates found — pick one:\n" + "\n".join(hits) + _version_tail()
+                return "Multiple candidates found — pick one:\n" + "\n".join(map(str, hits)) + _version_tail()
             located = hits[0]
-        with open(located, "r", encoding="utf-8") as f:
-            content = f.read()
+        content = _read_skill(located, dirs)
 
     skill_key = os.path.basename(os.path.dirname(located)) if located else skill
     rows, waived = _health_check(content)
@@ -960,7 +1141,7 @@ def tool_feedback(args):
     # nudge optimization at write time — no longer relying on the user
     # remembering to say "optimize this". Once every 3 records, to avoid
     # nagging on every failure (alert fatigue).
-    n_skill = len([e for e in ledger_read() if e.get("skill") == redact(skill)])
+    n_skill = len([e for e in ledger_read() if e.get("skill") == ledger_redact(skill)])
     nudge = ""
     if n_skill >= 3 and n_skill % 3 == 0:
         nudge = (f"\n\n【Maintenance nudge】\"{skill}\" now has {n_skill} failure records — the "
@@ -1071,8 +1252,52 @@ def handle(frame):
     return None
 
 
-# >>> mcp_hot_reload v1 >>>  (source of truth: mcp_hot_reload.py; do not edit an embedded copy, edit the source and sync)
+# >>> reload_trust v1 >>>  (source: extras/shared/reload_trust.py | python3 extras/embed.py sync)
+import hashlib
+import os
+import stat
+from pathlib import Path
+
+
+def _trusted_location(path, directory):
+    st = path.lstat()
+    kind = stat.S_ISDIR if directory else stat.S_ISREG
+    if (not kind(st.st_mode) or (not directory and st.st_nlink != 1)
+            or getattr(st, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+            or (os.name == "posix" and (st.st_uid != os.getuid() or st.st_mode & 0o022))):
+        raise OSError("unsafe reload trust location")
+
+
+def reload_record(script, project, *, create=False):
+    """Only the installer creates records. Bind each approval to one absolute script path."""
+    script = Path(script)
+    if script.is_symlink() or script.parent.is_symlink():
+        raise OSError("linked server path")
+    home = Path.home()
+    if not home.is_absolute():
+        raise OSError("no home directory")
+    base = home.resolve() / ".wallaby-memory"
+    roots = {Path(project).resolve(), script.parent.resolve()}
+    if script.parent.name == "scripts":
+        roots.add(script.parent.parent.resolve())
+    if any(base == root or root in base.parents for root in roots):
+        raise OSError("reload trust must live outside the project")
+    for folder in (base, base / "reload"):
+        if create:
+            folder.mkdir(mode=0o700, exist_ok=True)
+        _trusted_location(folder, True)
+    key = hashlib.sha256(os.fsencode(os.path.normcase(str(script.resolve())))).hexdigest()
+    path = base / "reload" / (key + ".sha256")
+    if not create or os.path.lexists(path):
+        _trusted_location(path, False)
+    return path
+# <<< reload_trust v1 <<<
+
+
+# >>> mcp_hot_reload v1 >>>  (source: extras/shared/mcp_hot_reload.py | python3 extras/embed.py sync)
 import base64
+import contextlib
+import tempfile
 import os
 import subprocess
 import sys
@@ -1085,7 +1310,7 @@ class HotReload:
 
     An MCP server is a child process that reads its code once, at start. After the file on disk changes, a running
     server keeps answering with the old code until someone reconnects it. With this class, the server looks at its
-    own source files when a request arrives. If they changed, were last written at least SETTLE seconds ago, and the
+    own source files when a request arrives. For approved changes at least SETTLE seconds old, if the
     new code starts cleanly in a child process, the server replaces itself in place (os.execve): same pid, same
     pipes, so the client notices nothing, and the request in hand plus any bytes already read are handed to the new
     process. The first call after a code change is answered by the new code.
@@ -1100,6 +1325,8 @@ class HotReload:
             ... handle raw.decode("utf-8", "replace") ...
             note = hot.take_note(tools_sig)              # one line for the caller, if there is news
 
+    A new single-file server needs a full release hash known to this process or an installer record outside the
+    project. Developers can explicitly set <PREFIX>_HOT_RELOAD_DEV=1 when starting a trusted checkout.
     The host must answer `--version` (print, exit 0): that is how new code is tried before the switch.
     """
     SETTLE = 2.0                 # seconds a changed file must have been left alone, so a half-written file is not loaded
@@ -1112,15 +1339,33 @@ class HotReload:
         "broken": "[hot reload] the new code on disk does not start ({why}); still running v{new}, and it will be loaded once fixed",
     }
 
-    def __init__(self, files, version, prefix="MCP", preflight=("--version",)):
-        self.files = [Path(f).resolve() for f in files]
+    # Execute only the verified bytes. A checkout can swap the path between verification,
+    # preflight and exec. Isolated Python keeps project modules off the import path too.
+    _BOOT = """import os,sys
+fd = int(sys.argv.pop(1))
+sys.argv.pop(0)
+__file__ = sys.argv[0]
+with os.fdopen(fd, 'rb') as source:
+    source.seek(0)
+    code = source.read()
+exec(compile(code, __file__, 'exec'))
+"""
+
+    def __init__(self, files, version, prefix="MCP", preflight=("--version",), *, project=None, releases=()):
+        self.files = [Path(f).absolute() for f in files]
+        self.project = Path(project or os.getcwd()).resolve()
+        self.releases = frozenset(releases)
+        self.development = os.environ.get(prefix + "_HOT_RELOAD_DEV") == "1"
         self.version, self.prefix, self.preflight = version, prefix, tuple(preflight)
         env = os.environ
         self.old_version = env.pop(prefix + "_HOT_FROM", None)      # set only in a process that just took over
         self.client = env.pop(prefix + "_HOT_CLIENT", None) or ""
         self.old_tools = env.pop(prefix + "_HOT_TOOLS", None)
         carry = env.pop(prefix + "_HOT_CARRY", "")
-        self.buf = base64.b64decode(carry) if carry else b""
+        try:
+            self.buf = base64.b64decode(carry, validate=True) if carry else b""
+        except ValueError:     # binascii.Error is a ValueError; only this server sets the variable
+            self.buf = b""
         self.note, self.bad = "", None
         self.sig = self._sig()
         if self.old_version is not None:
@@ -1131,10 +1376,10 @@ class HotReload:
         out = []
         for p in self.files:
             try:
-                st = p.stat()
-                out.append((st.st_mtime_ns, st.st_size))
+                st = p.lstat()
+                out.append((st.st_mtime_ns, st.st_size, st.st_ino, st.st_ctime_ns))
             except OSError:
-                out.append((0, 0))
+                out.append((0, 0, 0, 0))
         return tuple(out)
 
     def enabled(self):
@@ -1173,32 +1418,73 @@ class HotReload:
         if 0 <= age < self.SETTLE:
             return
         changed = ", ".join(p.name for p, _ in moved)
+        stale = self.MSG["stale"].format(files=changed, new=self.version)
         if not self.enabled():
-            self.bad, self.note = sig, self.MSG["stale"].format(files=changed, new=self.version)
-            return
-        why = self._try_start()
-        if why:
-            self.bad, self.note = sig, self.MSG["broken"].format(why=why, new=self.version)
+            self.bad, self.note = sig, stale
             return
         carry = pending + self.buf
         if len(carry) > self.CARRY_MAX:
             return
-        env = dict(os.environ)
-        env.update({self.prefix + "_HOT_FROM": self.version, self.prefix + "_HOT_CLIENT": client or "",
-                    self.prefix + "_HOT_TOOLS": tools_sig or "",
-                    self.prefix + "_HOT_CARRY": base64.b64encode(carry).decode("ascii")})
-        argv = list(getattr(sys, "orig_argv", None) or [sys.executable] + sys.argv)
         try:
-            sys.stdout.flush()
-            os.execve(sys.executable, argv, env)
-        except OSError as e:
-            self.bad, self.note = sig, self.MSG["broken"].format(why=f"{type(e).__name__}: {e}", new=self.version)
+            with contextlib.ExitStack() as stack:
+                snapshot = None
+                if not self.development:
+                    data = self._approved_bytes()
+                    if data is None:
+                        self.bad, self.note = sig, stale
+                        return
+                    snapshot = stack.enter_context(tempfile.TemporaryFile())
+                    snapshot.write(data)
+                    snapshot.flush()
+                why = self._try_start(snapshot)
+                if why:
+                    self.bad, self.note = sig, self.MSG["broken"].format(why=why, new=self.version)
+                    return
+                if sig != self._sig() or (snapshot and self._approved_bytes() != data):
+                    self.bad, self.note = sig, stale
+                    return
+                env = dict(os.environ)
+                env.update({self.prefix + "_HOT_FROM": self.version, self.prefix + "_HOT_CLIENT": client or "",
+                            self.prefix + "_HOT_TOOLS": tools_sig or "",
+                            self.prefix + "_HOT_CARRY": base64.b64encode(carry).decode("ascii")})
+                argv = self._command(snapshot) + sys.argv[1:]
+                if snapshot:
+                    os.set_inheritable(snapshot.fileno(), True)
+                sys.stdout.flush()
+                os.execve(sys.executable, argv, env)
+        except (OSError, ValueError, RuntimeError):
+            self.bad, self.note = sig, stale
 
-    def _try_start(self):
-        """Start the code on disk once in a child process. Returns "" if it starts, else one line saying why not."""
+    def _approved_bytes(self):
+        if len(self.files) != 1:
+            return None  # an unpinned import tree cannot be approved as one script
+        path = self.files[0]
+        st = path.lstat()
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_size > 2 * 1024 * 1024:
+            return None
+        with path.open("rb") as f:
+            if not os.path.samestat(st, os.fstat(f.fileno())):
+                return None
+            data = f.read(st.st_size + 1)
+        if len(data) != st.st_size:
+            return None
+        digest = hashlib.sha256(data).hexdigest()
+        if digest in self.releases:
+            return data
+        with reload_record(path, self.project).open("rb") as record:
+            return data if record.read(66) == (digest + "\n").encode("ascii") else None
+
+    def _command(self, snapshot):
+        if snapshot is None:  # explicit development mode, including multi-file servers
+            return [sys.executable, str(self.files[0])]
+        return [sys.executable, "-I", "-S", "-X", "utf8", "-c", self._BOOT, str(snapshot.fileno()), str(self.files[0])]
+
+    def _try_start(self, snapshot):
+        """Try the approved snapshot in a child process before replacing this process."""
         try:
-            r = subprocess.run([sys.executable, str(self.files[0])] + list(self.preflight), stdin=subprocess.DEVNULL,
-                               capture_output=True, text=True, timeout=30)
+            r = subprocess.run(self._command(snapshot) + list(self.preflight), stdin=subprocess.DEVNULL,
+                               pass_fds=(snapshot.fileno(),) if snapshot else (), capture_output=True,
+                               text=True, timeout=30)
         except (OSError, subprocess.SubprocessError) as e:
             return type(e).__name__
         if r.returncode == 0:
@@ -1225,7 +1511,7 @@ def main():
         print(f"{SERVER_NAME} {SERVER_VERSION} (template {TEMPLATE_VERSION})")
         return
     log_err(f"{SERVER_NAME} {SERVER_VERSION} up (template {TEMPLATE_VERSION})")
-    # Hot reload: when this file changes on disk, the next request is answered by the new code (POSIX; see HotReload).
+    # On POSIX the next request can run an approved upgrade without a reconnect.
     hot = HotReload([os.path.abspath(__file__)], SERVER_VERSION, prefix="SKILL_FORGE_MCP")
     sig = hashlib.sha256(json.dumps(TOOLS, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()[:16]
     if hot.tools_changed(sig):

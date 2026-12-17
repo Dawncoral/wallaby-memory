@@ -1,4 +1,4 @@
-<!-- wallaby-agent-rules 1.5.0 -->
+<!-- wallaby-agent-rules 1.5.5 -->
 # Memory governance: from a change to a verified update
 
 One Python CLI connects four jobs that are often skipped: impact mapping, premise checks, contradiction history, and verification receipts. It has no dependencies and does not call a model.
@@ -48,7 +48,7 @@ python3 scripts/memory_governance.py upgrade \
   --source /path/to/newer/memory_governance.py
 ```
 
-The preview shows the current and available versions and the backup path. If you approve it, run the same command with `--apply`. Only the CLI is replaced, after a backup is written to `.memory/backups/`. The new CLI must start and report the expected version, or the original is restored automatically. `MEMORY.md`, `NOW.md`, `.memory/` configs, receipts, and all other project files stay untouched. Downgrades are refused.
+The preview shows the current and available versions and the backup path. If you approve it, run the same command with `--apply`. Only the CLI is replaced, after a backup is written to `.memory/backups/`. It keeps the old file's permissions and refuses a CLI or backup path that is a link. The new CLI must start and report the expected version, or the original is restored automatically. `MEMORY.md`, `NOW.md`, `.memory/` configs, receipts, and all other project files stay untouched. Downgrades are refused.
 
 The 1.4.3 commands create their own files under `.memory/` when you first use them, and they never rewrite an existing one. The test suite installs the published 1.4.0 and 1.4.2 CLIs, upgrades each, and compares every file.
 
@@ -214,6 +214,7 @@ Copies, backups and scratch folders hold old names on purpose. List them in `.me
 ```bash
 python3 scripts/memory_governance.py lookup --registry capability --query backup --status active
 python3 scripts/memory_governance.py lookup --registry map --query restore
+python3 scripts/memory_governance.py lookup --registry docs --query docs/plan.md --detail --json
 ```
 
 ### Does this task already have a capability?
@@ -384,7 +385,7 @@ python3 scripts/memory_governance.py write close "Checkout live" --match "checko
 |---|---|---|
 | `log` | LOG.md | Adds one dated line on top of its month. A month that is not in the file yet goes above the older months of a newest-first log. |
 | `now` | NOW.md | Adds one dated line under In flight. `--pointer` is required. `log`, `now`, and `close` take `--goal G1`. |
-| `close` | NOW.md, LOG.md | Takes the matching line out of In flight, adds a pointer under Recently touched, and writes the LOG.md entry, in one action. |
+| `close` | NOW.md, LOG.md | Takes the matching line out of In flight, adds a pointer under Recently touched, and writes the LOG.md entry, in one action. `--pointer` is required and checked: a path in the project that exists, a commit in its repository, a link, an ID from FAILURES.md or MEMORY.md, or the user's words in quotes. `now` and `close` also find In flight and Recently touched under their Chinese names (`NOW_IN_FLIGHT`, `NOW_RECENT`). |
 | `propose` | PROPOSALS.md | Queues a fact with its source. It skips a fact that is already in MEMORY.md or in the queue. |
 | `promote` | PROPOSALS.md, MEMORY.md | Moves one approved proposal into the MEMORY.md section you name. |
 | `reject` | PROPOSALS.md, LOG.md | Removes one proposal and logs the reason. |
@@ -399,30 +400,57 @@ Every form works the same way:
 
 - It redacts API keys, bearer tokens, `token=` and `password=` values, email addresses, IPv4 addresses, and home-directory user names.
 - It finds its place by heading or table header. When it cannot, it stops, lists the headings it found, and writes nothing.
-- Before it writes, it checks that every existing line is still there, byte for byte and in order. The only lines that leave are the ones `close`, `promote`, `reject`, and `index --update` are asked to move or replace.
+- Before it writes, it checks that every existing line is still there, byte for byte and in order. The only lines that leave are the ones `close`, `promote`, `reject`, and `index --update` are asked to move or replace. From 1.5.5, `now` and `close` also drop Recently touched lines in NOW.md dated more than 30 days before the entry. NOW.md's header has always promised that; the agent used to do it by hand. Each such line is a signpost: `close` wrote its LOG.md entry, and git keeps the rest. In flight lines are never dropped; they leave through `close`, with evidence.
 - It keeps the file's line endings.
 - `--dry-run` prints the line and where it would go. `--json` prints the result for tools.
-- `--take D` puts the next ID of a series in front of the line, as in `- [2026-11-10] D-001 · Keep prices in USD`.
+- `--take D` puts the next ID of a series in front of the line, as in `- [2026-11-10] D-001 · Keep prices in USD`. `--id D-004` puts an ID that `id take` returned there instead. A new ID typed at the start of the text is refused; see [Take an ID](#take-an-id).
 
 `write batch --file entries.jsonl` writes several entries. Each line is a JSON object with a `"face"` key that names the form, plus that form's options. It stops at the first entry that fails and says how many were written.
 
 In a project without `.memory/`, `write` still edits the file and skips the event log.
 
-### See what was written, and by whom
+### Document history
+
+Keep your existing `INDEX.md`. When you deliver a document in a project with `.memory/`, list the files you changed in `write log` or `write close`. Register each file once. This example uses a fictional model for `docs/plan.md`.
 
 ```bash
+python3 scripts/memory_governance.py write index "Release plan" --path docs/plan.md
+python3 scripts/memory_governance.py write log "Drafted the plan" --files docs/plan.md \
+  --model example/alpha --reasoning-effort high
+python3 scripts/memory_governance.py lookup --registry docs --query docs/plan.md --detail --json
+```
+
+The `generation` field shows the first report for this path and SHA-256. Change one byte and it returns `null` until the next report. With `--detail`, `generation_history` lists up to five other revisions, newest first. Updating the note in `INDEX.md` alone never assigns authorship.
+
+Each write takes the model and optional effort setting from one source. Explicit flags take priority. A runner can set `WALLABY_MEMORY_MODEL` and `WALLABY_MEMORY_REASONING_EFFORT` for a single command instead. If one host identifies itself and supplies a matching `*_CURRENT_MODEL_ID`, the CLI can use that and its `*_CURRENT_REASONING_EFFORT`. Leave unknown settings out. These fields describe what the caller reported. They cannot verify which model a provider ran or how much work it did.
+
+The report adds a `doc_generation` field to the existing event in `.memory/events.jsonl`. The CLI hashes up to ten indexed documents per write, each at most 8 MiB. It skips links, hidden paths and names that suggest secrets. The report contains no document text. Anyone who can read the event log can see the reports. Set `WALLABY_MEMORY_PROVENANCE=0` to stop adding them.
+
+Document lookup reads up to 8 MiB across `INDEX.md` and its parts. It reads the event log one line at a time, so the log's size sets no limit. It returns `history_warning` if the chain breaks or one event is over 1 MiB. You can still look up index rows.
+
+### See what was written, and by whom
+
+Check the writer before you log anything. `events whoami --json` returns the actor and the source of the name. If neither is available, both fields are `null`.
+
+A new client can identify itself in the MCP handshake. For command-line use, a pair of variables such as `EDITOR_SESSION_ID` and `EDITOR_THREAD_ID` can identify a host by their shared prefix. The event stores the label and leaves out the IDs.
+
+```bash
+python3 scripts/memory_governance.py events whoami --json
 python3 scripts/memory_governance.py events
 python3 scripts/memory_governance.py events list --since 41
 python3 scripts/memory_governance.py events verify
+python3 scripts/memory_governance.py events who
 ```
 
 `.memory/events.jsonl` gets one line for each write, receipt, contradiction, split, map sync, rules sync, and ID:
 
 ```json
-{"seq": 42, "ts": "2026-11-10T13:38:25+00:00", "actor": "claude-code", "event": "write.log", "file": "LOG.md", "sha256": "9d1c…", "summary": "- [2026-11-10] Shipped the pricing page — docs/pricing.md", "prev": "3f6c1d0a9b2e4c57"}
+{"seq": 42, "ts": "2026-11-10T13:38:25+00:00", "actor": "claude", "event": "write.log", "via": "claude-code", "file": "LOG.md", "sha256": "9d1c…", "summary": "- [2026-11-10] Shipped the pricing page — docs/pricing.md", "prev": "3f6c1d0a9b2e4c57"}
 ```
 
-- `actor` is `--actor`, else the `WALLABY_MEMORY_ACTOR` environment variable, else `cli`. Set the variable once for each agent. The operating-system user name is never recorded.
+- `actor` is `--actor`, else the `WALLABY_MEMORY_ACTOR` environment variable, else the agent that started the command, else `cli`. The operating-system user name is never recorded.
+- The agent's name needs no setup. A command an agent starts carries `AI_AGENT`, the variable [vercel/detect-agent](https://github.com/vercel/detect-agent) reads first, or a variable of the agent's own, such as `CLAUDECODE` or `CODEX_THREAD_ID`. A host that sets neither is found by its session variables, such as `TRAE_AI_SHELL_ID`, when they point to one host. An MCP client sends its name when it connects. The log keeps one name per agent: `claude-code` from the MCP client and `claude-code_2-1-347_agent` from a shell both become `claude`, and the name that came in goes in `via`. An unknown name is kept as it came. When variables of two agents are set, as when one agent starts another from its shell, `actor` stays `cli`. An agent that sets none of these is logged under the agent whose shell started it; `--actor` settles both cases. The name only says who wrote; it grants nothing, since anything that starts a process can set these variables.
+- `events who` lists each agent with its event count, the dates it was first and last seen, and the names it came in as. It flags names it does not know. `events list --actor claude` finds the agent under any of its names, older events included. The log itself is never rewritten. `events whoami` shows who the next write would come from and how that was found. It writes nothing.
 - `seq` counts up by one. `events list --since <seq>` shows what happened after a point you noted, oldest first, so an agent can ask what changed while it worked.
 - `prev` ties each line to the one before it. `events verify` exits 1 when a line was edited, removed, or merged in from another copy.
 - `sha256` is the file's hash after the write. When a logged file changes without the CLI, `events verify` and `doctor` say so in one line and keep their exit codes. `events adopt` records the current state; add `--note` to say why.
@@ -441,7 +469,27 @@ A series is one to four capital letters. Five are built in: `R` for receipts, `C
 
 `take` returns the next free ID and records it. The number is above the counter in `.memory/ids.json`. It is also above every number of that series already written in MEMORY.md, NOW.md, LOG.md and its volumes, PROPOSALS.md, FAILURES.md, and the pack's own records. Examples inside comments and code blocks do not count. Two agents that ask at the same moment get different numbers: a lock file makes them take turns, and a lock left by a run that died is removed after two minutes.
 
-`audit` exits 1 when a contradiction, premise, or failure ID is defined twice. It also notes receipt IDs that 1.4.0 to 1.4.2 issued more than once, and IDs taken more than seven days ago that no file mentions.
+New in 1.5.5: `write` refuses a new ID typed at the start of the text. If two agents each count for themselves, both write the same next number. An agent can also type a number someone else has taken and not yet written. The forms that take text (`log`, `now`, `close`, `propose`, `fact`) therefore accept a new ID only two ways. `--take D` takes it and writes it in one step. `--id D-004` writes one that `id take` returned and nobody has written yet. An ID the files already hold is a reference and goes through. The check reads only the start of the text, and only for the five built-in series and the ones in `.memory/ids.json`. A project without `.memory/` has no IDs to check.
+
+`audit` exits 1 when a contradiction, premise, or failure ID is defined twice. It also notes receipt IDs that 1.4.0 to 1.4.2 issued more than once, and IDs taken more than seven days ago that no file mentions. From 1.5.5 it also names the highest ID written above its series' counter. Nobody took that number, so someone typed it by hand.
+
+### Hand a key to a command
+
+New in 1.5.5.
+
+```bash
+python3 scripts/memory_governance.py key run openai.txt --env OPENAI_API_KEY --purpose "price check" -- python3 check.py
+python3 scripts/memory_governance.py key list
+python3 scripts/memory_governance.py key log
+```
+
+A key an agent reads by hand ends up in its transcript, and from there in summaries and memory files. `key run` reads the key from `.credentials/<name>` and passes it to one command in an environment variable. It never prints the key. The variable is `--env`, or else the file name in capitals, so `openai.txt` becomes `OPENAI`. The command's exit code is `key run`'s exit code.
+
+Every use is recorded in `.memory/events.jsonl` before the command starts. The record holds the key's name, `--purpose`, the variable, the command's name, `--est` when given, and the actor, never the value. `--purpose` is required. `key log` lists recent uses and `key list` lists the names.
+
+`key run` refuses when the project has no `.memory/` to record in, and when git would commit the key. A tracked key file is refused, and so is one git does not ignore, so add `.credentials/` to `.gitignore`. `--dir` or `WALLABY_MEMORY_KEYS` points to a folder outside the project instead. The health check and these scans already skip `.credentials/`.
+
+This is a record and a habit, not a lock. An agent that can read files can still open the folder. A lock comes from the agent's own permissions or sandbox. In Claude Code, for example, `Read(./.credentials/**)` under `permissions.deny` in `.claude/settings.json` keeps its file tools out of the folder. The Memory MCP server has no key tool on purpose: it reads and writes memory and runs no commands.
 
 ## Harvest the user's own words
 

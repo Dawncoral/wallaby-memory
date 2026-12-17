@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Wallaby Memory 项目记忆",
+    "description": "给项目里的 AI 一份长期记忆：Markdown 记忆文件，加上一个本地 MCP 服务，服务于 DeepSeek Harness 所在的文件夹。先在那个文件夹里运行 `wallaby-memory init`。需要 Python 3.9 或更高版本。"
+  }
+}

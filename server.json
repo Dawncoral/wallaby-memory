@@ -3,7 +3,7 @@
   "name": "io.github.Dawncoral/wallaby-memory",
   "title": "wallaby-memory",
   "description": "Long-term memory for coding agents in plain Markdown: decisions, work in flight, a project map.",
-  "version": "1.5.4",
+  "version": "1.5.5",
   "repository": {
     "url": "https://github.com/Dawncoral/wallaby-memory",
     "source": "github"
@@ -13,7 +13,7 @@
     {
       "registryType": "pypi",
       "identifier": "wallaby-memory",
-      "version": "1.5.4",
+      "version": "1.5.5",
       "runtimeHint": "uvx",
       "transport": {
         "type": "stdio"
@@ -35,7 +35,7 @@
     {
       "registryType": "npm",
       "identifier": "wallaby-memory",
-      "version": "1.5.4",
+      "version": "1.5.5",
       "runtimeHint": "npx",
       "transport": {
         "type": "stdio"

@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 WALLABY DATA PTY LTD (https://github.com/Dawncoral/wallaby-memory)
-"""wallaby_memory_mcp.py — the file memory as an MCP server (0.5.7, ships with wallaby-memory 1.5.4).
+"""wallaby_memory_mcp.py — the file memory as an MCP server (0.5.8, ships with wallaby-memory 1.5.5).
 
 The memory stays what it is: MEMORY.md, NOW.md, INDEX.md, LOG.md (and PROPOSALS.md for the trust-
 building queue) as plain Markdown in the project. This server is an optional second door to the same
 files, for agents that do not read the entry file or that run somewhere the entry file is not loaded.
-It adds no store of its own: the files are the single source; nothing here is cached or indexed.
+It keeps no copy of your memory. Release checks store only settings, versions and times in your home directory.
 
 The tools follow the protocol, not a free search:
   memory_read     — the session-start read: MEMORY.md + NOW.md, with versions and the conflict rule,
@@ -29,14 +29,15 @@ The tools follow the protocol, not a free search:
                     with the fingerprint. Not in --tools all: name it to expose it
   memory_propose  — a new durable fact goes to PROPOSALS.md, dated and sourced, never into MEMORY.md;
                     a person (or an approving tool) promotes it
-  memory_note     — "note this": one dated line on top of this month in LOG.md
+  memory_note     — one dated line in LOG.md, with optional document reports in the event log
   memory_now      — tracked work moved: one dated line under "In flight" in NOW.md
+  memory_close    — tracked work finished: its NOW.md line leaves and LOG.md gets the entry, in one action, with
+                    evidence the governance CLI checks (1.5.5)
   memory_check    — run doctor when the governance CLI and .memory/ are there, else
                     scripts/health_check.py and scripts/reconcile.py when they are installed
   memory_status   — installed version vs this server's, counts, budget, upgrade hint
-  memory_lookup   — rows of CAPABILITIES.md (registry=capability), MAP.md (registry=map), or the Goals
-                    in MEMORY.md (registry=goal): search
-                    before building; same name and arguments as the central lookup tool it mirrors
+  memory_lookup   — rows of CAPABILITIES.md (capability), MAP.md (map), INDEX.md (docs)
+                    or the Goals in MEMORY.md (goal)
   memory_route    — the reflex card for a change: what to reuse, which map components, event types and
                     surfaces, the tier, and only the premises the changed paths touch (about 2 KB)
   memory_changes  — before you deliver: hand back the files you read with the fingerprints you saw;
@@ -46,7 +47,7 @@ memory_lookup and memory_route hold no logic of their own: they run the governan
 (scripts/memory_governance.py, 1.4.3 or newer; else the copy beside this server in the repo) with
 --json and return its output. Both are read-only.
 
-The three write tools (memory_propose, memory_note, memory_now) go through the CLI's `write` command
+The write tools (memory_propose, memory_note, memory_now, memory_close) go through the CLI's `write` command
 when the project has a .memory/ directory, so each write is checked, lands in the right place, and
 is recorded in .memory/events.jsonl under the MCP client's name. In a project without .memory/ they
 write the files themselves, as before, and nothing new is created.
@@ -63,10 +64,13 @@ marker in this release), not against the release number, so an install that is c
 Protocol: MCP over stdio, JSON-RPC 2.0, newline-delimited frames. Standard library only.
 Source: this is the canonical copy (extras/memory-mcp/ in wallaby-memory, included from 1.4.3).
 """
-import contextlib
+from collections import OrderedDict
+from pathlib import Path
 import datetime
 import hashlib
 import json
+import queue
+import threading
 import os
 import re
 import subprocess
@@ -75,59 +79,73 @@ import tempfile
 import time
 
 SERVER_NAME = "wallaby-memory-mcp"
-SERVER_VERSION = "0.5.7"
+SERVER_VERSION = "0.5.8"
 ORIGIN = ""  # --origin: the work this session does (for example a task id); added to every proposal
 CLIENT = ""  # the MCP client's name from `initialize`; the event log records it as the actor of each write
-RULES_VERSION = "1.5.4"  # the wallaby-memory release this server ships with; test_release_metadata checks it
+RULES_VERSION = "1.5.5"  # the wallaby-memory release this server ships with; test_release_metadata checks it
 CORE_FORMAT = "1.0.1"    # newest first-line marker on MEMORY.md / NOW.md / INDEX.md / LOG.md in that release
 PROTOCOL = "2024-11-05"
 
 FILES = {"MEMORY": "MEMORY.md", "NOW": "NOW.md", "INDEX": "INDEX.md", "LOG": "LOG.md", "PROPOSALS": "PROPOSALS.md"}
-PROPOSALS_HEADER = """# PROPOSALS.md — trust-building queue
-
-> New durable facts wait here until a human (or an approving tool) moves them
-> into MEMORY.md. One dated, sourced line per proposal.
-
-"""
-LOG_HEADER = """# LOG.md — dated log
-
-> Append-only. Newest entry on top. One line per thing that happened.
-
-"""
 CONFLICT_RULE = ("Conflict order: what these files say > what you remember > what you infer. "
                  "On a conflict, follow the file and tell the user.")
 
-# Redaction, run on every line a write tool puts in a memory file. The same list sits in
-# extras/memory-governance/memory_governance.py and extras/memory-mcp/wallaby_memory_mcp.py; a test keeps them equal.
-# Key shapes carry a left boundary, so words such as risk-assessment or task-scheduler stay as they are.
+# >>> secret_patterns v1 >>>  (source: extras/shared/secret_patterns.py | python3 extras/embed.py sync)
+# Key shapes carry a left boundary, so words such as risk-assessment or task-scheduler stay as they are. Boundaries are
+# spelled out as ASCII letters and digits, not \b or \w: in Python those count Chinese characters as word characters,
+# so a key or an address written right after a Chinese word would slip past. Phone numbers, ID card numbers and bank
+# card numbers are not redacted; keep them out of memory files.
 _KEY = "[REDACTED_KEY]"
-REDACT_RULES = [
-    (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)"), "[REDACTED_PRIVATE_KEY]"),
-    (re.compile(r"(?<![A-Za-z0-9])sk-[A-Za-z0-9_\-]{16,}"), _KEY),
-    (re.compile(r"(?<![A-Za-z0-9])(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{16,}"), _KEY),
-    (re.compile(r"(?<![A-Za-z0-9])whsec_[A-Za-z0-9]{16,}"), _KEY),
-    (re.compile(r"(?<![A-Za-z0-9])(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})"), _KEY),
-    (re.compile(r"(?<![A-Za-z0-9])(?:AKIA|ASIA)[0-9A-Z]{16}(?![A-Za-z0-9])"), _KEY),
-    (re.compile(r"(?<![A-Za-z0-9])AIza[0-9A-Za-z_\-]{30,}"), _KEY),
-    (re.compile(r"(?<![A-Za-z0-9])xox[abprs]-[A-Za-z0-9\-]{10,}"), _KEY),
-    (re.compile(r"(?<![A-Za-z0-9])xkeysib-[A-Za-z0-9\-]{20,}"), _KEY),
-    (re.compile(r"(?<![0-9])[0-9]{8,10}:AA[A-Za-z0-9_\-]{30,}"), _KEY),
-    (re.compile(r"Bearer\s+[A-Za-z0-9._~+/\-]{10,}=*"), "[REDACTED_TOKEN]"),
-    # name = value, name: value, "name": "value". A quoted value may hold spaces. Passwords and secrets of any length;
-    # tokens and API keys from 8 characters, so "price per token: $0.30" stays readable.
-    (re.compile(r"""(?i)(?<![A-Za-z0-9])((?:password|passwd|pwd|secret|client[_-]?secret|secret[_-]?key)["']?\s*[:=]\s*)"""
-                r"""("[^"\n]*"|'[^'\n]*'|[^\s,;]+)"""), r"\1[REDACTED]"),
-    (re.compile(r"""(?i)(?<![A-Za-z0-9])((?:api[_-]?key|apikey|access[_-]?token|auth[_-]?token|token)["']?\s*[:=]\s*)"""
-                r"""("[^"\n]{8,}"|'[^'\n]{8,}'|[^\s,;"']{8,})"""), r"\1[REDACTED]"),
-    (re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"), "[REDACTED_EMAIL]"),
-    (re.compile(r"\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b"), "[REDACTED_IP]"),
-    (re.compile(r"(?<![\w:])(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}(?![\w:])"), "[REDACTED_IP]"),
-    (re.compile(r"(?<![\w:])(?:[0-9A-Fa-f]{1,4}:){1,6}:(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4}){0,5})?(?![\w:])"), "[REDACTED_IP]"),
-    (re.compile(r"/(?:Users|home)/[^/\s]+/"), "~/"),
-    (re.compile(r"(?i)\b[A-Z]:\\Users\\[^\\\s]+\\"), r"~\\"),
+# A value runs to the first space, comma, semicolon, quote, Chinese character or full-width punctuation mark, so
+# "password=example123，下周改" keeps "，下周改" and "密码：见 1Password" is left alone.
+_VALUE = r"""[^\s,;"'“”‘’　-〿㐀-鿿豈-﫿＀-￯]"""
+SECRET_RULES = [
+    ("private key block", re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|\Z)"), "[REDACTED_PRIVATE_KEY]"),
+    ("generic API key (sk-…)", re.compile(r"(?<![A-Za-z0-9])sk-[A-Za-z0-9_\-]{16,}"), _KEY),
+    ("Stripe key", re.compile(r"(?<![A-Za-z0-9])(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{16,}"), _KEY),
+    ("Stripe webhook secret", re.compile(r"(?<![A-Za-z0-9])whsec_[A-Za-z0-9]{16,}"), _KEY),
+    ("GitHub token", re.compile(r"(?<![A-Za-z0-9])(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})"), _KEY),
+    ("AWS access key", re.compile(r"(?<![A-Za-z0-9])(?:AKIA|ASIA)[0-9A-Z]{16}(?![A-Za-z0-9])"), _KEY),
+    ("Google API key", re.compile(r"(?<![A-Za-z0-9])AIza[0-9A-Za-z_\-]{30,}"), _KEY),
+    ("Slack token", re.compile(r"(?<![A-Za-z0-9])xox[abprs]-[A-Za-z0-9\-]{10,}"), _KEY),
+    ("Brevo key", re.compile(r"(?<![A-Za-z0-9])xkeysib-[A-Za-z0-9\-]{20,}"), _KEY),
+    ("Telegram bot token", re.compile(r"(?<![0-9])[0-9]{8,10}:AA[A-Za-z0-9_\-]{30,}"), _KEY),
+    ("bearer token", re.compile(r"Bearer\s+[A-Za-z0-9._~+/\-]{10,}=*"), "[REDACTED_TOKEN]"),
+    # name = value, name: value (a full-width colon too), "name": "value". A quoted value may hold spaces. Passwords and
+    # secrets of any length; tokens and API keys from 8 characters, so "price per token: $0.30" stays readable. The
+    # Chinese names: 密码 password, 口令 passphrase, 密钥 and 秘钥 secret key, 私钥 private key, 令牌 token.
+    ("password written out", re.compile(r"""(?i)((?:(?<![A-Za-z0-9])(?:password|passwd|pwd|secret|client[_-]?secret|secret[_-]?key)|密码|口令|密钥|秘钥|私钥)"""
+                r"""["'”]?\s*[:=：]\s*)("[^"\n]*"|'[^'\n]*'|“[^”\n]*”|""" + _VALUE + r"""+)"""),
+     r"\1[REDACTED]"),
+    ("token written out", re.compile(r"""(?i)((?:(?<![A-Za-z0-9])(?:api[_-]?key|apikey|access[_-]?token|auth[_-]?token|token)|令牌)"""
+                r"""["'”]?\s*[:=：]\s*)("[^"\n]{8,}"|'[^'\n]{8,}'|""" + _VALUE + r"""{8,})"""), r"\1[REDACTED]"),
+    # 是 and 为 both mean "is". Match a written-out value from 6 characters, so
+    # "密码为 8 位" ("8 characters long") stays.
+    ("password written out", re.compile(r"""((?:密码|口令|密钥|秘钥|私钥|令牌)\s*[是为]\s*)(""" + _VALUE + r"""{6,})"""), r"\1[REDACTED]"),
 ]
-MARKER_RE = re.compile(r"wallaby-agent-rules\s+(v?)(\d+(?:\.\d+){0,2})\b")
-LINE_RE = re.compile(r"^- \[(\d{4}-\d{2}-\d{2})\]\s+(.*)$")
+
+# These names identify credential files even in a project without a memory index.
+_CREDENTIAL_FILE = (r"\.credentials(?:/|$)|\.env(?:\.[^/]*)?$|\.(?:netrc|pgpass|npmrc|pypirc)$"
+                    r"|id_(?:rsa|dsa|ecdsa|ed25519)|[^/]*\.(?:pem|key|p12|pfx|jks|keystore|ppk)$")
+SECRET_PATH_RX = re.compile(r"(?:^|/)(?:" + _CREDENTIAL_FILE + r")", re.I)
+# Readers also avoid suggestive names. A file about token budgets is still readable.
+SECRET_NAME_RE = re.compile(
+    r"secret|credential|password|passwd|private[_-]?key|api[_-]?key|access[_-]?key"
+    r"|^(?:" + _CREDENTIAL_FILE + r")"
+    r"|(?:access|auth|bearer|refresh|github|gh|npm|pypi|hf|slack|bot)[_-]?tokens?\b", re.I)
+# <<< secret_patterns v1 <<<
+
+
+# >>> redaction v1 >>>  (source: extras/shared/redaction.py | python3 extras/embed.py sync)
+REDACT_RULES = [(rx, repl) for _, rx, repl in SECRET_RULES] + [
+    (re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"), "[REDACTED_EMAIL]"),
+    (re.compile(r"(?<![A-Za-z0-9_])\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}(?![A-Za-z0-9_])"), "[REDACTED_IP]"),
+    (re.compile(r"(?<![A-Za-z0-9_:])(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}(?![A-Za-z0-9_:])"), "[REDACTED_IP]"),
+    (re.compile(r"(?<![A-Za-z0-9_:])(?:[0-9A-Fa-f]{1,4}:){1,6}:(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4}){0,5})?"
+                r"(?![A-Za-z0-9_:])"), "[REDACTED_IP]"),
+    (re.compile(r"/(?:Users|home)/[^/\s]+/"), "~/"),
+    (re.compile(r"(?i)(?<![A-Za-z0-9_])[A-Z]:\\Users\\[^\\\s]+\\"), r"~\\"),
+]
 
 
 def redact(text):
@@ -135,14 +153,224 @@ def redact(text):
     for rx, repl in REDACT_RULES:
         text = rx.sub(repl, text)
     return text
+# <<< redaction v1 <<<
 
+
+# >>> memory_text v1 >>>  (source: extras/shared/memory_text.py | python3 extras/embed.py sync)
+LOG_HEADER = "# LOG.md — dated log\n\n> Append-only. Newest entry on top. One line per thing that happened.\n\n"
+PROPOSALS_HEADER = ("# PROPOSALS.md — trust-building queue\n\n> New durable facts wait here until a human (or an approving tool) moves them\n"
+                    "> into MEMORY.md. One dated, sourced line per proposal.\n\n")
+
+NOW_IN_FLIGHT = ("in flight", "进行中", "正在做")
+NOW_IDLE_DAYS = 30
+
+_HEADING = re.compile(r"^(#{1,6})[ \t]+(.+?)[ \t]*$")
+_FENCE = re.compile(r"^\s*(```|~~~)")
 
 CONTROL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+DATED_LINE = re.compile(r"^- \[(\d{4}-\d{2}-\d{2})\]\s+(.*)$")
+TOPIC_MARK = "<!-- split:body -->"
 
 
 def one_line(text, limit=500):
     """One line of plain text: control characters (NUL among them) become spaces, runs of space become one."""
     return " ".join(CONTROL_RE.sub(" ", str(text or "")).split())[:limit]
+
+
+def est_tokens(text):
+    cjk = len(re.findall("[\u3000-\u9fff\uac00-\ud7af]", text))
+    return cjk + (len(text) - cjk) // 4
+
+
+def _hidden_lines(lines):
+    """Indices of lines inside an HTML comment or a fenced code block: examples, not entries."""
+    out, fence, comment = set(), False, False
+    for i, ln in enumerate(lines):
+        s = ln.strip()
+        if comment:
+            out.add(i)
+            if "-->" in s:
+                comment = False
+            continue
+        if _FENCE.match(ln):
+            out.add(i)
+            fence = not fence
+            continue
+        if fence:
+            out.add(i)
+            continue
+        if s.startswith("<!--"):
+            out.add(i)
+            if "-->" not in s:
+                comment = True
+    return out
+
+
+def _headings(lines):
+    """(index, level, title) of every Markdown heading outside comments and fenced code."""
+    hidden = _hidden_lines(lines)
+    out = []
+    for i, ln in enumerate(lines):
+        if i in hidden:
+            continue
+        m = _HEADING.match(ln.rstrip("\r\n"))
+        if m:
+            out.append((i, len(m.group(1)), m.group(2).strip()))
+    return out
+# <<< memory_text v1 <<<
+
+
+# >>> agent_names v1 >>>  (source: extras/shared/agent_names.py | python3 extras/embed.py sync)
+def _host_signals(env):
+    """Collect every host so conflicting evidence cannot disappear. Never record session IDs or use a caller-supplied prefix."""
+    found = {}
+    for key, brand in (("OPENCODE", "OpenCode"), ("CURSOR_AGENT", "Cursor")):
+        if env.get(key, "").lower() in ("1", "true"):
+            found[key.split("_")[0]] = brand
+    for key in env:
+        m = re.fullmatch(r"([A-Z][A-Z0-9_]{2,39})_(SESSION_ID|CONVERSATION_ID|AGENT_NAME|AI_SHELL_ID)", key)
+        if not m or not env[key].strip():
+            continue
+        prefix, field = m.groups()
+        brand = prefix.split("_", 1)[0]
+        if len(brand) < 3 or brand in {"SSH", "GPG", "USER", "SHELL", "TERMINAL"}:
+            continue
+        if field == "AGENT_NAME":
+            if not re.match(re.escape(brand) + r"(?:[-_. ]|$)", env[key], re.I):
+                continue
+        elif field != "AI_SHELL_ID" and prefix != "CODEBUDDY":
+            companion = "_CONVERSATION_ID" if field == "SESSION_ID" else "_SESSION_ID"
+            if not any(env.get(prefix + suffix) for suffix in (companion, "_THREAD_ID", "_CURRENT_MODEL_ID")):
+                continue
+        found.setdefault(prefix, "WorkBuddy" if prefix == "CODEBUDDY" else brand.capitalize())
+    return found
+
+
+def _host_signal(env=None):
+    """A model setting needs exactly one namespace, even when aliases have the same owner."""
+    found = _host_signals(os.environ if env is None else env)
+    if len(found) != 1:
+        return "", ""
+    prefix, name = next(iter(found.items()))
+    return name, prefix
+
+
+# Who is who, with nothing to set up. An agent says who it is in two places: the client name its MCP
+# client sends in `initialize`, and the environment of each command it starts. There AI_AGENT is the
+# shared name agents are converging on (github.com/vercel/detect-agent); some agents set only a
+# variable of their own, listed below. The log keeps one name per agent and the name that came in as
+# `via`. These names say who wrote; they grant nothing, since anything that starts a process can set
+# them. A client name or variable missing here is a one-line pull request.
+AGENT_ENV = "AI_AGENT"
+AGENT_ENV_MARKERS = (
+    ("claude", ("CLAUDECODE",)),
+    ("codex", ("CODEX_THREAD_ID", "CODEX_SANDBOX", "CODEX_CI")),
+    ("gemini", ("GEMINI_CLI",)),
+    ("cursor", ("CURSOR_AGENT",)),
+    ("kimi", ("KIMI_PLUGIN_ROOT",)),
+    ("opencode", ("OPENCODE_CLIENT", "OPENCODE")),
+    ("cline", ("CLINE_ACTIVE",)),
+    ("antigravity", ("ANTIGRAVITY_AGENT",)),
+    ("goose", ("GOOSE_PROVIDER",)),
+    ("augment", ("AUGMENT_AGENT",)),
+    ("junie", ("JUNIE_DATA",)),
+    ("openclaw", ("OPENCLAW_SHELL",)),
+)
+AGENT_ENV_NAMES = (AGENT_ENV,) + tuple(m for _, markers in AGENT_ENV_MARKERS for m in markers)
+KNOWN_AGENT_NAMES = OrderedDict([
+    ("claude-code", "claude"), ("claude_code", "claude"),
+    ("codex-mcp-client", "codex"), ("codex_cli", "codex"), ("codex-cli", "codex"),
+    ("gemini_cli", "gemini"), ("gemini-cli", "gemini"),
+    ("cursor-cli", "cursor"),
+    ("kimi-code", "kimi"),
+    ("open_code", "opencode"),
+    ("github-copilot", "copilot"), ("github-copilot-cli", "copilot"),
+    ("antigravity-client", "antigravity"),
+    ("dsh-mcp-client", "dsh"),
+])
+_AGENT_TAIL = re.compile(r"(@.*|_\d[\d.-]*_agent)$")   # devin@1, claude-code_2-1-347_agent
+_AGENT_FAMILIES = set(KNOWN_AGENT_NAMES.values()) | {agent for agent, _ in AGENT_ENV_MARKERS}
+
+
+def detect_agent(env=None):
+    """All inherited names and markers must identify a single family."""
+    return _detect(os.environ if env is None else env)[0]
+
+
+def _agent_candidates(env):
+    named = str(env.get(AGENT_ENV) or "").strip()
+    if (re.fullmatch(r"[A-Za-z][A-Za-z0-9_. -]{0,63}(?:@v?[0-9][A-Za-z0-9_.+-]*)?", named)
+            and len(named) <= 64 and named.lower() not in ("true", "false", "unknown", "none", "null", "agent", "cli")):
+        yield named, AGENT_ENV
+    for family, markers in AGENT_ENV_MARKERS:
+        if any(str(env.get(m) or "").strip().lower() not in ("", "0", "false", "off") for m in markers):
+            yield family, "host_env"
+    for name in _host_signals(env).values():
+        yield name, "host_env"
+
+
+def _agent_family(name):
+    key = agent_name(name).casefold()
+    return "workbuddy" if key == "codebuddy" else key
+
+
+def _detect(env):
+    found = {}
+    for name, source in _agent_candidates(env):
+        found.setdefault(_agent_family(name), (name, source))
+    return next(iter(found.values())) if len(found) == 1 else (None, None)
+
+
+def agent_name(name):
+    """One name per agent: a known client name, or an AI_AGENT value with a version on it, maps to the agent."""
+    if not name:
+        return name
+    low = str(name).lower()
+    key = _AGENT_TAIL.sub("", low) or low
+    if key in KNOWN_AGENT_NAMES:
+        return KNOWN_AGENT_NAMES[key]
+    if key in _AGENT_FAMILIES:
+        return key   # Codex, codex
+    return key if key != low else name
+# <<< agent_names v1 <<<
+
+
+# >>> actor v1 >>>  (source: extras/shared/actor.py | python3 extras/embed.py sync)
+ACTOR_ENV = "WALLABY_MEMORY_ACTOR"
+_ACTOR_BAD = re.compile(r"[^A-Za-z0-9_.:@/-]")
+
+
+def actor_identity(value=None, *, client=None):
+    """Who writes, and how we know: --actor, $WALLABY_MEMORY_ACTOR, client name, then agreement across environment signals.
+    The generic log label cli is not an identity, and the operating-system user name is never used."""
+    if value:
+        raw, source = value, "argument"
+    elif os.environ.get(ACTOR_ENV):
+        raw, source = os.environ[ACTOR_ENV], ACTOR_ENV
+    elif client:
+        raw, source = client, "clientInfo"
+    else:
+        raw, source = _detect(os.environ)
+    raw = str(raw or "").strip()
+    if redact(raw) != raw or raw.startswith(("/", "\\")):
+        raw = ""
+    actor = _ACTOR_BAD.sub("", raw)[:64] or None
+    return {"actor": actor, "source": source if actor else None}
+
+
+def resolve_actor(value=None):
+    """--actor, else $WALLABY_MEMORY_ACTOR, else the agent this command runs under (actor_identity), else "cli"."""
+    return actor_identity(value)["actor"] or "cli"
+
+
+def actor_fields(came_as):
+    """Use the same spelling for status and new events. Keep an alias only when it differs."""
+    name = agent_name(came_as)
+    return {"actor": name, **({"via": came_as} if name != came_as else {})}
+# <<< actor v1 <<<
+
+
+MARKER_RE = re.compile(r"wallaby-agent-rules\s+(v?)(\d+(?:\.\d+){0,2})\b")
 
 
 def today():
@@ -152,24 +380,118 @@ def today():
     return now.strftime("%Y-%m-%d"), now.strftime("%Y-%m")
 
 
-def inside_root(root, path):
-    """True when the real place of path (links followed) is under the real root."""
-    real_root = os.path.realpath(root)
-    return os.path.commonpath([real_root, os.path.realpath(path)]) == real_root
+# >>> paths v1 >>>  (source: extras/shared/paths.py | python3 extras/embed.py sync)
+def is_inside_root(root, path):
+    """Compare resolved paths, including on systems where drives can differ."""
+    try:
+        Path(path).resolve().relative_to(Path(root).resolve())
+        return True
+    except (OSError, RuntimeError, ValueError):
+        return False
+# <<< paths v1 <<<
 
 
-LOCK_WAIT = 10.0    # seconds a write waits for another writer
-LOCK_STALE = 120    # seconds after which a left-behind lock belongs to a process that died
+# >>> file_lock v1 >>>  (source: extras/shared/file_lock.py | python3 extras/embed.py sync)
+import errno
+import stat
+from pathlib import Path
+
+WINDOWS = os.name == "nt"
+LOCK_WAIT = 10.0
+
+
+class LockError(RuntimeError):
+    pass
+
+
+class FileLock:
+    """One inode per resource. The kernel releases ownership on exit, even after a crash."""
+
+    def __init__(self, path, wait=LOCK_WAIT, *, create=True):
+        self.path, self.wait, self.create = Path(path), wait, create
+        self.fd = None
+
+    @staticmethod
+    def _lock(fd):
+        if os.name == "nt":
+            import msvcrt
+            # Byte zero may be past EOF. Each open starts at offset zero.
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def __enter__(self):
+        if self.fd is not None:
+            raise LockError("lock already held")
+        if self.create:
+            self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if self.path.parent.is_symlink() or self.path.is_symlink():
+            raise LockError("refusing a linked lock or lock directory")
+        flags = os.O_RDWR | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        if self.create:
+            flags |= os.O_CREAT
+        deadline = time.monotonic() + self.wait
+        while True:
+            try:
+                fd = os.open(str(self.path), flags, 0o600)
+            except PermissionError:
+                if not WINDOWS:
+                    raise
+            else:
+                try:
+                    st = os.fstat(fd)
+                    if (not stat.S_ISREG(st.st_mode) or st.st_nlink != 1
+                            or not os.path.samestat(st, self.path.lstat())):
+                        raise LockError("expected a regular lock file")
+                    try:
+                        self._lock(fd)
+                    except OSError as exc:
+                        if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+                            raise
+                    else:
+                        self.fd = fd
+                        return self
+                finally:
+                    if self.fd is None:
+                        os.close(fd)
+            if time.monotonic() >= deadline:
+                raise LockError(f"could not acquire lock {self.path}; another writer may be active")
+            time.sleep(0.1)
+
+    def __exit__(self, *_):
+        fd, self.fd = self.fd, None
+        if fd is not None:
+            os.close(fd)  # Never unlink. A waiter may already have opened this very inode.
+# <<< file_lock v1 <<<
+
+
+# >>> write_lock v1 >>>  (source: extras/shared/write_lock.py | python3 extras/embed.py sync)
+def write_lock(root, wait=LOCK_WAIT):
+    """Uninitialized projects stay unchanged. CLI and MCP agree even with different TMPDIRs."""
+    root = Path(root).resolve()
+    folder = root / ".memory"
+    if folder.is_symlink():
+        raise LockError("refusing a linked memory directory")
+    if folder.is_dir():
+        return FileLock(folder / "write.lock", wait)
+    private = Path.home() / ".wallaby-memory"
+    if not private.is_absolute() or private.is_symlink():
+        raise LockError("expected a private lock directory")
+    key = hashlib.sha256(os.fsencode(os.path.normcase(str(root)))).hexdigest()
+    return FileLock(private / ("write-" + key + ".lock"), wait)
+# <<< write_lock v1 <<<
 
 
 class Memory:
     def __init__(self, root):
         self.root = os.path.abspath(os.path.expanduser(root))
+        self.notices = None
 
     def path(self, key):
         """The file's path. A link that leads out of the project is refused here, so no reader follows it."""
         path = os.path.join(self.root, FILES[key])
-        if os.path.islink(path) and not inside_root(self.root, path):
+        if os.path.islink(path) and not is_inside_root(self.root, path):
             raise ValueError(f"{FILES[key]} leads outside the project root ({os.path.realpath(path)}); not read")
         return path
 
@@ -194,37 +516,8 @@ class Memory:
             if os.path.exists(tmp):
                 os.unlink(tmp)
 
-    @contextlib.contextmanager
-    def locked(self):
-        """One writer at a time for this root, across processes. Without .memory/ the project gets no new file:
-        the lock lives in the system temp directory, named after the root."""
-        name = "wallaby-memory-" + hashlib.sha256(os.path.realpath(self.root).encode("utf-8")).hexdigest()[:16] + ".lock"
-        lock = os.path.join(tempfile.gettempdir(), name)
-        deadline = time.time() + LOCK_WAIT
-        while True:
-            try:
-                fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
-                break
-            except FileExistsError:
-                try:
-                    if time.time() - os.lstat(lock).st_mtime > LOCK_STALE:
-                        os.unlink(lock)
-                        continue
-                except OSError:
-                    pass
-            except PermissionError:
-                pass   # Windows: the file is still being deleted by the last writer
-            if time.time() > deadline:
-                raise RuntimeError("another write to this memory is still running; try again")
-            time.sleep(0.02)
-        try:
-            yield
-        finally:
-            os.close(fd)
-            try:
-                os.unlink(lock)
-            except OSError:
-                pass
+    def locked(self, wait=LOCK_WAIT):
+        return write_lock(self.root, wait)
 
     def insert_after(self, key, heading, line, header=""):
         text = self.read(key) or header
@@ -256,7 +549,7 @@ class Memory:
         for ln in self.read(key).splitlines():
             if ln.startswith("## "):
                 section = ln[3:].strip()
-            m = LINE_RE.match(ln.strip())
+            m = DATED_LINE.match(ln.strip())
             if m:
                 out.append({"date": m.group(1), "text": m.group(2), "section": section})
         return out
@@ -271,6 +564,7 @@ class Memory:
         return max(found, key=_vkey) if found else None
 
 
+# >>> release_checks v1 >>>  (source: extras/shared/release_checks.py | python3 extras/embed.py sync)
 def _vkey(v):
     """Semantic markers (1.0.0 on) compare as numbers; pre-1.0 markers (v1–v4.1) always sort below them."""
     legacy = v.startswith("v")
@@ -278,9 +572,251 @@ def _vkey(v):
     return (0,) + nums if legacy else (1,) + nums
 
 
-def est_tokens(text):
-    cjk = len(re.findall("[\u3000-\u9fff\uac00-\ud7af]", text))
-    return cjk + (len(text) - cjk) // 4
+RELEASE_URL = "https://github.com/Dawncoral/wallaby-memory/releases"
+CHECK_SECONDS = 6 * 3600
+CHECK_TIMEOUT = 4.0
+TAG_PART = r"(?:0|[1-9][0-9]{0,8})"
+RELEASE_NUMBER = re.compile(TAG_PART + r"\." + TAG_PART + r"\." + TAG_PART)
+
+
+def _update_file():
+    home = os.path.expanduser("~")
+    if not os.path.isabs(home):
+        raise OSError("no home directory")
+    folder = os.path.join(home, ".wallaby-memory")
+    path = os.path.join(folder, "updates.json")
+    if os.path.islink(folder) or os.path.islink(path):
+        raise OSError("update settings must not be links")
+    return path
+
+
+def _update_state():
+    path = _update_file()
+    if not os.path.lexists(path):
+        return {"enabled": True}
+    if not os.path.isfile(path):
+        raise OSError("not a settings file")
+    with open(path, "rb") as f:
+        raw = f.read(4097)
+    if len(raw) > 4096:
+        raise ValueError("invalid update settings")
+    data = json.loads(raw)
+    if not isinstance(data, dict) or type(data.get("enabled")) is not bool:
+        raise ValueError("invalid update settings")
+    if not data["enabled"]:
+        return {}
+    state = {"enabled": True}
+    for key in ("latest", "notified"):
+        if isinstance(data.get(key), str) and RELEASE_NUMBER.fullmatch(data[key]):
+            state[key] = data[key]
+    for key in ("attempt", "checked"):
+        if type(data.get(key)) is int and 0 < data[key] < 10**11:
+            state[key] = data[key]
+    return state
+
+
+def _save_updates(data):
+    path = _update_file()
+    folder = os.path.dirname(path)
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=folder)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
+def _update_lock(wait=LOCK_WAIT, *, create=True):
+    # Different MCP clients may set different TMPDIRs. Share the lock beside the setting.
+    return FileLock(Path(_update_file()).with_suffix(".lock"), wait, create=create)
+
+
+def set_updates(enabled):
+    with _update_lock():
+        if not enabled:
+            _save_updates({"enabled": False})
+        elif not _update_state():
+            _save_updates({"enabled": True})
+
+
+def _github_release(timeout):
+    """One fixed public request. No redirect, project input, release text or remote link."""
+    import http.client
+    conn = http.client.HTTPSConnection("api.github.com", timeout=timeout)
+    try:
+        conn.request("GET", "/repos/Dawncoral/wallaby-memory/releases/latest",
+                     headers={"User-Agent": "wallaby-memory", "Accept": "application/vnd.github+json"})
+        response = conn.getresponse()
+        if response.status != 200:
+            return None
+        body = response.read(131073)
+        if len(body) > 131072:
+            return None
+        release = json.loads(body)
+        if not isinstance(release, dict) or release.get("draft") is not False or release.get("prerelease") is not False:
+            return None
+        tag = release.get("tag_name")
+        if isinstance(tag, str) and tag.startswith("v") and RELEASE_NUMBER.fullmatch(tag[1:]):
+            return tag[1:]
+    finally:
+        conn.close()
+    return None
+
+
+def latest_release(timeout=CHECK_TIMEOUT):
+    # Socket timeouts alone do not bound DNS or a response arriving one byte at a time.
+    if os.environ.get("WALLABY_MEMORY_NO_NETWORK") == "1":
+        return None
+    import threading
+    result = []
+
+    def fetch():
+        try:
+            result.append(_github_release(timeout))
+        except Exception:  # malformed reply, offline, TLS error: never interfere with reading memory
+            pass
+
+    worker = threading.Thread(target=fetch, daemon=True)
+    worker.start()
+    worker.join(timeout)
+    return result[0] if result else None
+
+
+def update_status():
+    try:
+        state = _update_state()
+    except (OSError, ValueError, RecursionError):
+        return {"enabled": False, "error": "Cannot read update settings."}
+    return dict(state, enabled=bool(state), offline=os.environ.get("WALLABY_MEMORY_NO_NETWORK") == "1")
+# <<< release_checks v1 <<<
+
+
+def _check_due(state):
+    return bool(state) and ("attempt" not in state or not 0 <= time.time() - state["attempt"] < CHECK_SECONDS)
+
+
+def _pending_notice(state):
+    latest = state.get("latest")
+    return (latest and state.get("checked") and state.get("checked") == state.get("attempt")
+            and _vkey(latest) > _vkey(RULES_VERSION)
+            and _vkey(latest) > _vkey(state.get("notified", "0.0.0")))
+
+
+def _refresh_release(attempt):
+    try:
+        latest = latest_release()
+        if latest:
+            with _update_lock():
+                state = _update_state()
+                if state.get("attempt") == attempt:  # the user may have turned checks off in the meantime
+                    state.update(latest=latest, checked=attempt)
+                    _save_updates(state)
+    except Exception:  # a failed check leaves the reservation in place for six hours
+        pass
+
+
+def _check_releases():
+    """Only the background worker reserves a request. Never hold the lock across the network."""
+    if os.environ.get("WALLABY_MEMORY_NO_NETWORK") == "1":
+        return CHECK_SECONDS
+    try:
+        state = _update_state()
+        if _check_due(state):
+            with _update_lock(wait=0):
+                state = _update_state()
+                if _check_due(state):
+                    state["attempt"] = int(time.time())
+                    _save_updates(state)
+                    attempt = state["attempt"]
+                else:
+                    attempt = None
+            if attempt is not None:
+                _refresh_release(attempt)
+        elif _pending_notice(state):  # caches from an older release have no persistent lock yet
+            with _update_lock(wait=0):
+                pass
+        if state.get("attempt"):
+            return max(1, min(CHECK_SECONDS, state["attempt"] + CHECK_SECONDS - time.time()))
+    except (OSError, ValueError, RecursionError, LockError):
+        pass
+    return 60  # settings disabled, busy or unavailable
+
+
+class ReleaseNotices:
+    """One worker per server. A read can claim an existing result without creating or writing a file."""
+
+    def __init__(self):
+        self.acks = queue.Queue()
+        self.ready = threading.Event()
+        self.worker = threading.Thread(target=self.run, daemon=True)
+
+    def run(self):
+        delay = _check_releases()
+        self.ready.set()
+        deadline = time.monotonic() + delay
+        while True:
+            try:
+                job = self.acks.get(timeout=max(0, deadline - time.monotonic()))
+            except queue.Empty:
+                delay = _check_releases()
+                deadline = time.monotonic() + delay
+                continue
+            try:
+                if job is None:
+                    return
+                lock, state = job
+                try:
+                    _save_updates(state)
+                except (OSError, ValueError):
+                    pass
+                finally:
+                    lock.__exit__(None, None, None)
+            finally:
+                self.acks.task_done()
+
+    def stop(self):
+        self.acks.put_nowait(None)
+        self.worker.join(0.2)  # best effort on shutdown, never on a tool call
+
+    def take(self):
+        """Only a displayed notice counts. An idle server must not consume another client's notice."""
+        if os.environ.get("WALLABY_MEMORY_NO_NETWORK") == "1":
+            return ""
+        try:
+            if not _pending_notice(_update_state()):
+                return ""
+            # No mkdir, create, wait, write or network on the read path. Keep the nonblocking
+            # reservation across clients until the worker has recorded this delivery.
+            lock = _update_lock(wait=0, create=False)
+            lock.__enter__()
+            try:
+                state = _update_state()
+                if not _pending_notice(state):
+                    return ""
+                latest = state["latest"]
+                state["notified"] = latest
+                self.acks.put_nowait((lock, state))
+                lock = None  # the worker now owns it
+                return (f"[update] wallaby-memory {latest} is available. This server uses {RULES_VERSION}. "
+                        f"See {RELEASE_URL}/tag/v{latest}")
+            finally:
+                if lock is not None:
+                    lock.__exit__(None, None, None)
+        except (OSError, ValueError, RecursionError, LockError):
+            return ""
+
+
+def start_release_checks(mem):
+    if os.environ.get("WALLABY_MEMORY_NO_NETWORK") != "1":
+        notices = ReleaseNotices()
+        try:
+            notices.worker.start()
+        except RuntimeError:  # no thread available: memory still works
+            return
+        mem.notices = notices
 
 
 MAX_REFS = 50
@@ -360,7 +896,7 @@ def status_block(mem):
         return f"MEMORY.md: ~{tokens} estimated tokens of a ~8k soft wall" + (" (over: split or retire lines)" if tokens > 8000 else "")
 
     def upgrade():
-        return "upgrade: " + (upgrade_hint(mem.installed_version()) or "none due")
+        return "file format upgrade: " + (upgrade_hint(mem.installed_version()) or "none due")
 
     def prints():
         fp = [f"{FILES[k]}={fingerprint(mem.path(k))}" for k in ("MEMORY", "NOW") if os.path.isfile(mem.path(k))]
@@ -386,13 +922,88 @@ def t_read(mem, args):
                 f"that folder first.", True)
     head = [f"[wallaby memory · files {mem.installed_version() or 'unmarked'} · server {SERVER_VERSION}]",
             CONFLICT_RULE]
+    notice = mem.notices.take() if mem.notices else ""
+    if notice:
+        head.append(notice)
     blocks = [b for b in (hints_block(mem, args), domain_block(mem, args)) if b]
     if _flag(args.get("brief")):
         return brief_text(mem, args, head, blocks), False
     core, label = (memory.strip(), "MEMORY.md") if _flag(args.get("full")) else memory_core(mem, memory)
-    text = ("\n".join(head) + f"\n\n=== {label} ===\n" + core + "\n\n=== NOW.md ===\n" + now.strip()
-            + "\n\n" + status_block(mem))
+    profile = profile_block(mem)
+    text = ("\n".join(head) + f"\n\n=== {label} ===\n" + core + "\n\n=== NOW.md ===\n" + now_view(now)
+            + (f"\n\n{profile}" if profile else "") + "\n\n" + status_block(mem))
     return text + "".join("\n\n" + b for b in blocks), False
+
+
+NOW_IDLE_SHOWN = 3
+
+
+def now_view(text):
+    """1.5.5, from the authors' own memory system, where a status line with no new event for 30 days goes dormant: it
+    stays in the file and leaves the read. memory_read leaves out NOW.md's dated lines older than NOW_IDLE_DAYS and
+    ends the block with how many there are, the first few In flight ones named. memory_locate and memory_section still
+    read the whole file. The governance CLI's `write now` and `write close` drop old Recently touched lines from the
+    file itself; In flight lines leave only through memory_close."""
+    lines = (text or "").strip().splitlines()
+    d, _ = today()
+    cutoff = (datetime.date.fromisoformat(d) - datetime.timedelta(days=NOW_IDLE_DAYS)).isoformat()
+    plain, section, drop, named = set(_plain_lines(lines)), "", set(), []
+    for i, ln in enumerate(lines):
+        if ln.startswith("## "):
+            section = ln[3:].strip().lower()
+            continue
+        m = i in plain and DATED_LINE.match(ln.strip())
+        if m and m.group(1) < cutoff:
+            drop.add(i)
+            if any(n in section for n in NOW_IN_FLIGHT):
+                named.append(f"[{m.group(1)}] {m.group(2)[:60]}")
+    if not drop:
+        return "\n".join(lines)
+    note = (f"[idle] {len(drop)} dated line(s) older than {NOW_IDLE_DAYS} days are not shown; memory_locate finds them.")
+    if named:
+        note += (f" In flight among them: " + "; ".join(named[:NOW_IDLE_SHOWN]) + ("; …" if len(named) > NOW_IDLE_SHOWN else "")
+                 + ". Close finished work with memory_close, or note it again with memory_now if it still moves.")
+    return "\n".join(ln for i, ln in enumerate(lines) if i not in drop) + "\n" + note
+
+
+PROFILE_BUDGET = 1200   # bytes of PROFILE.md lines that memory_read carries; what does not fit is counted, not dropped
+PROFILE_ASK = ("ask", "\u95ee")   # the "Always ask me first" heading, and 问 ("ask") for a translated one
+
+
+def profile_block(mem):
+    """1.5.5, from the authors' own memory system, where the user's profile reaches every session through its read.
+    PROFILE.md's dated lines, those under "Always ask me first" before the rest, at most PROFILE_BUDGET bytes, with
+    how many more lines the file holds. Until 1.5.5 this server never read PROFILE.md, so a profile kept current with
+    harvest and confirm reached an agent only when something told it to open the file."""
+    path = os.path.join(mem.root, "PROFILE.md")
+    if not os.path.isfile(path) or not is_inside_root(mem.root, path):
+        return ""
+    try:
+        lines = _read_text(path).splitlines()
+    except (OSError, ValueError):
+        return ""
+    first, rest, section = [], [], ""
+    for i in _plain_lines(lines):
+        ln = lines[i]
+        if ln.startswith("## "):
+            section = ln[3:].strip()
+            continue
+        if DATED_LINE.match(ln.strip()):
+            (first if any(w in section.lower() for w in PROFILE_ASK) else rest).append((section, ln.strip()))
+    if not first and not rest:
+        return ""
+    out, size, shown, last = ["=== PROFILE.md (how to work with this user) ==="], 0, 0, None
+    for section, ln in first + rest:
+        add = ([f"## {section}"] if section != last else []) + [ln]
+        size += sum(len(x.encode("utf-8")) + 1 for x in add)
+        if size > PROFILE_BUDGET and shown:
+            break
+        out += add
+        shown, last = shown + 1, section
+    left = len(first) + len(rest) - shown
+    if left:
+        out.append(f"… {left} more line(s) in PROFILE.md: read it before work they may cover")
+    return "\n".join(out)
 
 
 # ---- 1.5.0 · read in tiers -------------------------------------------------------------------------------------
@@ -409,7 +1020,10 @@ CORE_BUDGET = 6500             # bytes the core aims at; a bigger core is still 
 CORE_NAMES = ("active", "rules", "goals", "facts", "red lines",
               "当前", "规则", "目标", "事实", "红线", "铁律")  # and in Chinese
 READ_CONFIG = os.path.join(".memory", "read.json")
-RULE_LINE_RE = re.compile(r"\b(never|must not|do not|don't)\b|禁止|不得|严禁|永不|不要", re.I)
+# 1.5.5: a rule that says what must happen is a rule too ("must", "always"; 必须, 务必, 一律: must, be sure to, without
+# exception), not only one that forbids; the governance CLI's rule audit already counted both.
+RULE_LINE_RE = re.compile(r"(?<![A-Za-z0-9_])(never|must|always|do not|don't)(?![A-Za-z0-9_])"
+                          r"|禁止|不得|严禁|永不|不要|必须|务必|一律|红线", re.I)
 RULE_LINES_MAX = 20
 
 
@@ -568,7 +1182,16 @@ def hints_block(mem, args):
     return "\n".join(lines)
 
 
-INDEX_PART_RE = re.compile(r"`(INDEX/[^`\s]+\.md)`")
+# >>> index_parts v1 >>>  (source: extras/shared/index_parts.py | python3 extras/embed.py sync)
+_INDEX_PART = re.compile(r"`(INDEX/[^`\s]+\.md)`")
+
+
+def index_part_refs(main):
+    """One hop, using the forward-slash references emitted by the splitter."""
+    return sorted({rel for rel in _INDEX_PART.findall(main)
+                   if "\\" not in rel and ".." not in rel.split("/")})
+# <<< index_parts v1 <<<
+
 GOVERNANCE_BUNDLED = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir,
                                                    "memory-governance", "memory_governance.py"))
 
@@ -577,9 +1200,9 @@ def index_text(mem):
     """INDEX.md plus the parts it points to (INDEX/<part>.md after a topic split): one hop, no deeper."""
     main = mem.read("INDEX")
     texts = [main]
-    for rel in sorted(set(INDEX_PART_RE.findall(main))):
+    for rel in index_part_refs(main):
         part = os.path.join(mem.root, rel)
-        if ".." in rel.split("/") or not inside_root(mem.root, part):
+        if not is_inside_root(mem.root, part):
             continue   # INDEX/<part>.md lives under INDEX/; nothing else is read through this pointer
         if os.path.isfile(part):
             try:
@@ -593,27 +1216,91 @@ SERVER_DIR = os.path.dirname(os.path.realpath(__file__))
 TRUST_ENV = "WALLABY_MEMORY_TRUST_SCRIPTS"
 
 
-# sha256 (first 16 hex digits, CRLF read as LF) of every memory_governance.py, health_check.py and reconcile.py a
+# SHA-256 (64 hex digits, CRLF read as LF) of every memory_governance.py, health_check.py and reconcile.py a
 # wallaby-memory release has shipped. test_release_metadata checks that this version's files are listed and that the
 # list stays inside the installer's KNOWN_SCRIPT_HASHES.
 KNOWN_SCRIPT_HASHES = frozenset("""
-00ab26343dbd0e01 02686d0af572a202 053ae9d1d7ec9989 222f45997b949bcc 2272c708da713e45 280d89e5f293dcc0
-2895507f0b1df166 2979ba80ca12561f 333c57b07cb00545 37944e521500b1fe 3b1b7d1b76eec15a 3f2c26a12cb651c3
-40d4a1acffa69c36 4170687e7cbe3bf1 4205cc1906d71f72 430fcdf6507114ab 4337160f6941d35d 493c5fece0628aa9
-52a3b81dffcb055c 53107b4cb8ccf4a9 550383e0a7a01fd6 574a4fb46239ff03 5e6c42d7974a1f49 6371ec1b4262f9af
-64b634e19068c0b6 6ba3550ca1b3a0e6 6d387d824dddcdb4 6d726fe479ada601 6f1ebc0b01180f17 79b8f4041aa2c167
-7b232791aeb2ec2e 83074e2b8c10ca2e 840309163126de0e 855c515ac680110d 894124a070c1badd 8c9f074c640fdde5
-958d2459581bc40a 9ad3687433589900 9b20e560b9ba2f0e a38bca5772f3c70a a44bd134e8c7ebdd a7b6bec50c564132
-a81c5c25685e7360 ae4092b5b577fff0 b00987b7c1a0824f b19d50153da2eea0 c1383d78505b3ee6 c6e5ab87fdc4959c
-c78ffea5b2ea80e2 c9746205689e5213 cfbec45adf75522b d168e2c84af9ac49 d2c684dc45994eb8 d7f8fc1908c87af7
-daee09830ba4b3fd e0abeaf7accafaa0 e0e0e8b4d8ba1751 e264dd11d597d1cb eb01f0ffa61a42dc ec3b6daea79a8feb
-ef9273b4fb5f7d6e f3b28145eead4302 fcb2ac9a26699aee
+00ab26343dbd0e01ef19d0aff2bec70357f4057e043cc12804e7aa565846d138
+02686d0af572a2027a967aef9c976a055927107e675572f2239d20bd0c79d413
+053ae9d1d7ec99891fbb97d88cccc644beb1be56167433c6410b7b9fb2ac90ec
+222f45997b949bcc306f6516f8c3bc334410fd90140dbe08ec780dce5a8a65d5
+2272c708da713e4577f8608d2781d0e0dc15ba9d9584faba1eab6fa5ffdb1e56
+280d89e5f293dcc01d22f0d72338f83798698a22a2351c38bc6cb0713843a6c3
+2895507f0b1df166184a907e86e46c4acfd7a898c959e3e103770145e242f57a
+2979ba80ca12561f565104f55208ebcd7475b435012b06106e69835d5aa8aa82
+30e18e2974d234cadf1ff17916dc1185540297d198d00c357fa3349b62c39fe8
+333c57b07cb0054503ac14d682dc35b2dad876a14ef440c6fdaaae4f5f743698
+37944e521500b1fee81c8f85d51484fae26a024b900cfcd1495eb25e56155425
+3b1b7d1b76eec15afe1bbcc0ea2deb75ebc5a4000b06e3633194bc138b6eb505
+3f2c26a12cb651c3fab02b5b0aee720e89476f433c6a481a44815617f8cb55f6
+40d4a1acffa69c36450165d2e3314cfedd805387485bab35c4ed28216de65615
+4170687e7cbe3bf1111112cec6e693518cbf0539398a2f813d1a943bcb745187
+4205cc1906d71f72b0d90eafe96757778aad3007c0460157352442a9cce100c4
+430fcdf6507114abfcc29e6def79c5bf60f3b5c617c7196f644306c6a604b678
+4337160f6941d35d53877e9b04128dfa135acd74b2dee331c5d0f78bfbcf90ab
+493c5fece0628aa9b4bbf4fae0a6b2bd5147d20bfa7d55101a20ff8ebe36f557
+52a3b81dffcb055c47e3b960c22b9dba7ab4f582b194873b292664e25863fc69
+53107b4cb8ccf4a9a8fbb52b436c70543211a6b5050857bbb8d23e6d45d47ba0
+550383e0a7a01fd6569c36b9e3141dcea2c9a3cebbceeaa699bbc71db5020a3a
+574a4fb46239ff037c1d2483d610728dbf58b43821e816710bc37135ff702218
+5e6c42d7974a1f4902dfa9db3bd3d5a127166c10bef636daf6337a215db2cb38
+5f7acc7d53fe65682f67a074aa4a3a5e245086f81558c3c252ab049daa0cce07
+60b55a0681cf359c46f680221483972372563acbd928e490e98326455b3913ca
+6371ec1b4262f9afcf7142112a4994aead31889e41f109c20c6990df9cde2547
+64b634e19068c0b6295527bcbb5fcca5b8fbdeb164b8207fe617f81dcb7f242a
+6ba3550ca1b3a0e603522312b61d4f58b96b71eacfaa2725fdb9e295389aa5de
+6d387d824dddcdb41c074c2a87dae94ec0145c65d78300e3f224a8be070533f6
+6d726fe479ada601fd606b419c6297e98dc074fba3f8fb3e7b6e8921d1448c8b
+6f1ebc0b01180f1732682e375ea59e8728233ecb5f74244b98612a372fe617bc
+79b8f4041aa2c167a178dcd1d450d482849dd4e7f03bdae4c385752d32acef8e
+7b232791aeb2ec2e092c034e7cec1ff83f4ea665da3c818911a43b2782add323
+83074e2b8c10ca2eea6b2f2279e868f0ce8e6a30c31f8ca56745d294b8cb79cd
+840309163126de0e3df611184c15a77eecbc58107cbd12bbe156088e46fd450a
+855c515ac680110dd09dbdc011383a2cdb9bdffc86b3f9c00e13f0685540b4f1
+894124a070c1badd7948278e66d5337de739d0650b12bb9609ca77aa06f2817d
+8c9f074c640fdde5845866a2b2b9fb8c30fff741e613a620649526971355c51d
+958d2459581bc40afe16c93a31ca5e7833fbf4e374fd58d5f289e841ce99dc32
+9ad36874335899001a15690855a6b8409d5cb09d78cde2e57c7f389893c13ec4
+9b20e560b9ba2f0e8dbbdc8a91a44e12dcb4d4a08e4f6dca66da066a36f18500
+a38bca5772f3c70a673182cbcce2b37d5f08431bfcc43d52eddda86e30b2d36b
+a44bd134e8c7ebdd0f01d6d48adce1d950a4de634f574c81f7720c39ad9c2ca2
+a7b6bec50c5641328a288ac09795130366478fd360098bba4822bc4ccbfa84ff
+a81c5c25685e73605550d3a5ea1c0d44ed57ab2f3b8834d63eaf70e80a90d846
+ae4092b5b577fff0965aaa4e21e6c50078ec71d240d318ee74c50730c21233e0
+b00987b7c1a0824facda9abdeed1e7f8ebf2293ce8e6bcb8ab92e9703deae2f5
+b19d50153da2eea097b5930babc8cd868c6a09cfec30e5913cc90d89f1b1cd27
+c1383d78505b3ee6aceec9c8732fe4c3ad862bb9774c2ee08d95f56c5848606e
+c6e5ab87fdc4959cc01549fffc88a54307117c843efaf48e6e96b4c15cb5317a
+c78ffea5b2ea80e2990f16d5946755748eba1683430ca8b6262dc9df8d87b001
+c9746205689e5213e788899c7601fc9a642cfefa62ad17bc28d7b1b65e245484
+cfbec45adf75522b612d0d35f321ea1773f3603a3778c0a350afd73ee3923c7d
+d168e2c84af9ac49f5aee1191c6bba8a4a33265bfba5cb4993bcad0e6fe7f377
+d2c684dc45994eb8735f63a69e0464cf7489e6c08230460740367f2c42b238d4
+d7f8fc1908c87af77238b10c7e4cea8f35241839866bd83ce0fba182dec7fbc9
+daee09830ba4b3fd62b8704da6270efc61a9590b1148ec6a3801f9e145bedec2
+e0abeaf7accafaa090a13816fb99a2281e1aa580611eee65b93e788931af9f7c
+e0e0e8b4d8ba1751ecc337c0f5d2a7a2acf8a4c990be09144ee0f8843d2523a6
+e264dd11d597d1cb68d864817b58ccd9d65ccf8c640c243957ba381f7127a7cf
+e73fb59cdbd11623f789c4e5fa8e2484cf2caebc902ba7b6463f9d9564a6e230
+eb01f0ffa61a42dc0e1c7dfb0cca8254dafb832c8813f56acbb39ed009906002
+ec3b6daea79a8feb6f59319868afaeb216dab51806638513f28c20689d52216d
+ef9273b4fb5f7d6e3f53fd77ca837de93161b02afcc28a206ac32ad4ec18deda
+efc241ba914d25f92d7fa1f386dd6778c186d5cf1394e84236694940595d5191
+f3b28145eead4302ec43f8d055da777400b417ad7cb370429d2d1797a6fef100
+fcb2ac9a26699aeee66338389f9a4d2438e34cae3eda8536398cc3b073f743f9
 """.split())
 
 
 def project_copy(mem):
     """True when this server is the copy installed in <root>/scripts/, the folder the client config runs it from."""
     return os.path.realpath(os.path.join(mem.root, "scripts")) == SERVER_DIR
+
+
+# >>> script_hash v1 >>>  (source: extras/shared/script_hash.py | python3 extras/embed.py sync)
+def _script_digest(data: bytes) -> str:
+    """Match entire script releases across Git LF and CRLF checkouts."""
+    return hashlib.sha256(data.replace(b"\r\n", b"\n")).hexdigest()
+# <<< script_hash v1 <<<
 
 
 def script_note(mem, name):
@@ -631,12 +1318,12 @@ def script_note(mem, name):
         if os.path.getsize(path) > MAX_SCAN_FILE:
             return "not run: it is bigger than any copy a wallaby-memory release ships."
         with open(path, "rb") as f:
-            digest = hashlib.sha256(f.read().replace(b"\r\n", b"\n")).hexdigest()[:16]
+            digest = _script_digest(f.read())
     except OSError:
         return "not run: it could not be read."
     if digest in KNOWN_SCRIPT_HASHES:
         return ""
-    return (f"not run: it is not a copy any wallaby-memory release ships (sha256 {digest}…), so it may be a hand edit "
+    return (f"not run: it is not a copy any wallaby-memory release ships (sha256 {digest}), so it may be a hand edit "
             f"or code that came with the repository. Read it, then run it yourself or set {TRUST_ENV}=1 for this server.")
 
 
@@ -646,7 +1333,7 @@ def safe_arg(value):
     return "./" + value if value.startswith("-") else value
 
 
-def run_governance(mem, argv):
+def run_governance(mem, argv, stdin=None):
     """Run the project's governance CLI (when trusted, see script_note; else the bundled copy) with --target; None when
     neither has the command."""
     tried = []
@@ -656,27 +1343,42 @@ def run_governance(mem, argv):
         if not os.path.isfile(cli) or cli in tried:
             continue
         tried.append(cli)
-        r = subprocess.run([sys.executable, cli, "--target", mem.root] + argv, capture_output=True, text=True, timeout=60)
+        r = subprocess.run([sys.executable, cli, "--target", mem.root] + argv,
+                           input=stdin, capture_output=True, text=True, timeout=60)
         if r.returncode == 2 and "invalid choice" in r.stderr:
             continue  # a CLI older than 1.4.3 has no route/lookup
         return r
     return None
 
 
-def cli_write(mem, argv):
+def writer_identity(mem):
+    """A client name identifies a writer. It grants no permissions."""
+    identity = actor_identity(client=CLIENT)
+    identity.update(actor_fields(identity["actor"] or "cli"))
+    return identity
+
+
+def cli_write(mem, argv, entry=None):
     """Send a write through the governance CLI when the project has .memory/. Returns (result, error):
     (None, None) means "write the file here, the old way": no .memory/, or no CLI with the write command."""
     if not os.path.isdir(os.path.join(mem.root, ".memory")):
         return None, None
-    actor = re.sub(r"[^A-Za-z0-9_.:@/-]", "", CLIENT)[:64] or "mcp"
-    r = run_governance(mem, ["write"] + argv + ["--json", "--actor", actor])
+    identity = writer_identity(mem)
+    stdin = None
+    if entry is not None:
+        # A single batch entry keeps per-call fields off the command line and out of the server's environment.
+        argv, stdin = ["batch", "--file", "-"], json.dumps(entry)
+    # Freeze the same decision as status, including an ambiguous environment ("cli").
+    flags = ["--actor=" + identity.get("via", identity["actor"])]
+    r = run_governance(mem, ["write"] + argv + ["--json"] + flags, stdin)
     if r is None:
         return None, None
     if r.returncode != 0:
         return None, (r.stderr or r.stdout).strip()[:2000] or "the governance CLI failed without a message"
     try:
-        return json.loads(r.stdout), None
-    except ValueError:
+        result = json.loads(r.stdout)
+        return (result[0] if entry is not None else result), None
+    except (ValueError, KeyError, IndexError, TypeError):
         return None, "the governance CLI answered with text that is not JSON"
 
 
@@ -694,7 +1396,8 @@ NO_GOVERNANCE = ("The governance CLI (1.4.3 or newer) is not installed under thi
 
 STATE_BUDGET = 1536   # bytes for the latest-state part of memory_locate
 STATE_PER_SOURCE = 5
-DONE_WORDS = re.compile(r"\b(shipped|done|merged|released|closed|fixed|deployed|launched|completed|finished)\b|已上线|已发布|已完成|已合并|已修", re.I)
+DONE_WORDS = re.compile(r"(?<![A-Za-z0-9_])(shipped|done|merged|released|closed|fixed|deployed|launched|completed|"
+                        r"finished)(?![A-Za-z0-9_])|已上线|已发布|已完成|已合并|已修", re.I)
 STATE_RULE = ("Current state comes from NOW.md and MEMORY.md; LOG.md explains how it changed; PROPOSALS.md is not a fact yet. "
               "A live check (git log, the running system) beats every file.")
 
@@ -702,7 +1405,7 @@ STATE_RULE = ("Current state comes from NOW.md and MEMORY.md; LOG.md explains ho
 def _log_files(mem):
     vols = os.path.join(mem.root, "LOG")
     extra = sorted((os.path.join(vols, n) for n in os.listdir(vols) if re.fullmatch(r"\d{4}-\d{2}\.md", n)
-                    and inside_root(mem.root, os.path.join(vols, n))),
+                    and is_inside_root(mem.root, os.path.join(vols, n))),
                    reverse=True) if os.path.isdir(vols) else []
     return [mem.path("LOG")] + extra
 
@@ -710,7 +1413,6 @@ def _log_files(mem):
 # 1.5.0: `split topic apply` moves a section to a topic file (MEMORY/<name>.md) and leaves one pointer line. Before,
 # memory_locate read only the old file, so a word that had moved out was no longer found.
 TOPIC_POINTER_RE = re.compile(r"^> Moved to `([^`]+\.md)` on \d{4}-\d{2}-\d{2}\. This is a pointer only; do not write here\.$")
-TOPIC_BODY_MARK = "<!-- split:body -->"
 TOPIC_FILES_MAX = 50
 OWN_FILES = set(FILES.values())
 
@@ -755,10 +1457,10 @@ def _dated_hits(path, terms, undated=None, body_only=False):
     except (OSError, ValueError):
         return []
     out, section, fence, comment = [], "", False, False
-    header = body_only and TOPIC_BODY_MARK in text
+    header = body_only and TOPIC_MARK in text
     for n, ln in enumerate(text.splitlines(), 1):
         if header:
-            header = ln.strip() != TOPIC_BODY_MARK
+            header = ln.strip() != TOPIC_MARK
             continue
         if ln.lstrip().startswith(("```", "~~~")):
             fence = not fence
@@ -774,16 +1476,27 @@ def _dated_hits(path, terms, undated=None, body_only=False):
         if ln.startswith("## "):
             section = ln[3:].strip()
         s = ln.strip()
-        m = LINE_RE.match(s)
+        m = DATED_LINE.match(s)
         if m:
-            if has_all(terms, m.group(2).lower()):
+            if has_all(terms, fold(m.group(2))):
                 out.append({"date": m.group(1), "text": m.group(2), "section": section, "line": n})
-        elif undated is not None and s and not HEADING_RE.match(s) and has_all(terms, s.lower()):
+        elif undated is not None and s and not HEADING_RE.match(s) and has_all(terms, fold(s)):
             undated.append({"text": BULLET_RE.sub("", s), "section": section, "line": n})
     return out
 
 
 ID_WORD_RE = re.compile(r"[a-z]{1,2}-\d+[a-z]?")
+
+
+# 1.5.5: full-width letters, digits and punctuation (ＣＳＶ, Ｖｕｅ３, a full-width space) read as their ASCII
+# forms on both sides of a match, so a query typed with a Chinese input method finds text typed without one.
+_FOLD = {c: c - 0xFEE0 for c in range(0xFF01, 0xFF5F)}
+_FOLD[0x3000] = 0x20
+
+
+def fold(text):
+    """Lower case, with full-width ASCII read as ASCII. Every side of a locate match goes through it."""
+    return str(text).translate(_FOLD).lower()
 
 
 def has_all(words, low):
@@ -881,6 +1594,7 @@ SUPERSEDED_MARKS = ("[superseded", "[\u5df2\u53d6\u4ee3")         # "[superseded
 ID_RE = re.compile(r"(?<![A-Za-z0-9])([A-Za-z]{1,2}-\d+[a-z]?)(?![0-9A-Za-z])")
 ID_EDGE = ("()[],;:?!\"' \uff08\uff09\u3010\u3011\u300c\u300d\u300e\u300f\u300a\u300b"     # brackets, ASCII and full width
            "\uff0c\u3001\uff1b\uff1a\u3002\uff1f\uff01\u201c\u201d\u2018\u2019")            # full-width punctuation, curly quotes
+ONE_CJK_RE = re.compile("[\u3400-\u9fff\uf900-\ufaff]")     # one Chinese character alone
 SENTENCE_RE = re.compile("[\u4e00-\u9fff]{8,}")                # eight Chinese characters in a row: a sentence, not a word
 LOCATE_DEFAULT, LOCATE_MAX = 8, 50       # lines
 LOCATE_ENTRIES = 3                       # entries listed at most
@@ -1099,7 +1813,7 @@ def _entry_rows(lines, rel, words):
     """Entries of one file that hold every word in the ID and title or anywhere in the entry."""
     rows = []
     for n, eid, date, title, fields, body in heading_entries(lines):
-        head, low = (eid + " " + title).lower(), body.lower()
+        head, low = fold(eid + " " + title), fold(body)
         if not (all(w in head for w in words) or (words and all(w in head or w in low for w in words))):
             continue
         status = next((v for k, v in fields.items() if k.lower() in STATUS_FIELDS), "")
@@ -1144,8 +1858,8 @@ def _entry_hits(files, words, ids):
 
 
 LATER_ROWS = 3                           # later lines are given when this many entries or fewer matched (or by ID)
-REVERSAL_RE = re.compile(r"\b(?:revert(?:ed|s)?|roll(?:ed|s)? back|rollback|withdr[ae]wn?|cancell?ed|called off|paused|"
-                         r"reopened|superseded|undone|backed out)\b|\u6682\u505c|\u56de\u6eda|\u64a4\u56de|\u5e9f\u6b62|"
+REVERSAL_RE = re.compile(r"(?<![A-Za-z0-9_])(?:revert(?:ed|s)?|roll(?:ed|s)? back|rollback|withdr[ae]wn?|cancell?ed|called off|paused|"
+                         r"reopened|superseded|undone|backed out)(?![A-Za-z0-9_])|\u6682\u505c|\u56de\u6eda|\u64a4\u56de|\u5e9f\u6b62|"
                          r"\u53d6\u6d88|\u91cd\u5f00|\u4f5c\u5e9f", re.I)   # and pause, roll back, withdraw, repeal, cancel, reopen, void in Chinese
 NOT_BEFORE_RE = re.compile(r"\b(?:no|not|never|without)\s+(?:\w+\s+)?$", re.I)
 ZH_NOT_BEFORE = ("\u65e0", "\u672a", "\u4e0d", "\u6ca1", "\u975e", "\u514d", "\u9632")   # no, not yet, not, none, non-, free of, against
@@ -1238,7 +1952,7 @@ def _scan(files, words, limit, spans=()):
             m = re.match(r"^#{1,6}\s+(.+?)\s*$", line)
             if m:
                 heading = m.group(1)
-            low = line.lower()
+            low = fold(line)
             if not has_all(words, low):
                 continue
             total += 1
@@ -1256,12 +1970,18 @@ def _scan(files, words, limit, spans=()):
     return (active + sunk)[:limit], total, inside
 
 
-def _relax_groups(files, words):
+def _relax_groups(files, words, plain=()):
     """When nothing matched: [(the words to keep, lines), ...], fewest lines first. Only the largest groups of words
-    that meet on one line (or in one entry) count; a single word counts only with RELAX_SINGLE_MAX lines or fewer."""
+    that meet on one line (or in one entry of an entry file) count; a single word counts only with RELAX_SINGLE_MAX
+    lines or fewer. plain: more files, read line by line only (1.5.5: MEMORY.md and NOW.md with their topic files).
+    1.5.5: a single Chinese character (用, 的, 是: "use", "of", "is") is in almost every line, so it is always dropped
+    and never holds a group together."""
     words = list(dict.fromkeys(words))
     n = len(words)
     if not 2 <= n <= RELAX_WORDS_MAX:
+        return []
+    words = [w for w in words if not ONE_CJK_RE.fullmatch(w)]
+    if not words:
         return []
     counts = {}
 
@@ -1272,22 +1992,23 @@ def _relax_groups(files, words):
                 m |= 1 << i
         return m
 
-    texts = []
-    for path, _rel in files:
-        try:
-            if os.path.getsize(path) > MAX_SCAN_FILE:
+    texts, plain_texts = [], []
+    for group, out in ((files, texts), (plain, plain_texts)):
+        for path, _rel in group:
+            try:
+                if os.path.getsize(path) > MAX_SCAN_FILE:
+                    continue
+                out.append(_read_lines(path))
+            except OSError:
                 continue
-            texts.append(_read_lines(path))
-        except OSError:
-            continue
-    for lines in texts:
+    for lines in texts + plain_texts:
         for line in lines:
-            m = mask_of(line.lower())
+            m = mask_of(fold(line))
             if m:
                 counts[m] = counts.get(m, 0) + 1
     for lines in texts:           # an entry need not hold the words on one line (one-line groups are counted above)
         for _n, eid, _d, title, _f, body in heading_entries(lines):
-            line_masks = {mask_of(ln) for ln in ((eid + " " + title).lower(), *body.lower().split("\n"))}
+            line_masks = {mask_of(ln) for ln in (fold(eid + " " + title), *fold(body).split("\n"))}
             whole = 0
             for m in line_masks:
                 whole |= m
@@ -1352,9 +2073,16 @@ def locate_entries(files, words, args, relax=True, logs=(), seen=None):
 
 
 def t_locate(mem, args):
-    q = one_line(args.get("query"), 200).lower()
+    text, err, _found = _locate(mem, args, relax=True)
+    return text, err
+
+
+def _locate(mem, args, relax):
+    """(text, error, found anything). 1.5.5: with WALLABY_MEMORY_RELAX=1, a query that matches nothing anywhere is
+    widened across the entry files and MEMORY.md and NOW.md (with their topic files), not the entry files alone."""
+    q = fold(one_line(args.get("query"), 200))
     if not q:
-        return "query is empty: say what you are looking for (a file, a topic, a name).", True
+        return "query is empty: say what you are looking for (a file, a topic, a name).", True, False
     terms = [t for t in re.split(r"\s+", q) if t]
     rows = []
     for ln in index_text(mem).splitlines():
@@ -1363,23 +2091,49 @@ def t_locate(mem, args):
             continue
         if s.lower().startswith(("| file", "| path", "| \u6587\u4ef6")):  # the last one is a Chinese "file" header
             continue
-        if all(t in s.lower() for t in terms):
+        if all(t in fold(s) for t in terms):
             rows.append(s)
     state = "\n\n".join(t for t in (state_text(state_hits(mem, terms)), undated_text(mem, terms)) if t)
     miss = (f"Nothing in INDEX.md matches \"{q}\". If the file exists, register it in INDEX.md the moment "
             "you find it; do not guess a path.")
     files = entry_files(mem)
     big = too_big_note(mem, files)
+    seen, entries, found = {}, "", False
+    if files:
+        try:
+            entries, found = locate_entries(files, terms, args, relax=False, logs=log_lines(mem), seen=seen)
+        except ValueError as e:
+            return f"limit: {e}", True, False
+    hint = ""
+    if relax and not (rows or found or state) and _relax_on():
+        plain = []
+        for key in ("NOW", "MEMORY"):
+            try:
+                plain.append((mem.path(key), FILES[key]))
+            except ValueError:
+                continue
+            plain += topic_files(mem, key)
+        groups = _relax_groups(files, terms, plain)
+        if len(groups) == 1:
+            kept = groups[0][0]
+            inner, err, got = _locate(mem, {**args, "query": " ".join(kept)}, relax=False)
+            if got and not err:
+                dropped = [w for w in dict.fromkeys(terms) if w not in kept]
+                return (f"{RELAX_MARK} nothing matched all the words; showing \"{' '.join(kept)}\" without "
+                        f"\"{' '.join(dropped)}\"\n\n" + inner), False, True
+        elif groups:
+            shown = " | ".join(f"\"{' '.join(kept)}\" {_count(cnt, 'line')}" for kept, cnt in groups[:RELAX_HINT_GROUPS])
+            more = f", {len(groups) - RELAX_HINT_GROUPS} more" if len(groups) > RELAX_HINT_GROUPS else ""
+            hint = (f"{RELAX_HINT_MARK} the words never meet on one line; fewer words would find: {shown}{more}; "
+                    "pick one and ask again")
+    any_found = bool(rows or found or state)
     if not files:       # no entry file: the answer is what it was before entries existed
-        tail = ("\n\n" + state if state else "") + ("\n\n" + big if big else "")
+        tail = ("\n\n" + state if state else "") + ("\n\n" + hint if hint else "") + ("\n\n" + big if big else "")
         if not rows:
-            return miss + tail, False
-        return "INDEX.md rows (a lookup, not a search):\n" + "\n".join(rows[:30]) + tail, False
-    seen = {}
-    try:
-        entries, found = locate_entries(files, str(args.get("query")).lower().split(), args, logs=log_lines(mem), seen=seen)
-    except ValueError as e:
-        return f"limit: {e}", True
+            sentence = ("\nA word here is a whole sentence: split it into 1-5 words, space separated."
+                        if not state and any(SENTENCE_RE.search(w) for w in terms) else "")
+            return miss + sentence + tail, False, any_found
+        return "INDEX.md rows (a lookup, not a search):\n" + "\n".join(rows[:30]) + tail, False, any_found
     parts = [entries] if found else []
     fuse = fuse_line(mem, seen.get("top"))
     if fuse:
@@ -1388,7 +2142,8 @@ def t_locate(mem, args):
         parts.append("INDEX.md rows (a lookup, not a search):\n" + "\n".join(rows[:30]))
     elif not found:
         parts += ([miss] if os.path.isfile(mem.path("INDEX")) else []) + [entries]
-    return "\n\n".join(parts + ([state] if state else []) + ([big] if big else [])), False
+    return "\n\n".join(parts + ([state] if state else []) + ([hint] if hint else []) + ([big] if big else [])), \
+        False, any_found
 
 
 def too_big_note(mem, files):
@@ -1446,29 +2201,9 @@ def fuse_line(mem, top):
 SECTION_EXT = (".md", ".yaml", ".yml", ".json", ".txt", ".csv")
 SECTION_LINES = 400
 SECTION_BYTES, SECTION_BYTES_MAX = 12 * 1024, 24 * 1024
-# A file whose name says it holds secrets is never read or listed. Plain "token" is left out on purpose: a memory
-# file about token budgets is common, so only names that pair it with a service or kind (github_token) count.
-SECRET_NAME_RE = re.compile(
-    r"secret|credential|password|passwd|private[_-]?key|api[_-]?key|access[_-]?key"
-    r"|^\.env(?:\..+)?$|^\.(?:netrc|pgpass|npmrc|pypirc)$|^id_(?:rsa|dsa|ecdsa|ed25519)"
-    r"|\.(?:pem|key|p12|pfx|jks|keystore|ppk)$"
-    r"|(?:access|auth|bearer|refresh|github|gh|npm|pypi|hf|slack|bot)[_-]?tokens?\b", re.I)
-
 
 def _norm(text):
     return re.sub(r"[^\w]+", "", text or "", flags=re.UNICODE).lower()
-
-
-def _headings(lines):
-    out, fence = [], False
-    for i, line in enumerate(lines):
-        if line.startswith(("```", "~~~")):
-            fence = not fence
-            continue
-        m = None if fence else re.match(r"^(#{1,6})\s+(.+?)\s*$", line)
-        if m:
-            out.append((i, len(m.group(1)), m.group(2)))
-    return out
 
 
 def t_section(mem, args):
@@ -1518,6 +2253,24 @@ def t_section(mem, args):
     return head + "\n" + "\n".join(kept), False
 
 
+# 1.5.5: a new ID comes from the CLI, never from the agent's own count. take names a series (D for decisions); the CLI
+# takes the next free ID of it under a lock and puts it in front. A new ID typed into the text is refused by the CLI.
+TAKE_DOC = {"type": "string", "description": "series, e.g. D, to prepend a new ID"}
+
+
+def take_args(args):
+    """(["--take=D"], None), ([], None) without take, or (None, error)."""
+    take = str(args.get("take") or "").strip().upper()
+    if not take:
+        return [], None
+    if not re.fullmatch(r"[A-Z]{1,4}", take):
+        return None, "take is a series of one to four capital letters, for example D."
+    return ["--take=" + take], None
+
+
+NO_TAKE = "take needs the governance CLI and .memory/, which hand out IDs under a lock. Nothing was written."
+
+
 def t_propose(mem, args):
     fact = redact(one_line(args.get("fact")))
     source = redact(one_line(args.get("source"), 200))
@@ -1530,9 +2283,15 @@ def t_propose(mem, args):
         if any(low == x["text"].split(" — source:")[0].strip().lower() for x in mem.lines(key)):
             return f"Already in {FILES[key]}: nothing added.", False
     origin = re.sub(r"[^A-Za-z0-9_.:-]", "", ORIGIN)[:64]
-    res, err = cli_write(mem, ["propose", "--text=" + fact, "--source=" + source] + (["--origin=" + origin] if origin else []))
+    take, err = take_args(args)
     if err:
         return err, True
+    res, err = cli_write(mem, ["propose", "--text=" + fact, "--source=" + source] + (["--origin=" + origin] if origin else [])
+                         + take)
+    if err:
+        return err, True
+    if res is None and take:
+        return NO_TAKE, True
     if res is not None:
         if res.get("skipped"):
             return res["skipped"][:1].upper() + res["skipped"][1:] + ".", False
@@ -1545,14 +2304,52 @@ def t_propose(mem, args):
     return f"Proposed (not a fact until a person approves it):\n{line}", False
 
 
-def t_note(mem, args):
+def document_entry(args, meta, **entry):
+    """Validate once for both log and close. Only copy fields from this call."""
+    files = args.get("files", [])
+    if not isinstance(files, list) or len(files) > 10:
+        return None, "files must be a list of up to 10 project paths."
+    if not files:
+        return None, None
+    for path in files:
+        if (not isinstance(path, str) or not path or path != one_line(path, 300) or path != redact(path)
+                or re.search(r'[\\:*?<>|#]', path) or off_limits(path)
+                or any(not p or p.startswith(".") for p in path.split("/"))):
+            return None, "Use relative file paths without hidden or sensitive names."
+    entry["files"] = files
+    fields = ("model", "modelId", "reasoning_effort", "reasoningEffort", "reasoning")
+    from_meta = isinstance(meta, dict) and any(k in meta for k in fields)
+    report = meta if from_meta else args
+    # A long-lived server cannot use its startup environment as evidence about a later call.
+    if meta is not None or any(k in args for k in fields):
+        model = report.get("model", report.get("modelId"))
+        effort = report.get("reasoning_effort", report.get("reasoningEffort"))
+        if effort is None and isinstance(report.get("reasoning"), dict):
+            effort = report["reasoning"].get("effort")
+        entry.update(model=model if isinstance(model, str) and len(model) <= 80 else None,
+                     reasoning_effort=effort if isinstance(effort, str) and len(effort) <= 24 else None,
+                     _mcp_meta=from_meta)
+    return entry, None
+
+
+def t_note(mem, args, meta=None):
     text = redact(one_line(args.get("text")))
     if not text:
         return "text is empty.", True
     who = redact(one_line(args.get("source") or "agent", 80))
-    res, err = cli_write(mem, ["log", "--text=" + text, "--source=" + who])
+    take, err = take_args(args)
     if err:
         return err, True
+    entry, err = document_entry(args, meta, face="log", text=text, source=who)
+    if err:
+        return err, True
+    if entry and take:
+        entry["take"] = take[0].split("=", 1)[1]
+    res, err = cli_write(mem, ["log", "--text=" + text, "--source=" + who] + take, entry)
+    if err:
+        return err, True
+    if res is None and take:
+        return NO_TAKE, True
     if res is not None:
         return f"Logged in LOG.md:\n{written_line(res)}", False
     d, month = today()
@@ -1577,8 +2374,44 @@ def t_now(mem, args):
     d, _ = today()
     line = f"- [{d}] {item}; details: {pointer}"
     with mem.locked():
-        mem.insert_after("NOW", "## In flight", line)
+        mem.insert_after("NOW", now_heading(mem), line)
     return f"NOW.md updated:\n{line}", False
+
+
+def now_heading(mem):
+    for ln in (mem.read("NOW") or "").splitlines():
+        s = ln.strip()
+        if s.startswith("## ") and any(n in s[3:].lower() for n in NOW_IN_FLIGHT):
+            return s
+    return "## In flight"
+
+
+def t_close(mem, args, meta=None):
+    """1.5.5: tracked work finished, in one action: its line leaves NOW.md and LOG.md gets the entry with the evidence.
+    The evidence is checked when it is written (a path that exists, a commit, a link, an ID, the user's quoted words),
+    so a weekly scan of the wording is no longer the only thing that notices a NOW.md left behind."""
+    match = one_line(args.get("match"), 200)
+    text = redact(one_line(args.get("text")))
+    pointer = redact(one_line(args.get("pointer"), 200))
+    if not match or not text:
+        return "match (words in NOW.md) and text (what happened) are both needed.", True
+    if not pointer:
+        return ("pointer is required: evidence a person can check, such as a path in this project, a commit, a link, "
+                "an ID, or the user's words in quotes."), True
+    entry, err = document_entry(args, meta, face="close", match=match, text=text, pointer=pointer)
+    if err:
+        return err, True
+    res, err = cli_write(mem, ["close", "--match=" + match, "--text=" + text, "--pointer=" + pointer], entry)
+    if err:
+        return err, True
+    if res is None:
+        return ("memory_close needs the governance CLI and .memory/, which make the two edits one action. Without "
+                "them, remove the line from NOW.md yourself, then call memory_note with the evidence."), True
+    out = []
+    for f in res.get("files") or []:
+        out += [f"{f.get('file')}: - {r}" for r in f.get("removed") or []]
+        out += [f"{f.get('file')}: + {r.get('text', '')}" for r in f.get("added") or []]
+    return "Closed:\n" + "\n".join(out), False
 
 
 def t_check(mem, args):
@@ -1615,8 +2448,8 @@ def t_check(mem, args):
 
 def t_lookup(mem, args):
     registry = one_line(args.get("registry") or "capability", 20).lower()
-    if registry not in ("capability", "map", "goal"):
-        return "registry must be 'capability' (CAPABILITIES.md), 'map' (MAP.md), or 'goal' (Goals in MEMORY.md).", True
+    if registry not in ("capability", "map", "goal", "docs"):
+        return "registry must be 'capability', 'map', 'goal' or 'docs'.", True
     argv = ["lookup", "--json", "--registry", registry, "--query=" + one_line(args.get("query"), 200)]
     if args.get("status"):
         argv += ["--status=" + one_line(args.get("status"), 40)]
@@ -1627,6 +2460,8 @@ def t_lookup(mem, args):
     argv += ["--limit", str(limit)] + (["--detail"] if args.get("detail") else [])
     r = run_governance(mem, argv)
     if r is None:
+        if registry == "docs":
+            return "Document lookup needs memory_governance.py 1.5.5 or newer. Check both scripts with doctor.", True
         return NO_GOVERNANCE, True
     return (r.stdout.strip(), False) if r.returncode == 0 else ((r.stderr or r.stdout).strip()[:2000], True)
 
@@ -1659,7 +2494,9 @@ def t_status(mem, args):
     memory = mem.read("MEMORY")
     facts = mem.lines("MEMORY")
     st = {"root": mem.root, "files_version": installed, "server_version": SERVER_VERSION,
+          "identity": writer_identity(mem),
           "rules_release": RULES_VERSION, "writes_format": CORE_FORMAT, "facts": len(facts),
+          "release_checks": update_status(),
           "facts_by_section": {s: sum(1 for f in facts if f["section"] == s) for s in sorted({f["section"] for f in facts})},
           "pending_proposals": len(mem.lines("PROPOSALS")),
           "in_flight": sum(1 for x in mem.lines("NOW") if x["section"].lower().startswith("in flight")),
@@ -1708,45 +2545,63 @@ def t_changes(mem, args):
             "or files (paths) to take their fingerprints now"), True
 
 
+DOCUMENT_ARGS = {
+    "files": {"type": "array", "items": {"type": "string"}, "maxItems": 10},
+    "model": {"type": "string", "maxLength": 80},
+    "reasoning_effort": {"type": "string", "maxLength": 24},
+}
+
 TOOLS = {
-    "memory_read": (t_read, "Call at the start of a task: MEMORY.md (core sections once it is big), NOW.md, the conflict rule, a status block. Pass task (the user's words) to see what may already exist; brief skips the files for a one-fact read.",
+    "memory_read": (t_read, "Start each task here for MEMORY.md, NOW.md, conflict rules and status. Pass task to find existing work. Use brief for one fact.",
                     {"type": "object", "properties": {
                         "task": {"type": "string", "description": "the user's words for the task"},
                         "paths": {"type": "array", "items": {"type": "string"}, "description": "files the task points to"},
                         "brief": {"type": "boolean"},
                         "full": {"type": "boolean", "description": "all of MEMORY.md"}}}),
-    "memory_locate": (t_locate, "Find a topic: entries, INDEX.md rows, and its latest state in NOW.md, MEMORY.md, LOG.md and PROPOSALS.md. Call it before you say something is done, shipped, or pending.",
-                      {"type": "object", "properties": {"query": {"type": "string", "description": "words to look up, e.g. 'pricing spec'"},
+    "memory_locate": (t_locate, "Find entries, INDEX.md rows and current status before saying work is done, shipped or pending.",
+                      {"type": "object", "properties": {"query": {"type": "string", "description": (
+                          "1-5 short words, e.g. 'pricing spec', all on one line or in one entry; not a whole "
+                          "question. On a miss, try other words")},
                                                         "limit": {"type": "integer"}},
                        "required": ["query"]}),
-    "memory_propose": (t_propose, "Propose a new durable fact or rule. It is queued in PROPOSALS.md for a person to approve; it does not become memory by itself.",
-                       {"type": "object", "properties": {"fact": {"type": "string", "description": "one line, the fact itself"},
-                                                         "source": {"type": "string", "description": "where it comes from: a path, a commit, the user's words"}},
+    "memory_propose": (t_propose, "Queue a fact or rule in PROPOSALS.md for human approval.",
+                       {"type": "object", "properties": {"fact": {"type": "string", "description": "one line"},
+                                                         "source": {"type": "string", "description": "path, commit or user's words"},
+                                                         "take": TAKE_DOC},
                         "required": ["fact", "source"]}),
-    "memory_note": (t_note, "Note something that happened (\"note this\"): one dated line on top of this month in LOG.md.",
-                    {"type": "object", "properties": {"text": {"type": "string"}, "source": {"type": "string"}}, "required": ["text"]}),
-    "memory_now": (t_now, "Tracked work moved: add one dated line under 'In flight' in NOW.md, with a pointer to the detail.",
+    "memory_note": (t_note, "Log work in LOG.md. List changed indexed docs in files. Omit unknown settings.",
+                    {"type": "object", "properties": {
+                        "text": {"type": "string"}, "source": {"type": "string"}, "take": TAKE_DOC,
+                        **DOCUMENT_ARGS}, "required": ["text"]}),
+    "memory_now": (t_now, "Add a dated item and pointer to NOW.md (In flight).",
                    {"type": "object", "properties": {"item": {"type": "string"}, "pointer": {"type": "string"}}, "required": ["item", "pointer"]}),
+    "memory_close": (t_close, "Move finished work from NOW.md to LOG.md. List changed docs in files.",
+                     {"type": "object", "properties": {
+                         "match": {"type": "string", "description": "words in NOW.md"},
+                         "text": {"type": "string"},
+                         "pointer": {"type": "string", "description": "checked path, commit, link, ID or user quote"},
+                         **DOCUMENT_ARGS},
+                      "required": ["match", "text", "pointer"]}),
     "memory_check": (t_check, "Weekly checks: doctor, else health_check.py and reconcile.py. Runs project scripts; no writes.",
                      {"type": "object", "properties": {}}),
-    "memory_status": (t_status, "Versions, counts and the memory budget; says when an upgrade is due.",
+    "memory_status": (t_status, "Client, versions, counts, budget and upgrades.",
                       {"type": "object", "properties": {}}),
-    "memory_lookup": (t_lookup, "Rows of CAPABILITIES.md, MAP.md, or the Goals in MEMORY.md. Search capabilities before building something new. Read-only JSON.",
+    "memory_lookup": (t_lookup, "Check capabilities first. Use docs for model reports and detail for history. Read-only JSON.",
                       {"type": "object", "properties": {
-                          "registry": {"type": "string", "enum": ["capability", "map", "goal"]},
-                          "query": {"type": "string", "description": "words that must all appear in a row"},
-                          "status": {"type": "string", "description": "capability state: active, incubating, retired"},
+                          "registry": {"type": "string", "enum": ["capability", "map", "goal", "docs"]},
+                          "query": {"type": "string", "description": "all words in one row"},
+                          "status": {"type": "string", "description": "active, incubating, retired"},
                           "limit": {"type": "integer", "description": "1-50, default 10"},
-                          "detail": {"type": "boolean", "description": "every column, untruncated"}}}),
-    "memory_route": (t_route, "Before or after a change: a card with what to reuse, the components and surfaces it touches, the tier, and the premises the paths depend on. Read-only JSON.",
+                          "detail": {"type": "boolean", "description": "full rows"}}}),
+    "memory_route": (t_route, "Plan a change. Get reuse options, components, tier and premises as read-only JSON.",
                      {"type": "object", "properties": {
-                         "intent": {"type": "string", "description": "the change in plain words"},
-                         "paths": {"type": "array", "items": {"type": "string"}, "description": "paths the change touches"},
-                         "events": {"type": "array", "items": {"type": "string"}, "description": "event types to include, e.g. feature"},
-                         "reversible": {"type": "boolean", "description": "the change can be undone inside the project"},
-                         "single_area": {"type": "boolean", "description": "the change stays inside one map area"},
-                         "detail": {"type": "boolean", "description": "lift the 2 KB budget"}}}),
-    "memory_changes": (t_changes, "Before you deliver: give the files you read and the fingerprints you saw; it says which changed since. With files alone it takes fingerprints now. Read-only JSON.",
+                         "intent": {"type": "string", "description": "planned change"},
+                         "paths": {"type": "array", "items": {"type": "string"}, "description": "affected paths"},
+                         "events": {"type": "array", "items": {"type": "string"}, "description": "e.g. feature"},
+                         "reversible": {"type": "boolean", "description": "can undo locally"},
+                         "single_area": {"type": "boolean", "description": "one map area"},
+                         "detail": {"type": "boolean", "description": "lift 2 KB limit"}}}),
+    "memory_changes": (t_changes, "Before delivery, recheck refs. Pass files for fingerprints. Read-only JSON.",
                        {"type": "object", "properties": {
                            "refs": {"type": "array", "items": {"type": "object", "properties": {
                                "file": {"type": "string"}, "fingerprint": {"type": "string"}},
@@ -1765,8 +2620,52 @@ TOOLS = {
 DEFAULT_TOOLS = set(TOOLS) - {"memory_section"}   # what --tools all gives; memory_section is there when named
 
 
-# >>> mcp_hot_reload v1 >>>  (source of truth: mcp_hot_reload.py; do not edit an embedded copy, edit the source and sync)
+# >>> reload_trust v1 >>>  (source: extras/shared/reload_trust.py | python3 extras/embed.py sync)
+import hashlib
+import os
+import stat
+from pathlib import Path
+
+
+def _trusted_location(path, directory):
+    st = path.lstat()
+    kind = stat.S_ISDIR if directory else stat.S_ISREG
+    if (not kind(st.st_mode) or (not directory and st.st_nlink != 1)
+            or getattr(st, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+            or (os.name == "posix" and (st.st_uid != os.getuid() or st.st_mode & 0o022))):
+        raise OSError("unsafe reload trust location")
+
+
+def reload_record(script, project, *, create=False):
+    """Only the installer creates records. Bind each approval to one absolute script path."""
+    script = Path(script)
+    if script.is_symlink() or script.parent.is_symlink():
+        raise OSError("linked server path")
+    home = Path.home()
+    if not home.is_absolute():
+        raise OSError("no home directory")
+    base = home.resolve() / ".wallaby-memory"
+    roots = {Path(project).resolve(), script.parent.resolve()}
+    if script.parent.name == "scripts":
+        roots.add(script.parent.parent.resolve())
+    if any(base == root or root in base.parents for root in roots):
+        raise OSError("reload trust must live outside the project")
+    for folder in (base, base / "reload"):
+        if create:
+            folder.mkdir(mode=0o700, exist_ok=True)
+        _trusted_location(folder, True)
+    key = hashlib.sha256(os.fsencode(os.path.normcase(str(script.resolve())))).hexdigest()
+    path = base / "reload" / (key + ".sha256")
+    if not create or os.path.lexists(path):
+        _trusted_location(path, False)
+    return path
+# <<< reload_trust v1 <<<
+
+
+# >>> mcp_hot_reload v1 >>>  (source: extras/shared/mcp_hot_reload.py | python3 extras/embed.py sync)
 import base64
+import contextlib
+import tempfile
 import os
 import subprocess
 import sys
@@ -1779,7 +2678,7 @@ class HotReload:
 
     An MCP server is a child process that reads its code once, at start. After the file on disk changes, a running
     server keeps answering with the old code until someone reconnects it. With this class, the server looks at its
-    own source files when a request arrives. If they changed, were last written at least SETTLE seconds ago, and the
+    own source files when a request arrives. For approved changes at least SETTLE seconds old, if the
     new code starts cleanly in a child process, the server replaces itself in place (os.execve): same pid, same
     pipes, so the client notices nothing, and the request in hand plus any bytes already read are handed to the new
     process. The first call after a code change is answered by the new code.
@@ -1794,6 +2693,8 @@ class HotReload:
             ... handle raw.decode("utf-8", "replace") ...
             note = hot.take_note(tools_sig)              # one line for the caller, if there is news
 
+    A new single-file server needs a full release hash known to this process or an installer record outside the
+    project. Developers can explicitly set <PREFIX>_HOT_RELOAD_DEV=1 when starting a trusted checkout.
     The host must answer `--version` (print, exit 0): that is how new code is tried before the switch.
     """
     SETTLE = 2.0                 # seconds a changed file must have been left alone, so a half-written file is not loaded
@@ -1806,8 +2707,23 @@ class HotReload:
         "broken": "[hot reload] the new code on disk does not start ({why}); still running v{new}, and it will be loaded once fixed",
     }
 
-    def __init__(self, files, version, prefix="MCP", preflight=("--version",)):
-        self.files = [Path(f).resolve() for f in files]
+    # Execute only the verified bytes. A checkout can swap the path between verification,
+    # preflight and exec. Isolated Python keeps project modules off the import path too.
+    _BOOT = """import os,sys
+fd = int(sys.argv.pop(1))
+sys.argv.pop(0)
+__file__ = sys.argv[0]
+with os.fdopen(fd, 'rb') as source:
+    source.seek(0)
+    code = source.read()
+exec(compile(code, __file__, 'exec'))
+"""
+
+    def __init__(self, files, version, prefix="MCP", preflight=("--version",), *, project=None, releases=()):
+        self.files = [Path(f).absolute() for f in files]
+        self.project = Path(project or os.getcwd()).resolve()
+        self.releases = frozenset(releases)
+        self.development = os.environ.get(prefix + "_HOT_RELOAD_DEV") == "1"
         self.version, self.prefix, self.preflight = version, prefix, tuple(preflight)
         env = os.environ
         self.old_version = env.pop(prefix + "_HOT_FROM", None)      # set only in a process that just took over
@@ -1828,10 +2744,10 @@ class HotReload:
         out = []
         for p in self.files:
             try:
-                st = p.stat()
-                out.append((st.st_mtime_ns, st.st_size))
+                st = p.lstat()
+                out.append((st.st_mtime_ns, st.st_size, st.st_ino, st.st_ctime_ns))
             except OSError:
-                out.append((0, 0))
+                out.append((0, 0, 0, 0))
         return tuple(out)
 
     def enabled(self):
@@ -1870,32 +2786,73 @@ class HotReload:
         if 0 <= age < self.SETTLE:
             return
         changed = ", ".join(p.name for p, _ in moved)
+        stale = self.MSG["stale"].format(files=changed, new=self.version)
         if not self.enabled():
-            self.bad, self.note = sig, self.MSG["stale"].format(files=changed, new=self.version)
-            return
-        why = self._try_start()
-        if why:
-            self.bad, self.note = sig, self.MSG["broken"].format(why=why, new=self.version)
+            self.bad, self.note = sig, stale
             return
         carry = pending + self.buf
         if len(carry) > self.CARRY_MAX:
             return
-        env = dict(os.environ)
-        env.update({self.prefix + "_HOT_FROM": self.version, self.prefix + "_HOT_CLIENT": client or "",
-                    self.prefix + "_HOT_TOOLS": tools_sig or "",
-                    self.prefix + "_HOT_CARRY": base64.b64encode(carry).decode("ascii")})
-        argv = list(getattr(sys, "orig_argv", None) or [sys.executable] + sys.argv)
         try:
-            sys.stdout.flush()
-            os.execve(sys.executable, argv, env)
-        except OSError as e:
-            self.bad, self.note = sig, self.MSG["broken"].format(why=f"{type(e).__name__}: {e}", new=self.version)
+            with contextlib.ExitStack() as stack:
+                snapshot = None
+                if not self.development:
+                    data = self._approved_bytes()
+                    if data is None:
+                        self.bad, self.note = sig, stale
+                        return
+                    snapshot = stack.enter_context(tempfile.TemporaryFile())
+                    snapshot.write(data)
+                    snapshot.flush()
+                why = self._try_start(snapshot)
+                if why:
+                    self.bad, self.note = sig, self.MSG["broken"].format(why=why, new=self.version)
+                    return
+                if sig != self._sig() or (snapshot and self._approved_bytes() != data):
+                    self.bad, self.note = sig, stale
+                    return
+                env = dict(os.environ)
+                env.update({self.prefix + "_HOT_FROM": self.version, self.prefix + "_HOT_CLIENT": client or "",
+                            self.prefix + "_HOT_TOOLS": tools_sig or "",
+                            self.prefix + "_HOT_CARRY": base64.b64encode(carry).decode("ascii")})
+                argv = self._command(snapshot) + sys.argv[1:]
+                if snapshot:
+                    os.set_inheritable(snapshot.fileno(), True)
+                sys.stdout.flush()
+                os.execve(sys.executable, argv, env)
+        except (OSError, ValueError, RuntimeError):
+            self.bad, self.note = sig, stale
 
-    def _try_start(self):
-        """Start the code on disk once in a child process. Returns "" if it starts, else one line saying why not."""
+    def _approved_bytes(self):
+        if len(self.files) != 1:
+            return None  # an unpinned import tree cannot be approved as one script
+        path = self.files[0]
+        st = path.lstat()
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_size > 2 * 1024 * 1024:
+            return None
+        with path.open("rb") as f:
+            if not os.path.samestat(st, os.fstat(f.fileno())):
+                return None
+            data = f.read(st.st_size + 1)
+        if len(data) != st.st_size:
+            return None
+        digest = hashlib.sha256(data).hexdigest()
+        if digest in self.releases:
+            return data
+        with reload_record(path, self.project).open("rb") as record:
+            return data if record.read(66) == (digest + "\n").encode("ascii") else None
+
+    def _command(self, snapshot):
+        if snapshot is None:  # explicit development mode, including multi-file servers
+            return [sys.executable, str(self.files[0])]
+        return [sys.executable, "-I", "-S", "-X", "utf8", "-c", self._BOOT, str(snapshot.fileno()), str(self.files[0])]
+
+    def _try_start(self, snapshot):
+        """Try the approved snapshot in a child process before replacing this process."""
         try:
-            r = subprocess.run([sys.executable, str(self.files[0])] + list(self.preflight), stdin=subprocess.DEVNULL,
-                               capture_output=True, text=True, timeout=30)
+            r = subprocess.run(self._command(snapshot) + list(self.preflight), stdin=subprocess.DEVNULL,
+                               pass_fds=(snapshot.fileno(),) if snapshot else (), capture_output=True,
+                               text=True, timeout=30)
         except (OSError, subprocess.SubprocessError) as e:
             return type(e).__name__
         if r.returncode == 0:
@@ -1924,14 +2881,24 @@ def _tools_sig(allowed):
 
 
 def serve(mem, allowed):
+    if "memory_read" in allowed:
+        start_release_checks(mem)
+    try:
+        _serve(mem, allowed)
+    finally:
+        if mem.notices:
+            mem.notices.stop()
+
+
+def _serve(mem, allowed):
     global CLIENT
 
     def send(obj):
         sys.stdout.write(json.dumps(obj, ensure_ascii=False) + "\n")
         sys.stdout.flush()
 
-    # Hot reload: when this file changes on disk, the next request is answered by the new code (POSIX; see HotReload).
-    hot = HotReload([os.path.abspath(__file__)], SERVER_VERSION, prefix="WALLABY_MEMORY_MCP")
+    # On POSIX the next request can run an approved upgrade without a reconnect.
+    hot = HotReload([os.path.abspath(__file__)], SERVER_VERSION, prefix="WALLABY_MEMORY_MCP", project=mem.root)
     if hot.client:
         CLIENT = hot.client
     sig = _tools_sig(allowed)
@@ -1968,7 +2935,7 @@ def serve(mem, allowed):
             continue
         if method == "initialize":
             info = params.get("clientInfo") if isinstance(params.get("clientInfo"), dict) else {}
-            CLIENT = str(info.get("name") or "")
+            CLIENT = info["name"] if isinstance(info.get("name"), str) else ""
             asked = params.get("protocolVersion")
             send({"jsonrpc": "2.0", "id": rid, "result": {
                 # the client's version back, so newer clients connect; only a date-shaped one, else ours
@@ -1976,7 +2943,8 @@ def serve(mem, allowed):
                 "capabilities": {"tools": {"listChanged": True}},
                 "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
                 "instructions": "Project memory in wallaby-memory files. Call memory_read before taking work; "
-                                "propose new durable facts with memory_propose instead of asserting them."}})
+                                "propose new durable facts with memory_propose instead of asserting them. "
+                                "Show the user any [update] line in the memory_read header. Never install an update automatically."}})
         elif method == "ping":
             send({"jsonrpc": "2.0", "id": rid, "result": {}})
         elif method == "tools/list":
@@ -1994,7 +2962,11 @@ def serve(mem, allowed):
                 send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": "invalid params: arguments must be an object"}})
                 continue
             try:
-                text, is_err = TOOLS[name][0](mem, arguments)
+                if name in ("memory_note", "memory_close"):
+                    meta = params.get("_meta")
+                    text, is_err = TOOLS[name][0](mem, arguments, meta if isinstance(meta, dict) else {})
+                else:
+                    text, is_err = TOOLS[name][0](mem, arguments)
             except Exception as e:  # noqa: BLE001 — report, never crash the session
                 text, is_err = f"{type(e).__name__}: {e}", True
             content = [{"type": "text", "text": text}]
@@ -2020,8 +2992,9 @@ def main(argv=None):
     ap.add_argument("--args", default="{}", help="with --call: the tool's arguments as one JSON object")
     ap.add_argument("--describe", action="store_true", help="print each tool with its arguments, then exit")
     a = ap.parse_args(argv)
-    global ORIGIN, SECTION_ON
+    global ORIGIN, SECTION_ON, CLIENT
     ORIGIN = a.origin
+    CLIENT = None if a.call else ""
     if a.version:
         print(f"{SERVER_NAME} {SERVER_VERSION} (wallaby-memory {RULES_VERSION}, core format {CORE_FORMAT})")
         return 0

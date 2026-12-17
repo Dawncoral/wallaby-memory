@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# wallaby-agent-rules 1.5.4 (memory-cli)
+# wallaby-agent-rules 1.5.5 (memory-cli)
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 WALLABY DATA PTY LTD (https://github.com/Dawncoral/wallaby-memory)
 """wallaby_memory.py — one command to set up wallaby-memory in a project.
@@ -7,6 +7,8 @@
   wallaby-memory init      [--target DIR] [--hosts auto|none|claude,cursor,...] [--dry-run] [--trust-scripts]
   wallaby-memory connect   [--target DIR] [--hosts ...] [--dry-run] [--trust-scripts]   # only the MCP part of init
   wallaby-memory doctor    [--target DIR] [--trust-scripts]
+  wallaby-memory upgrade   [--target DIR] [--apply]                     # replace only the installed MCP server
+  wallaby-memory updates   [check|on|off|status] [--target DIR]         # optional GitHub release checks
   wallaby-memory restore   [--target DIR]                               # undo what connect wrote
   wallaby-memory serve     [--root DIR] [server options]                # the Memory MCP server over stdio
 
@@ -17,7 +19,7 @@ checks, including a handshake with the server. It ends with `Doctor: PASS` or `D
 each client still asks of you (most clients ask you to approve a project's servers once).
 
 What it will not do:
-- It never touches a user-global client config. Only files inside the target project are written.
+- It never touches a user-global client config. Setup writes only inside the target project.
 - It never overwrites an existing `wallaby-memory` entry that differs, and never rewrites a config it cannot parse;
   in both cases it prints the snippet and the path and leaves the file alone.
 - Before the first change to an existing config it keeps one backup next to it (`<name>.wallaby-backup`); `restore`
@@ -30,15 +32,18 @@ What it will not do:
   `--trust-scripts` lets that one run go ahead after you have read them; the approval is not stored.
 
 `serve` runs the Memory MCP server this package carries, for a client that starts servers with `uvx` or `npx`
-(the MCP Registry entry does). It writes nothing; run `init` in the project first.
+(the MCP Registry entry does). Run `init` in the project first. Release checks keep their settings,
+versions and times in ~/.wallaby-memory/updates.json.
 
-Running it twice changes nothing the second time. Standard library only; no model, API key, or network.
+Running setup twice changes nothing the second time. Standard library only. Setup works offline.
+The MCP server checks GitHub for releases in the background by default. Run `updates off` to opt out.
 The same file runs from a repository checkout, from the wheel (`uvx wallaby-memory`) and from the npm package
 (`npx wallaby-memory`): it finds the files it installs relative to its own location.
 """
 from __future__ import annotations
 
 import argparse
+import time
 import hashlib
 import json
 import os
@@ -49,7 +54,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-VERSION = "1.5.4"
+VERSION = "1.5.5"
 HERE = Path(__file__).resolve().parent
 REPO_ROOT = HERE.parents[1]
 QUICKSTART_DIR = REPO_ROOT / "extras" / "memory-governance"
@@ -87,21 +92,87 @@ PROJECT_SCRIPTS = {
     "scripts/health_check.py": REPO_ROOT / "templates" / "health_check.py",
     "scripts/reconcile.py": REPO_ROOT / "templates" / "reconcile.py",
 }
-# sha256 (first 16 hex digits, CRLF read as LF) of every earlier version of those four files.
+# SHA-256 (64 hex digits, CRLF read as LF) of every earlier version of those four files.
 # test_an_earlier_release_of_the_scripts_is_recognized fails until the files of this version are listed here too.
 KNOWN_SCRIPT_HASHES = frozenset("""
-00ab26343dbd0e01 02686d0af572a202 053ae9d1d7ec9989 222f45997b949bcc 2272c708da713e45 280d89e5f293dcc0
-2895507f0b1df166 2979ba80ca12561f 333c57b07cb00545 37944e521500b1fe 3b1b7d1b76eec15a 3f2c26a12cb651c3
-40d4a1acffa69c36 4170687e7cbe3bf1 4205cc1906d71f72 430fcdf6507114ab 4337160f6941d35d 493c5fece0628aa9
-52a3b81dffcb055c 53107b4cb8ccf4a9 550383e0a7a01fd6 574a4fb46239ff03 597462ad86ff920a 5e6c42d7974a1f49
-6371ec1b4262f9af 64b634e19068c0b6 671d14a009d06d63 6ba3550ca1b3a0e6 6d387d824dddcdb4 6d726fe479ada601
-6f1ebc0b01180f17 79b8f4041aa2c167 7b232791aeb2ec2e 83074e2b8c10ca2e 840309163126de0e 855c515ac680110d
-894124a070c1badd 8c9f074c640fdde5 92aa2ffc7bd67087 958d2459581bc40a 9ad3687433589900 9b20e560b9ba2f0e
-9ec52dd3ece7dfe8 a38bca5772f3c70a a44bd134e8c7ebdd a6de7f3a0de897b9 a7b6bec50c564132 a81c5c25685e7360
-ae4092b5b577fff0 b00987b7c1a0824f b19d50153da2eea0 c1383d78505b3ee6 c6e5ab87fdc4959c c78ffea5b2ea80e2
-c9746205689e5213 cfbec45adf75522b d168e2c84af9ac49 d2c684dc45994eb8 d7f8fc1908c87af7 daee09830ba4b3fd
-e0abeaf7accafaa0 e0e0e8b4d8ba1751 e264dd11d597d1cb eb01f0ffa61a42dc ec3b6daea79a8feb ef9273b4fb5f7d6e
-f3b28145eead4302 f98ea03b02b61e55 fcb2ac9a26699aee
+00ab26343dbd0e01ef19d0aff2bec70357f4057e043cc12804e7aa565846d138
+02686d0af572a2027a967aef9c976a055927107e675572f2239d20bd0c79d413
+053ae9d1d7ec99891fbb97d88cccc644beb1be56167433c6410b7b9fb2ac90ec
+222f45997b949bcc306f6516f8c3bc334410fd90140dbe08ec780dce5a8a65d5
+2272c708da713e4577f8608d2781d0e0dc15ba9d9584faba1eab6fa5ffdb1e56
+280d89e5f293dcc01d22f0d72338f83798698a22a2351c38bc6cb0713843a6c3
+2895507f0b1df166184a907e86e46c4acfd7a898c959e3e103770145e242f57a
+2979ba80ca12561f565104f55208ebcd7475b435012b06106e69835d5aa8aa82
+30e18e2974d234cadf1ff17916dc1185540297d198d00c357fa3349b62c39fe8
+333c57b07cb0054503ac14d682dc35b2dad876a14ef440c6fdaaae4f5f743698
+37944e521500b1fee81c8f85d51484fae26a024b900cfcd1495eb25e56155425
+3b1b7d1b76eec15afe1bbcc0ea2deb75ebc5a4000b06e3633194bc138b6eb505
+3f2c26a12cb651c3fab02b5b0aee720e89476f433c6a481a44815617f8cb55f6
+40d4a1acffa69c36450165d2e3314cfedd805387485bab35c4ed28216de65615
+4170687e7cbe3bf1111112cec6e693518cbf0539398a2f813d1a943bcb745187
+4205cc1906d71f72b0d90eafe96757778aad3007c0460157352442a9cce100c4
+430fcdf6507114abfcc29e6def79c5bf60f3b5c617c7196f644306c6a604b678
+4337160f6941d35d53877e9b04128dfa135acd74b2dee331c5d0f78bfbcf90ab
+49161fdba4983cf0577d365b7328efd15301030d39be5e1f0d8aa21a934818ce
+493c5fece0628aa9b4bbf4fae0a6b2bd5147d20bfa7d55101a20ff8ebe36f557
+52a3b81dffcb055c47e3b960c22b9dba7ab4f582b194873b292664e25863fc69
+53107b4cb8ccf4a9a8fbb52b436c70543211a6b5050857bbb8d23e6d45d47ba0
+550383e0a7a01fd6569c36b9e3141dcea2c9a3cebbceeaa699bbc71db5020a3a
+574a4fb46239ff037c1d2483d610728dbf58b43821e816710bc37135ff702218
+597462ad86ff920ae2bba1818d0f525f7b5b100a09e5f82ed67ffae8a397bbb5
+5e6c42d7974a1f4902dfa9db3bd3d5a127166c10bef636daf6337a215db2cb38
+5f7acc7d53fe65682f67a074aa4a3a5e245086f81558c3c252ab049daa0cce07
+60b55a0681cf359c46f680221483972372563acbd928e490e98326455b3913ca
+61333eb503bd6f668e6045d723478cb3451f3c1a51dbf46b1682eee68567dbfa
+6371ec1b4262f9afcf7142112a4994aead31889e41f109c20c6990df9cde2547
+64b634e19068c0b6295527bcbb5fcca5b8fbdeb164b8207fe617f81dcb7f242a
+671d14a009d06d63daaf93e4d3eecf70fdc0b5ff38f3fd452ce7373b63b6599d
+6ba3550ca1b3a0e603522312b61d4f58b96b71eacfaa2725fdb9e295389aa5de
+6d387d824dddcdb41c074c2a87dae94ec0145c65d78300e3f224a8be070533f6
+6d726fe479ada601fd606b419c6297e98dc074fba3f8fb3e7b6e8921d1448c8b
+6e51f276b9c5537fed86fb4d8950a2d223df4fe6d134f5f39c466b465f781e84
+6f1ebc0b01180f1732682e375ea59e8728233ecb5f74244b98612a372fe617bc
+79b8f4041aa2c167a178dcd1d450d482849dd4e7f03bdae4c385752d32acef8e
+7b232791aeb2ec2e092c034e7cec1ff83f4ea665da3c818911a43b2782add323
+83074e2b8c10ca2eea6b2f2279e868f0ce8e6a30c31f8ca56745d294b8cb79cd
+840309163126de0e3df611184c15a77eecbc58107cbd12bbe156088e46fd450a
+855c515ac680110dd09dbdc011383a2cdb9bdffc86b3f9c00e13f0685540b4f1
+894124a070c1badd7948278e66d5337de739d0650b12bb9609ca77aa06f2817d
+8c9f074c640fdde5845866a2b2b9fb8c30fff741e613a620649526971355c51d
+92aa2ffc7bd67087de96131b5ed68a118ee2fd8279a0ed580b62576668813250
+958d2459581bc40afe16c93a31ca5e7833fbf4e374fd58d5f289e841ce99dc32
+9ad36874335899001a15690855a6b8409d5cb09d78cde2e57c7f389893c13ec4
+9b20e560b9ba2f0e8dbbdc8a91a44e12dcb4d4a08e4f6dca66da066a36f18500
+9ec52dd3ece7dfe8d45ec55d2e063295ab7d91464a2c45d647984f417366a6fc
+a38bca5772f3c70a673182cbcce2b37d5f08431bfcc43d52eddda86e30b2d36b
+a44bd134e8c7ebdd0f01d6d48adce1d950a4de634f574c81f7720c39ad9c2ca2
+a6de7f3a0de897b9477ca317023123333645f16a4cf2158cf0e1f4916effc5a7
+a7b6bec50c5641328a288ac09795130366478fd360098bba4822bc4ccbfa84ff
+a81c5c25685e73605550d3a5ea1c0d44ed57ab2f3b8834d63eaf70e80a90d846
+ae4092b5b577fff0965aaa4e21e6c50078ec71d240d318ee74c50730c21233e0
+b00987b7c1a0824facda9abdeed1e7f8ebf2293ce8e6bcb8ab92e9703deae2f5
+b19d50153da2eea097b5930babc8cd868c6a09cfec30e5913cc90d89f1b1cd27
+c1383d78505b3ee6aceec9c8732fe4c3ad862bb9774c2ee08d95f56c5848606e
+c6e5ab87fdc4959cc01549fffc88a54307117c843efaf48e6e96b4c15cb5317a
+c78ffea5b2ea80e2990f16d5946755748eba1683430ca8b6262dc9df8d87b001
+c9746205689e5213e788899c7601fc9a642cfefa62ad17bc28d7b1b65e245484
+cfbec45adf75522b612d0d35f321ea1773f3603a3778c0a350afd73ee3923c7d
+d168e2c84af9ac49f5aee1191c6bba8a4a33265bfba5cb4993bcad0e6fe7f377
+d2c684dc45994eb8735f63a69e0464cf7489e6c08230460740367f2c42b238d4
+d7f8fc1908c87af77238b10c7e4cea8f35241839866bd83ce0fba182dec7fbc9
+daee09830ba4b3fd62b8704da6270efc61a9590b1148ec6a3801f9e145bedec2
+e0abeaf7accafaa090a13816fb99a2281e1aa580611eee65b93e788931af9f7c
+e0e0e8b4d8ba1751ecc337c0f5d2a7a2acf8a4c990be09144ee0f8843d2523a6
+e264dd11d597d1cb68d864817b58ccd9d65ccf8c640c243957ba381f7127a7cf
+e608a348bf17d14fd9e62e6c206c7636242c0c3bf03f28200493fec376daff3c
+e73fb59cdbd11623f789c4e5fa8e2484cf2caebc902ba7b6463f9d9564a6e230
+eb01f0ffa61a42dc0e1c7dfb0cca8254dafb832c8813f56acbb39ed009906002
+ec3b6daea79a8feb6f59319868afaeb216dab51806638513f28c20689d52216d
+ef9273b4fb5f7d6e3f53fd77ca837de93161b02afcc28a206ac32ad4ec18deda
+efc241ba914d25f92d7fa1f386dd6778c186d5cf1394e84236694940595d5191
+f3b28145eead4302ec43f8d055da777400b417ad7cb370429d2d1797a6fef100
+f98ea03b02b61e55b7315c25d23d2c4fb61097256af72841a83b4a3749743230
+fcb2ac9a26699aeee66338389f9a4d2438e34cae3eda8536398cc3b073f743f9
 """.split())
 
 # host -> (project-level config path, format, markers that show the project uses this host)
@@ -159,10 +230,12 @@ class CliError(Exception):
     pass
 
 
-def _write_atomic(path: Path, text: str) -> None:
+def _write_atomic(path: Path, text: str, *, private: bool = False) -> None:
     """Write through a temporary file. The file keeps its permissions; a new one gets the usual ones (umask)."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    if path.is_file():
+    if private:
+        mode = 0o600  # A group-writable pin would be rejected by the running server.
+    elif path.is_file():
         mode = path.stat().st_mode & 0o777
     else:
         mask = os.umask(0)
@@ -179,16 +252,68 @@ def _write_atomic(path: Path, text: str) -> None:
             os.unlink(tmp)
 
 
-def _inside(root: Path, path: Path) -> bool:
+# >>> paths v1 >>>  (source: extras/shared/paths.py | python3 extras/embed.py sync)
+def is_inside_root(root, path):
+    """Compare resolved paths, including on systems where drives can differ."""
     try:
-        path.resolve().relative_to(root.resolve())
+        Path(path).resolve().relative_to(Path(root).resolve())
         return True
-    except ValueError:
+    except (OSError, RuntimeError, ValueError):
         return False
+# <<< paths v1 <<<
+
+
+# >>> reload_trust v1 >>>  (source: extras/shared/reload_trust.py | python3 extras/embed.py sync)
+import hashlib
+import os
+import stat
+from pathlib import Path
+
+
+def _trusted_location(path, directory):
+    st = path.lstat()
+    kind = stat.S_ISDIR if directory else stat.S_ISREG
+    if (not kind(st.st_mode) or (not directory and st.st_nlink != 1)
+            or getattr(st, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+            or (os.name == "posix" and (st.st_uid != os.getuid() or st.st_mode & 0o022))):
+        raise OSError("unsafe reload trust location")
+
+
+def reload_record(script, project, *, create=False):
+    """Only the installer creates records. Bind each approval to one absolute script path."""
+    script = Path(script)
+    if script.is_symlink() or script.parent.is_symlink():
+        raise OSError("linked server path")
+    home = Path.home()
+    if not home.is_absolute():
+        raise OSError("no home directory")
+    base = home.resolve() / ".wallaby-memory"
+    roots = {Path(project).resolve(), script.parent.resolve()}
+    if script.parent.name == "scripts":
+        roots.add(script.parent.parent.resolve())
+    if any(base == root or root in base.parents for root in roots):
+        raise OSError("reload trust must live outside the project")
+    for folder in (base, base / "reload"):
+        if create:
+            folder.mkdir(mode=0o700, exist_ok=True)
+        _trusted_location(folder, True)
+    key = hashlib.sha256(os.fsencode(os.path.normcase(str(script.resolve())))).hexdigest()
+    path = base / "reload" / (key + ".sha256")
+    if not create or os.path.lexists(path):
+        _trusted_location(path, False)
+    return path
+# <<< reload_trust v1 <<<
+
+
+# >>> script_hash v1 >>>  (source: extras/shared/script_hash.py | python3 extras/embed.py sync)
+def _script_digest(data: bytes) -> str:
+    """Match entire script releases across Git LF and CRLF checkouts."""
+    return hashlib.sha256(data.replace(b"\r\n", b"\n")).hexdigest()
+# <<< script_hash v1 <<<
 
 
 def _script_hash(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()[:16]
+    return _script_digest(path.read_bytes())
 
 
 def untrusted_scripts(root: Path) -> list:
@@ -198,7 +323,7 @@ def untrusted_scripts(root: Path) -> list:
         path = root / rel
         if not (path.exists() or path.is_symlink()):
             continue
-        if path.is_symlink() or not path.is_file() or not _inside(root, path):
+        if path.is_symlink() or not path.is_file() or not is_inside_root(root, path):
             out.append((rel, "not a regular file inside the project"))
             continue
         h = _script_hash(path)
@@ -213,13 +338,13 @@ def check_scripts(root: Path, trust: bool) -> bool:
     bad = untrusted_scripts(root)
     if not bad:
         return True
-    if trust and all(len(h) == 16 for _, h in bad):
+    if trust and all(re.fullmatch(r"[a-f0-9]{64}", h) for _, h in bad):
         for rel, h in bad:
-            print("TRUST %s (sha256 %s…, this run only, with --trust-scripts)" % (rel, h))
+            print("TRUST %s (sha256 %s, this run only, with --trust-scripts)" % (rel, h))
         return True
     print("These project scripts are not a copy any wallaby-memory version ships:")
     for rel, h in bad:
-        print("  %s (%s)" % (rel, h if len(h) != 16 else "sha256 %s…" % h))
+        print("  %s (%s)" % (rel, h if len(h) != 64 else "sha256 %s" % h))
     print("They are code that the client config, the server and doctor would run. Nothing was run or wired.")
     print(TRUST_HINT)
     return False
@@ -240,7 +365,7 @@ def _manifest(root: Path) -> dict:
 
 def _save_manifest(root: Path, data: dict) -> None:
     path = root / MANIFEST_REL
-    if not _inside(root, path):
+    if not is_inside_root(root, path):
         raise CliError("refusing to write outside the project: %s" % path)
     _write_atomic(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
 
@@ -330,7 +455,7 @@ def install_server(root: Path, dry_run: bool, manifest: dict) -> str:
     dst = root / SERVER_REL
     if not MCP_SERVER_SRC.is_file():
         raise CliError("the Memory MCP server is missing from this install: %s" % MCP_SERVER_SRC)
-    if not _inside(root, dst):
+    if not is_inside_root(root, dst):
         raise CliError("refusing to write outside the project: %s leads to %s" % (SERVER_REL.as_posix(), dst.resolve()))
     if dst.is_file():
         same = dst.read_bytes() == MCP_SERVER_SRC.read_bytes()
@@ -344,6 +469,41 @@ def install_server(root: Path, dry_run: bool, manifest: dict) -> str:
             manifest["created"].append(SERVER_REL.as_posix())
         _save_manifest(root, manifest)   # after every change, so restore still works when a later step fails
     return "%s %s" % ("WOULD CREATE" if dry_run else "CREATE", SERVER_REL.as_posix())
+
+
+def upgrade_server(root: Path, apply: bool) -> int:
+    """Only replace a recognized server with the one bundled in this installer."""
+    dst = root / SERVER_REL
+    try:
+        if (dst.parent.is_symlink() or dst.is_symlink() or not dst.is_file()
+                or not is_inside_root(root, dst) or dst.stat().st_nlink != 1):
+            raise CliError("upgrade needs an installed server at a regular, unlinked project path")
+        with dst.open("rb") as installed:
+            old = installed.read(2 * 1024 * 1024 + 1)
+        if len(old) > 2 * 1024 * 1024 or _script_digest(old) not in KNOWN_SCRIPT_HASHES:
+            raise CliError("upgrade stopped: the installed server has local or unknown changes")
+        if b'SERVER_NAME = "wallaby-memory-mcp"' not in old:
+            raise CliError("upgrade stopped: the target is not a Memory MCP server")
+        data = MCP_SERVER_SRC.read_bytes()
+        if (_script_digest(data) not in KNOWN_SCRIPT_HASHES
+                or b'SERVER_NAME = "wallaby-memory-mcp"' not in data):
+            raise CliError("upgrade stopped: unrecognized server in this installer")
+        if data == old:
+            print("Server already current.")
+            return 0
+        if not apply:
+            print("DRY RUN: replace only %s and record its digest outside the project. Use --apply." % SERVER_REL)
+            return 0
+        record = reload_record(dst, root, create=True)
+        # Bind the approval to the installer bytes, never to bytes reread from the destination.
+        _write_atomic(record, hashlib.sha256(data).hexdigest() + "\n", private=True)
+        if dst.is_symlink() or dst.parent.is_symlink() or dst.read_bytes() != old:
+            raise CliError("upgrade stopped: the installed server changed")
+        _write_atomic(dst, data.decode("utf-8"))
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise CliError("could not upgrade the server: %s" % exc) from exc
+    print("UPGRADED %s. The next request can load it on POSIX." % SERVER_REL)
+    return 0
 
 
 def _json_shape(fmt: str, entry: dict) -> tuple[tuple[str, ...], dict]:
@@ -418,7 +578,7 @@ def write_host(root: Path, host: str, entry: dict, dry_run: bool, manifest: dict
     rel, fmt, _ = HOSTS[host]
     name = server_name(root, host)
     path = root / rel
-    if not _inside(root, path):
+    if not is_inside_root(root, path):
         raise CliError("refusing to write outside the project: %s" % path)
     if path.is_symlink():
         return "skipped", "%s is a symlink; left alone. Add this yourself:\n%s" % (rel.as_posix(), _snippet(entry, fmt, name))
@@ -758,7 +918,7 @@ def toml_entry(text: str) -> tuple:
 def write_agy_rule(root: Path, dry_run: bool, manifest: dict) -> str:
     """The Antigravity rule that points its agents at call_mcp_tool. Created once; an existing file is left alone."""
     path = root / AGY_RULE_REL
-    if not _inside(root, path):
+    if not is_inside_root(root, path):
         raise CliError("refusing to write outside the project: %s" % path)
     text = AGY_RULE.format(name=server_name(root, "antigravity"))
     if path.is_file() and path.read_text(encoding="utf-8", errors="replace") == text:
@@ -809,7 +969,7 @@ def _ours(root: Path, rel) -> Path | None:
     if rel not in allowed:
         return None
     path = root / rel
-    if path.is_symlink() or not path.is_file() or not _inside(root, path):
+    if path.is_symlink() or not path.is_file() or not is_inside_root(root, path):
         return None
     return path
 
@@ -875,7 +1035,7 @@ def _created_by_us(root: Path, rel: str, path: Path) -> bool:
 
 def restore(root: Path) -> int:
     mp = root / MANIFEST_REL
-    if mp.is_symlink() or not _inside(root, mp):
+    if mp.is_symlink() or not is_inside_root(root, mp):
         raise CliError("refusing to read %s: it leads outside the project" % MANIFEST_REL.as_posix())
     manifest = _manifest(root)
     for m in manifest["modified"]:
@@ -884,7 +1044,7 @@ def restore(root: Path) -> int:
         path = _ours(root, rel)
         backup = root / (str(rel) + BACKUP_SUFFIX)
         if path is None or m.get("backup") != str(rel) + BACKUP_SUFFIX or not backup.is_file() \
-                or backup.is_symlink() or not _inside(root, backup):
+                or backup.is_symlink() or not is_inside_root(root, backup):
             print("SKIP %s (no backup of ours found)" % rel)
             continue
         try:
@@ -922,7 +1082,8 @@ def handshake(root: Path, entry: dict) -> tuple[bool, str]:
     try:
         r = subprocess.run([entry["command"]] + entry["args"], input="".join(json.dumps(x) + "\n" for x in lines),
                            capture_output=True, text=True, encoding="utf-8", errors="replace",
-                           timeout=HANDSHAKE_TIMEOUT, cwd=str(root))
+                           timeout=HANDSHAKE_TIMEOUT, cwd=str(root),
+                           env=dict(os.environ, WALLABY_MEMORY_NO_NETWORK="1"))
     except (OSError, subprocess.SubprocessError) as e:
         return False, "could not start (%s: %s)" % (type(e).__name__, e)
     replies = {}
@@ -939,6 +1100,283 @@ def handshake(root: Path, entry: dict) -> tuple[bool, str]:
         tail = (r.stderr or "").strip().splitlines()
         return False, "no tool list came back%s" % (" (%s)" % tail[-1] if tail else "")
     return True, "answers as %s %s with %d tools" % (info.get("name", "?"), info.get("version", "?"), len(tools))
+
+
+def project_versions(root: Path) -> None:
+    """Compare the project's actual scripts with this installer, without running them."""
+    different = []
+    for rel, src in PROJECT_SCRIPTS.items():
+        path = root / rel
+        if not (path.exists() or path.is_symlink()):
+            continue
+        if path.is_symlink() or not path.is_file() or not is_inside_root(root, path):
+            different.append(f"{rel} (cannot verify)")
+            continue
+        try:
+            with path.open("rb") as f:
+                raw = f.read(2 * 1024 * 1024 + 1)
+            if len(raw) > 2 * 1024 * 1024:
+                different.append(f"{rel} (too large to verify)")
+                continue
+            h = _script_digest(raw)
+            if src.is_file() and h == _script_hash(src):
+                continue
+        except OSError:
+            different.append(f"{rel} (cannot verify)")
+            continue
+        label = "local or unknown copy"
+        if h in KNOWN_SCRIPT_HASHES:
+            match = re.search(rb'^(?:RULES_VERSION|VERSION) = "([0-9]+\.[0-9]+\.[0-9]+)"',
+                              raw, re.M)
+            label = "shipped with " + match[1].decode("ascii") if match else "other release"
+        different.append(f"{rel} ({label})")
+    if different:
+        print(f"Project scripts differ from wallaby-memory {VERSION}. A passing check only confirms setup.")
+        for note in different:
+            print("  " + note)
+        print("Review the migration steps before replacing any files: " + RELEASE_URL)
+
+
+# >>> file_lock v1 >>>  (source: extras/shared/file_lock.py | python3 extras/embed.py sync)
+import errno
+import stat
+from pathlib import Path
+
+WINDOWS = os.name == "nt"
+LOCK_WAIT = 10.0
+
+
+class LockError(RuntimeError):
+    pass
+
+
+class FileLock:
+    """One inode per resource. The kernel releases ownership on exit, even after a crash."""
+
+    def __init__(self, path, wait=LOCK_WAIT, *, create=True):
+        self.path, self.wait, self.create = Path(path), wait, create
+        self.fd = None
+
+    @staticmethod
+    def _lock(fd):
+        if os.name == "nt":
+            import msvcrt
+            # Byte zero may be past EOF. Each open starts at offset zero.
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def __enter__(self):
+        if self.fd is not None:
+            raise LockError("lock already held")
+        if self.create:
+            self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if self.path.parent.is_symlink() or self.path.is_symlink():
+            raise LockError("refusing a linked lock or lock directory")
+        flags = os.O_RDWR | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        if self.create:
+            flags |= os.O_CREAT
+        deadline = time.monotonic() + self.wait
+        while True:
+            try:
+                fd = os.open(str(self.path), flags, 0o600)
+            except PermissionError:
+                if not WINDOWS:
+                    raise
+            else:
+                try:
+                    st = os.fstat(fd)
+                    if (not stat.S_ISREG(st.st_mode) or st.st_nlink != 1
+                            or not os.path.samestat(st, self.path.lstat())):
+                        raise LockError("expected a regular lock file")
+                    try:
+                        self._lock(fd)
+                    except OSError as exc:
+                        if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+                            raise
+                    else:
+                        self.fd = fd
+                        return self
+                finally:
+                    if self.fd is None:
+                        os.close(fd)
+            if time.monotonic() >= deadline:
+                raise LockError(f"could not acquire lock {self.path}; another writer may be active")
+            time.sleep(0.1)
+
+    def __exit__(self, *_):
+        fd, self.fd = self.fd, None
+        if fd is not None:
+            os.close(fd)  # Never unlink. A waiter may already have opened this very inode.
+# <<< file_lock v1 <<<
+
+
+# >>> release_checks v1 >>>  (source: extras/shared/release_checks.py | python3 extras/embed.py sync)
+def _vkey(v):
+    """Semantic markers (1.0.0 on) compare as numbers; pre-1.0 markers (v1–v4.1) always sort below them."""
+    legacy = v.startswith("v")
+    nums = tuple(int(x) for x in v.lstrip("v").split("."))
+    return (0,) + nums if legacy else (1,) + nums
+
+
+RELEASE_URL = "https://github.com/Dawncoral/wallaby-memory/releases"
+CHECK_SECONDS = 6 * 3600
+CHECK_TIMEOUT = 4.0
+TAG_PART = r"(?:0|[1-9][0-9]{0,8})"
+RELEASE_NUMBER = re.compile(TAG_PART + r"\." + TAG_PART + r"\." + TAG_PART)
+
+
+def _update_file():
+    home = os.path.expanduser("~")
+    if not os.path.isabs(home):
+        raise OSError("no home directory")
+    folder = os.path.join(home, ".wallaby-memory")
+    path = os.path.join(folder, "updates.json")
+    if os.path.islink(folder) or os.path.islink(path):
+        raise OSError("update settings must not be links")
+    return path
+
+
+def _update_state():
+    path = _update_file()
+    if not os.path.lexists(path):
+        return {"enabled": True}
+    if not os.path.isfile(path):
+        raise OSError("not a settings file")
+    with open(path, "rb") as f:
+        raw = f.read(4097)
+    if len(raw) > 4096:
+        raise ValueError("invalid update settings")
+    data = json.loads(raw)
+    if not isinstance(data, dict) or type(data.get("enabled")) is not bool:
+        raise ValueError("invalid update settings")
+    if not data["enabled"]:
+        return {}
+    state = {"enabled": True}
+    for key in ("latest", "notified"):
+        if isinstance(data.get(key), str) and RELEASE_NUMBER.fullmatch(data[key]):
+            state[key] = data[key]
+    for key in ("attempt", "checked"):
+        if type(data.get(key)) is int and 0 < data[key] < 10**11:
+            state[key] = data[key]
+    return state
+
+
+def _save_updates(data):
+    path = _update_file()
+    folder = os.path.dirname(path)
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=folder)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
+def _update_lock(wait=LOCK_WAIT, *, create=True):
+    # Different MCP clients may set different TMPDIRs. Share the lock beside the setting.
+    return FileLock(Path(_update_file()).with_suffix(".lock"), wait, create=create)
+
+
+def set_updates(enabled):
+    with _update_lock():
+        if not enabled:
+            _save_updates({"enabled": False})
+        elif not _update_state():
+            _save_updates({"enabled": True})
+
+
+def _github_release(timeout):
+    """One fixed public request. No redirect, project input, release text or remote link."""
+    import http.client
+    conn = http.client.HTTPSConnection("api.github.com", timeout=timeout)
+    try:
+        conn.request("GET", "/repos/Dawncoral/wallaby-memory/releases/latest",
+                     headers={"User-Agent": "wallaby-memory", "Accept": "application/vnd.github+json"})
+        response = conn.getresponse()
+        if response.status != 200:
+            return None
+        body = response.read(131073)
+        if len(body) > 131072:
+            return None
+        release = json.loads(body)
+        if not isinstance(release, dict) or release.get("draft") is not False or release.get("prerelease") is not False:
+            return None
+        tag = release.get("tag_name")
+        if isinstance(tag, str) and tag.startswith("v") and RELEASE_NUMBER.fullmatch(tag[1:]):
+            return tag[1:]
+    finally:
+        conn.close()
+    return None
+
+
+def latest_release(timeout=CHECK_TIMEOUT):
+    # Socket timeouts alone do not bound DNS or a response arriving one byte at a time.
+    if os.environ.get("WALLABY_MEMORY_NO_NETWORK") == "1":
+        return None
+    import threading
+    result = []
+
+    def fetch():
+        try:
+            result.append(_github_release(timeout))
+        except Exception:  # malformed reply, offline, TLS error: never interfere with reading memory
+            pass
+
+    worker = threading.Thread(target=fetch, daemon=True)
+    worker.start()
+    worker.join(timeout)
+    return result[0] if result else None
+
+
+def update_status():
+    try:
+        state = _update_state()
+    except (OSError, ValueError, RecursionError):
+        return {"enabled": False, "error": "Cannot read update settings."}
+    return dict(state, enabled=bool(state), offline=os.environ.get("WALLABY_MEMORY_NO_NETWORK") == "1")
+# <<< release_checks v1 <<<
+
+
+def updates(action: str, root: Path) -> int:
+    if action in ("on", "check"):
+        project_versions(root)
+    if action == "check":
+        if os.environ.get("WALLABY_MEMORY_NO_NETWORK") == "1":
+            print("Release check skipped. WALLABY_MEMORY_NO_NETWORK=1.")
+            return 1
+        latest = latest_release(timeout=10.0)
+        if not latest:
+            print("Could not check GitHub Releases. Try again later or visit " + RELEASE_URL)
+            return 1
+        print(f"wallaby-memory CLI {VERSION}. Latest GitHub release: {latest}.")
+        if _vkey(latest) > _vkey(VERSION):
+            print("Update available. See " + RELEASE_URL + "/tag/v" + latest)
+        return 0
+    if action in ("on", "off"):
+        try:
+            set_updates(action == "on")
+        except (OSError, RuntimeError, ValueError, RecursionError) as exc:
+            raise CliError("could not save update settings for this user") from exc
+    state = update_status()
+    if state.get("error"):
+        raise CliError(state["error"])
+    print("Automatic release checks: " + ("on" if state["enabled"] else "off") + " for this user.")
+    if state["enabled"]:
+        print("Servers from wallaby-memory 1.5.5 or later check GitHub in the background at most once every six hours.")
+        if state.get("latest") and state.get("checked"):
+            import datetime
+            checked = datetime.datetime.fromtimestamp(state["checked"], datetime.timezone.utc).isoformat()
+            print(f"Last successful check: {state['latest']} at {checked}.")
+        if state.get("attempt") != state.get("checked"):
+            print("The last check did not finish. Run wallaby-memory updates check to try again.")
+    if state.get("offline"):
+        print("WALLABY_MEMORY_NO_NETWORK=1 blocks release checks.")
+    return 0
 
 
 def doctor(root: Path, trust: bool = False) -> int:
@@ -1013,6 +1451,7 @@ def doctor(root: Path, trust: bool = False) -> int:
             same = same if started[python] else None
         print("[%s] %s: %s" % (host, rel.as_posix(), detail))
         ok = ok and bool(same)
+    project_versions(root)
     if ok and notes:
         print("Doctor: PASS (the setup works; the weekly checks above found things to tidy)")
     else:
@@ -1043,6 +1482,8 @@ def init(root: Path, hosts_spec: str, dry_run: bool, trust: bool = False) -> int
         return rc
     rc = doctor(root, trust)
     if rc == 0:
+        print("New releases: " + RELEASE_URL + " (Watch > Custom > Releases).")
+        print("Servers from wallaby-memory 1.5.5 or later check GitHub in the background. To opt out: wallaby-memory updates off")
         next_steps(root, wired)
     return rc
 
@@ -1080,6 +1521,13 @@ def build_parser() -> argparse.ArgumentParser:
         if name == "init":
             p.add_argument("--connect-wallaby", action="store_true",
                            help="print the sign-up link for a Wallaby API key; nothing is registered for you")
+    p = sub.add_parser("upgrade", help="preview or apply this installer's Memory MCP server")
+    p.add_argument("--target", default=".", help="project root (default: current directory)")
+    p.add_argument("--apply", action="store_true", help="replace a known server and approve these bytes for hot reload")
+    p = sub.add_parser("updates", help="check GitHub for a release or change automatic notices (on by default)")
+    p.add_argument("action", choices=("check", "on", "off", "status"), nargs="?", default="status",
+                   help="check once, enable or disable background checks, or show local settings")
+    p.add_argument("--target", default=".", help="compare this project with the CLI on a one-time check")
     # main() hands everything after `serve` to the server before argparse sees it; this entry is for --help.
     sub.add_parser("serve", help="run the Memory MCP server over stdio: --root DIR, then the server's own options",
                    add_help=False)
@@ -1095,6 +1543,10 @@ def main(argv=None) -> int:
     try:
         if not root.is_dir():
             raise CliError("the target is not a directory: %s" % root)
+        if args.command == "upgrade":
+            return upgrade_server(root, args.apply)
+        if args.command == "updates":
+            return updates(args.action, root)
         if args.command == "init":
             rc = init(root, args.hosts, args.dry_run, args.trust_scripts)
             if getattr(args, "connect_wallaby", False):

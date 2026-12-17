@@ -7,6 +7,7 @@ Run: python3 -m unittest tests.test_stream   (from extras/memory-governance/)
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -35,7 +36,9 @@ class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix="memory-stream-test-")
         self.root = Path(self.tmp.name)
-        self.env = {k: v for k, v in os.environ.items() if not k.startswith("WALLABY_MEMORY_")}
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith("WALLABY_MEMORY_")
+                    and k not in mg.AGENT_ENV_NAMES and k not in ("OPENCODE", "CURSOR_AGENT")
+                    and not k.endswith(("_AI_SHELL_ID", "_AGENT_NAME", "_SESSION_ID", "_CONVERSATION_ID"))}
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -102,7 +105,8 @@ class EventTests(Base):
         self.cli("write", "log", "third", "--date", DAY)
         rows = self.events()
         self.assertEqual([r["seq"] for r in rows], [1, 2, 3])
-        self.assertEqual([r["actor"] for r in rows], ["claude-code", "kimirm-rf", "cli"])
+        self.assertEqual([r["actor"] for r in rows], ["claude", "kimirm-rf", "cli"])
+        self.assertEqual([r.get("via") for r in rows], ["claude-code", None, None])
         self.assertEqual(rows[2]["sha256"], sha(self.root / "LOG.md"))
         self.assertEqual(rows[0]["prev"], "")
         lines = (self.root / ".memory/events.jsonl").read_text(encoding="utf-8").splitlines()
@@ -159,6 +163,217 @@ class EventTests(Base):
         self.assertTrue({"write.log", "map.sync", "split.volume", "split.volume.rollback"} <= kinds, kinds)
 
 
+class AgentTests(Base):
+    """One agent, one name, with nothing to set up: client names and AI_AGENT values map to the agent, the name it came in as stays in via."""
+
+    def test_a_client_name_is_logged_under_its_agent(self):
+        self.project()
+        self.cli("write", "log", "by mcp", "--date", DAY, "--actor", "Claude-Code")
+        self.cli("write", "log", "by script", "--date", DAY, "--actor", "claude")
+        self.cli("write", "log", "someone new", "--date", DAY, "--actor", "my-bot")
+        rows = self.events()
+        self.assertEqual([(r["actor"], r.get("via")) for r in rows],
+                         [("claude", "Claude-Code"), ("claude", None), ("my-bot", None)])
+        who = self.js("events", "who")
+        self.assertEqual([(a["agent"], a["events"]) for a in who["agents"]], [("claude", 2), ("my-bot", 1)])
+        self.assertEqual(who["agents"][0]["came_as"], {"Claude-Code": 1, "claude": 1})
+        self.assertEqual(who["unknown"], ["my-bot"])
+        self.assertIn("NOTE not a known agent name: my-bot", self.cli("events", "who").stdout)
+        self.assertEqual(self.cli("events", "verify").stdout.strip().splitlines()[-1], "EVENTS OK")
+
+    def test_the_agent_is_read_from_the_environment_of_the_command(self):
+        self.project()
+        self.cli("write", "log", "agent shell", "--date", DAY, env={"AI_AGENT": "claude-code_2-1-347_agent"})
+        self.cli("write", "log", "own variable", "--date", DAY, env={"CODEX_THREAD_ID": "t-1"})
+        self.cli("write", "log", "unknown agent", "--date", DAY, env={"AI_AGENT": "devin@1"})
+        self.cli("write", "log", "by hand", "--date", DAY)
+        self.cli("write", "log", "named wins", "--date", DAY, "--actor", "kimi-code", env={"AI_AGENT": "claude-code"})
+        self.cli("write", "log", "setting wins", "--date", DAY, env={"WALLABY_MEMORY_ACTOR": "ops", "CLAUDECODE": "1"})
+        self.cli("write", "log", "mcp door", "--date", DAY, "--actor", "claude-code")
+        rows = self.events()
+        self.assertEqual([(r["actor"], r.get("via")) for r in rows],
+                         [("claude", "claude-code_2-1-347_agent"), ("codex", None), ("devin", "devin@1"), ("cli", None),
+                          ("kimi", "kimi-code"), ("ops", None), ("claude", "claude-code")])
+        who = self.js("events", "who")
+        self.assertEqual(who["agents"][0]["agent"], "claude")
+        self.assertEqual(who["agents"][0]["came_as"], {"claude-code_2-1-347_agent": 1, "claude-code": 1})
+        self.assertEqual(who["unknown"], ["devin", "ops"])
+        listed = self.js("events", "list", "--actor", "claude-code")["events"]
+        self.assertEqual([e["seq"] for e in listed], [1, 7])
+        self.assertEqual(self.cli("events", "verify").stdout.strip().splitlines()[-1], "EVENTS OK")
+
+    def test_detection_reads_names_only(self):
+        self.assertIsNone(mg.detect_agent({}))
+        self.assertIsNone(mg.detect_agent({"AI_AGENT": " gemini-cli ", "CLAUDECODE": "1"}))
+        self.assertEqual(mg.detect_agent({"AI_AGENT": " gemini-cli ", "GEMINI_CLI": "1"}), "gemini-cli")
+        self.assertEqual(mg.detect_agent({"AI_AGENT": "user@example.org", "CLAUDECODE": "1"}), "claude")
+        self.assertIsNone(mg.detect_agent({"AI_AGENT": "codex-cli", "CODEX_THREAD_ID": "id",
+                                           "XONE_AI_SHELL_ID": "a", "XTWO_AI_SHELL_ID": "b"}))
+        self.assertEqual(mg.detect_agent({"CLAUDECODE": "1"}), "claude")
+        self.assertEqual([mg.agent_name(n) for n in ("gemini-cli", "Cursor-CLI", "gpt_4o", "", None)],
+                         ["gemini", "cursor", "gpt_4o", "", None])
+
+
+class DocumentTests(Base):
+    def setUp(self):
+        super().setUp()
+        self.project()
+        self.path = "docs/plan.md"
+        self.plan = self.write(self.path, "First draft\n")
+        self.cli("write", "index", "Release plan", "--path", self.path, env={"WALLABY_MEMORY_MODEL": "indexer"})
+        self.index = self.read("INDEX.md")
+
+    def row(self, *args):
+        return self.js("lookup", "--registry", "docs", "--query", self.path, *args)["rows"][0]
+
+    def test_registration_is_not_authorship_and_reading_never_fills_a_missing_model(self):
+        self.assertIsNone(self.row()["generation"])
+        self.cli("write", "log", "Drafted", "--files", self.path)
+        snap = self.snapshot()
+        out = self.js("lookup", "--registry", "docs", "--query", "release plan", "--detail",
+                      env={"WALLABY_MEMORY_MODEL": "reader", "WALLABY_MEMORY_REASONING_EFFORT": "high"})
+        self.assertEqual(out["total"], 1)
+        self.assertIsNone(out["rows"][0]["generation"])
+        self.assertEqual(out["rows"][0]["generation_history"], [])
+        self.assertEqual(snap, self.snapshot())
+
+    def test_host_markers_and_new_clients_never_record_session_ids(self):
+        before = self.snapshot()
+        self.assertEqual(self.js("events", "whoami"), {"actor": None, "source": None})
+        self.assertEqual(self.js("events", "whoami", env={"AI_AGENT": "person@example.org"})["actor"], None)
+        self.assertEqual(self.snapshot(), before)
+        for env, expected in [
+            ({"OPENCODE": "1"}, "opencode"),
+            ({"CURSOR_AGENT": "true"}, "cursor"),
+            ({"TRAE_AI_SHELL_ID": "sensitive-session"}, "Trae"),
+            ({"DOUBAO_OFFICE_AGENT_NAME": "doubao_moa"}, "Doubao"),
+            ({"CODEX_SESSION_ID": "sensitive-session", "CODEX_THREAD_ID": "sensitive-session"}, "codex"),
+            ({"NEWEDITOR_SESSION_ID": "sensitive-session", "NEWEDITOR_CONVERSATION_ID": "sensitive-session"}, "Neweditor"),
+            ({"NEXTEDIT_SESSION_ID": "sensitive-session", "NEXTEDIT_CURRENT_MODEL_ID": "delta"}, "Nextedit"),
+            ({"NEXTEDIT_SESSION_ID": "sensitive-session"}, "cli"),
+            ({"NEXTEDIT_AGENT_NAME": "unrelated"}, "cli"),
+            ({"OPENCODE": "1", "CURSOR_AGENT": "1"}, "cli"),
+            ({"AI_AGENT": "my-runner", "OPENCODE": "1"}, "cli"),
+            ({"AI_AGENT": "codex-cli", "CODEX_THREAD_ID": "x", "CODEX_CI": "1"}, "codex"),
+            ({"AI_AGENT": "codex-cli", "OPENCODE": "1", "WALLABY_MEMORY_ACTOR": "kimi-code"}, "kimi"),
+            ({"CLAUDECODE": "1", "TRAE_AI_SHELL_ID": "sensitive-session"}, "cli"),
+        ]:
+            self.cli("write", "log", "Checked", env=env)
+            self.assertEqual(self.events()[-1]["actor"], expected)
+        env = {"CODEBUDDY_SESSION_ID": "sensitive-session", "CODEBUDDY_CURRENT_MODEL_ID": "client/model"}
+        self.assertEqual(self.js("events", "whoami", env=env), {"actor": "WorkBuddy", "source": "host_env"})
+        self.cli("write", "log", "Drafted", "--files", self.path, env=env)
+        report = self.row()["generation"]
+        self.assertEqual((report["actor"], report["model_source"], report["model"]), ("WorkBuddy", "host_env", "client/model"))
+        self.assertNotIn("sensitive-session", self.read(".memory/events.jsonl"))
+        self.cli("write", "log", "Different client", "--files", self.path, "--actor", "other", env=env)
+        self.assertNotIn("doc_generation", self.events()[-1])
+
+    def test_history_ignores_unrelated_fields_and_broken_links(self):
+        self.cli("write", "log", "Drafted", "--files", self.path, "--model", "alpha")
+        rows = self.events()
+        rows[-1]["doc_generation"][0]["prompt"] = "omit-this"
+        rows[-1]["doc_generation"].append({"path": [42]})
+        self.write(".memory/events.jsonl", "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows))
+        self.assertNotIn("omit-this", json.dumps(self.row()))
+        self.assertEqual(self.row()["generation"]["model"], "alpha")
+        self.write(".memory/events.jsonl", self.read(".memory/events.jsonl").replace("Release plan", "Edited plan"))
+        self.assertIsNone(self.row()["generation"])
+        self.assertIn("events verify", self.js("lookup", "--registry", "docs")["history_warning"])
+
+    def test_oversize_history_cannot_masquerade_as_an_unreported_revision(self):
+        self.write(".memory/events.jsonl", "x" * (8 * 1024 * 1024 + 1))
+        out = self.js("lookup", "--registry", "docs", "--query", self.path)
+        self.assertIsNone(out["rows"][0]["generation"])
+        self.assertIn("size", out["history_warning"])
+
+    @unittest.skipIf(os.name == "nt", "POSIX link setup")
+    def test_read_does_not_follow_a_linked_index_or_event_log(self):
+        self.cli("write", "log", "Drafted", "--files", self.path, "--model", "alpha")
+        events = self.root / ".memory/events.jsonl"
+        events.rename(self.root / "moved.jsonl")
+        events.symlink_to(self.root / "moved.jsonl")
+        self.assertIsNone(self.row()["generation"])
+        index = self.root / "INDEX.md"
+        index.rename(self.root / "moved.md")
+        index.symlink_to(self.root / "moved.md")
+        self.assertEqual(self.js("lookup", "--registry", "docs")["total"], 0)
+
+    def test_each_revision_keeps_its_first_report_across_retries_and_edits(self):
+        env = {"AI_AGENT": "test-editor", "WALLABY_MEMORY_MODEL": "example/alpha-1",
+               "WALLABY_MEMORY_REASONING_EFFORT": "high"}
+        self.cli("write", "log", "Drafted", "--files", self.path + ",scripts/run.py," + self.path, env=env)
+        self.assertEqual(len(self.events()[-1]["doc_generation"]), 1)
+        first = self.row()["generation"]
+        self.assertEqual((first["actor"], first["model"], first["reasoning_effort"]),
+                         ("test-editor", "example/alpha-1", "high"))
+        self.assertEqual((first["sha256"], first["model_source"]), (sha(self.plan), "reported_env"))
+        self.cli("write", "log", "Reviewed", "--files", self.path, "--model", "reviewer", env=env)
+        self.assertEqual(self.row()["generation"], first)
+        self.assertNotIn("generation_history", self.row())
+        self.write(self.path, "Revised\n")
+        self.assertIsNone(self.row()["generation"])
+        self.cli("write", "log", "Revised", "--files", self.path, "--model", "beta", "--actor", "other", env=env)
+        current = self.row("--detail")
+        self.assertEqual(current["generation_history"], [first])
+        second = current["generation"]
+        self.assertEqual((second["actor"], second["model"], second["model_source"]), ("other", "beta", "reported"))
+        self.assertIsNone(second["reasoning_effort"])
+        self.assertIsNone(second["effort_source"])
+        self.assertEqual(self.read("INDEX.md"), self.index)
+        self.assertEqual(self.read(self.path), "Revised\n")
+        self.assertNotIn("alpha-1", self.read("LOG.md"))
+        self.assertIn("EVENTS OK", self.cli("events", "verify").stdout)
+
+    def test_close_and_batch_keep_the_last_five_other_versions(self):
+        self.cli("write", "now", "Review the draft", "--pointer", self.path)
+        self.cli("write", "close", "Final copy", "--match", "Review the draft", "--pointer", self.path, "--files", self.path,
+                 "--model", "alpha", "--reasoning-effort", "low")
+        self.assertEqual(self.row()["generation"]["reasoning_effort"], "low")
+        for i in range(7):
+            self.write(self.path, "version %d" % i)
+            self.write("batch.jsonl", json.dumps({"face": "log", "text": "Revision %d" % i,
+                                                  "files": [self.path], "model": "draft-%d" % i}))
+            self.cli("write", "batch", "--file", str(self.root / "batch.jsonl"))
+        row = self.row("--detail")
+        self.assertEqual(row["generation"]["model"], "draft-6")
+        self.assertEqual([x["model"] for x in row["generation_history"]], ["draft-%d" % i for i in range(5, 0, -1)])
+
+    def test_only_delivered_documents_with_valid_metadata(self):
+        for flags, env in [
+            (["--dry-run"], {"WALLABY_MEMORY_MODEL": "unused"}),
+            ([], {"WALLABY_MEMORY_MODEL": "unused", "WALLABY_MEMORY_PROVENANCE": "0"}),
+            (["--model", "auto"], {}), (["--model", "sk-" + "A" * 30], {}),
+            (["--model", "model\nprompt"], {}), (["--model", "user@example.org"], {}),
+            (["--model", "x" * 100], {}), (["--reasoning-effort", "high"], {}),
+        ]:
+            self.cli("write", "log", "Testing", "--files", self.path, *flags, env=env)
+        self.cli("write", "now", "New task", "--pointer", self.path, "--files", self.path,
+                 env={"WALLABY_MEMORY_MODEL": "unused"})
+        self.write("docs/unlisted.md", "Outside the index")
+        self.cli("write", "log", "Unlisted", "--files", "docs/unlisted.md", "--model", "unused")
+        self.assertFalse(any("doc_generation" in r for r in self.events()))
+        self.assertIsNone(self.row()["generation"])
+
+    def test_an_unsafe_or_missing_document_cannot_stop_a_log_write(self):
+        names = ["docs/missing.md", "docs/private-key.md", "docs/.hidden.md", "docs/auth_token.md",
+                 "docs/large.md", "docs/linked.md", "docs/hard.md", "docs/examples.md"]
+        for path in names[1:4]:
+            self.write(path, "skip me")
+        self.write(names[4], "a" * (8 * 1024 * 1024 + 1))
+        if os.name != "nt":
+            (self.root / names[5]).symlink_to(self.plan)
+            os.link(self.root / names[1], self.root / names[6])
+        for path in names[:-1]:
+            self.cli("write", "index", "Example", "--path", path)
+        self.write(names[-1], "code sample")
+        self.write("INDEX.md", self.read("INDEX.md") + "\n```md\n- `docs/examples.md` | example\n```\n")
+        self.cli("write", "log", "Reviewed documents", "--files", ",".join(names), "--model", "alpha")
+        self.assertNotIn("doc_generation", self.events()[-1])
+        self.assertIn("Reviewed documents", self.read("LOG.md"))
+        self.assertEqual(self.js("lookup", "--registry", "docs", "--query", "examples.md")["total"], 0)
+
+
 class IdTests(Base):
     def test_take_starts_above_every_number_already_written(self):
         self.project()
@@ -202,14 +417,69 @@ class IdTests(Base):
             got = list(pool.map(lambda _: self.cli("id", "take", "D").stdout.strip(), range(16)))
         self.assertEqual(sorted(got), [f"D-{n:03d}" for n in range(1, 17)])
 
-    def test_a_lock_left_by_a_dead_run_is_removed(self):
+    def test_a_new_id_typed_into_the_text_is_refused(self):
+        """1.5.5: a new ID reaches a file only through --take or --id, so two agents counting for themselves cannot
+        write the same number, and a number someone took cannot be typed by another agent first."""
+        self.project()
+        self.assertEqual(self.js("write", "log", "keep prices in USD", "--take", "D", "--date", DAY)["id"], "D-001")
+        before = self.snapshot()
+        err = self.cli("write", "log", "D-002 · use Postgres", "--date", DAY, ok=2).stderr
+        self.assertIn("D-002 was never taken", err)
+        self.assertIn("--take D", err)
+        self.assertEqual(self.cli("write", "log", "D-009 · x", "--take", "D", "--date", DAY, ok=2).returncode, 2)
+        self.assertEqual(self.cli("write", "fact", "D-005: use Postgres", "--source", "a.md", ok=2).returncode, 2)
+        self.assertEqual(self.snapshot(), before)
+        # an ID already written is a reference; IDs later in the text and series nobody set up are not checked
+        self.cli("write", "log", "D-001 · still USD", "--date", DAY)
+        self.cli("write", "log", "chose USD, see D-001", "--date", DAY)
+        self.cli("write", "log", "PR-12 · merged", "--date", DAY)
+        # F is built in: F-1 at the front names a failure entry that does not exist
+        self.cli("write", "log", "F-1 race in the build", "--date", DAY, ok=2)
+
+    def test_an_id_from_id_take_is_written_with_id(self):
+        self.project()
+        self.assertEqual(self.cli("id", "take", "D").stdout.strip(), "D-001")
+        err = self.cli("write", "log", "D-001 · use Postgres", "--date", DAY, ok=2).stderr
+        self.assertIn("pass it as --id D-001", err)
+        out = self.js("write", "log", "use Postgres", "--id", "d-001", "--date", DAY, "--dry-run")
+        self.assertEqual((out["id"], out["files"][0]["added"][0]["text"]), ("D-001", f"- [{DAY}] D-001 · use Postgres"))
+        self.assertEqual(self.js("write", "log", "use Postgres", "--id", "D-001", "--date", DAY)["id"], "D-001")
+        self.assertIn("is already written in LOG.md", self.cli("write", "log", "again", "--id", "D-001", ok=2).stderr)
+        self.assertIn("was never taken", self.cli("write", "log", "x", "--id", "D-002", ok=2).stderr)
+        self.assertIn("not both", self.cli("write", "log", "x", "--id", "D-002", "--take", "D", ok=2).stderr)
+        self.assertEqual(self.cli("id", "take", "D").stdout.strip(), "D-002")
+        self.assertIn("leave D-002 out", self.cli("write", "log", "D-002 · x", "--id", "D-002", ok=2).stderr)
+        with self.assertRaisesRegex(mg.GovernanceError, "--id goes with"):   # batch lines reach write_entry directly
+            mg.write_entry(self.root, "failure", {"observed": "a", "expected": "b", "id": "D-002"})
+        self.assertEqual(self.js("write", "propose", "ship weekly", "--source", "a.md", "--take", "D")["id"], "D-003")
+
+    def test_audit_notes_an_id_written_above_the_counter(self):
+        self.project()
+        self.cli("id", "take", "D")
+        self.assertNotIn("typed by hand", self.cli("id", "audit").stdout)
+        with open(self.root / "LOG.md", "a", encoding="utf-8") as f:
+            f.write("- [2026-11-02] D-040 · written by hand\n")
+        out = self.cli("id", "audit")
+        self.assertEqual(out.returncode, 0)
+        self.assertIn("typed by hand rather than taken (the next take skips past it): D-040", out.stdout)
+        self.assertEqual(self.cli("id", "take", "D").stdout.strip(), "D-041")
+        self.assertNotIn("typed by hand", self.cli("id", "audit").stdout)
+
+    def test_without_memory_dir_ids_typed_by_hand_are_left_alone(self):
+        self.project()
+        shutil.rmtree(self.root / ".memory")
+        self.cli("write", "log", "D-007 · no ID system here", "--date", DAY)
+        self.assertIn("--id needs .memory/", self.cli("write", "log", "x", "--id", "D-001", ok=2).stderr)
+
+    def test_a_lock_left_by_a_dead_run_is_reused(self):
         self.project()
         lock = self.root / ".memory" / "ids.lock"
         lock.write_text("", encoding="utf-8")
         old = time.time() - 600
         os.utime(lock, (old, old))
         self.assertEqual(self.cli("id", "take", "D").stdout.strip(), "D-001")
-        self.assertFalse(lock.exists())
+        self.assertTrue(lock.is_file())
+        self.assertEqual(int(lock.stat().st_mtime), int(old))
 
     def test_audit_reports_an_id_defined_twice(self):
         self.project()
@@ -221,13 +491,79 @@ class IdTests(Base):
         self.assertIn("IDS duplicate C-001", self.cli("doctor", ok=1).stdout)
 
 
-class LockTests(unittest.TestCase):
-    """FileLock on Windows: creating a lock file that another writer is still deleting fails with PermissionError."""
+class KeyTests(Base):
+    """1.5.5: key run hands a key to one command in its environment, never prints it, and records the use first."""
+    PLANTED = "sk-test-" + "A1b2C3d4E5f6G7h8I9j0"
+    SHOW = "import os, sys; v = os.environ.get(sys.argv[1], ''); print('length', len(v)); sys.exit(int(sys.argv[2]))"
 
-    def test_windows_waits_while_another_writer_deletes_the_lock(self):
+    def setUp(self):
+        super().setUp()
+        self.project()
+        self.write(".credentials/openai.txt", self.PLANTED + "\n")
+
+    def git(self, *args):
+        if not shutil.which("git"):
+            self.skipTest("git is not installed")
+        subprocess.run(["git", "-C", str(self.root), *args], check=True, capture_output=True)
+
+    def test_run_hands_the_key_to_the_command_and_records_the_use(self):
+        self.git("init", "-q")
+        self.write(".gitignore", ".credentials/\n")
+        r = self.cli("key", "run", "openai.txt", "--env", "OPENAI_API_KEY", "--purpose", "price check", "--est", "$0.01",
+                     "--actor", "codex", "--", sys.executable, "-c", self.SHOW, "OPENAI_API_KEY", "3", ok=3)
+        self.assertIn("length 28", r.stdout)
+        self.assertNotIn(self.PLANTED, r.stdout + r.stderr)
+        use = [e for e in self.events() if e["event"] == "key.use"]
+        self.assertEqual([(e["ref"], e["summary"], e["actor"], e["env"], e["est"]) for e in use],
+                         [("openai.txt", "price check", "codex", "OPENAI_API_KEY", "$0.01")])
+        self.assertNotIn(self.PLANTED, self.read(".memory/events.jsonl"))
+        self.assertIn("openai.txt  by codex  for: price check  est: $0.01", self.cli("key", "log").stdout)
+        r = self.cli("key", "run", "openai.txt", "--purpose", "default name", "--", sys.executable, "-c", self.SHOW,
+                     "OPENAI", "0")
+        self.assertIn("length 28", r.stdout)
+        self.assertEqual(self.js("key", "list")["names"], ["openai.txt"])
+        self.assertNotIn(self.PLANTED, self.cli("key", "list").stdout)
+        self.assertEqual(self.js("events", "verify")["outside"], [])
+
+    def test_run_refuses_before_anything_is_recorded(self):
+        self.git("init", "-q")
+        before = len(self.events())
+        cmd = ["--", sys.executable, "-c", "print('ran')"]
+        self.assertIn("not ignored by git", self.cli("key", "run", "openai.txt", "--purpose", "x", *cmd, ok=2).stderr)
+        self.write(".gitignore", ".credentials/\n")
+        self.assertIn("--purpose", self.cli("key", "run", "openai.txt", *cmd, ok=2).stderr)
+        self.assertIn("command after --", self.cli("key", "run", "openai.txt", "--purpose", "x", ok=2).stderr)
+        self.assertIn("no key named", self.cli("key", "run", "missing.txt", "--purpose", "x", *cmd, ok=2).stderr)
+        self.assertIn("file name", self.cli("key", "run", "../NOW.md", "--purpose", "x", *cmd, ok=2).stderr)
+        self.assertIn("environment variable", self.cli("key", "run", "openai.txt", "--env", "1X", "--purpose", "x", *cmd,
+                                                       ok=2).stderr)
+        self.write(".credentials/empty.txt", "\n")
+        self.assertIn("is empty", self.cli("key", "run", "empty.txt", "--purpose", "x", *cmd, ok=2).stderr)
+        self.assertEqual(len(self.events()), before)
+        self.git("add", "-f", ".credentials/openai.txt")
+        self.assertIn("tracked by git", self.cli("key", "run", "openai.txt", "--purpose", "x", *cmd, ok=2).stderr)
+        shutil.rmtree(self.root / ".memory")
+        self.assertIn("needs .memory/", self.cli("key", "run", "openai.txt", "--purpose", "x", *cmd, ok=2).stderr)
+
+    def test_a_folder_outside_the_project_and_the_default_names(self):
+        import memory_governance as mg_
+        self.assertEqual([mg_.key_env_name(n) for n in ("openai.txt", "stripe-live.key", "1password", ".env")],
+                         ["OPENAI", "STRIPE_LIVE", "KEY_1PASSWORD", "ENV"])
+        outside = tempfile.TemporaryDirectory(prefix="memory-keys-")
+        self.addCleanup(outside.cleanup)
+        Path(outside.name, "deepseek").write_text(self.PLANTED, encoding="utf-8")
+        r = self.cli("key", "run", "deepseek", "--purpose", "eval", "--", sys.executable, "-c", self.SHOW, "DEEPSEEK", "0",
+                     env={"WALLABY_MEMORY_KEYS": outside.name})
+        self.assertIn("length 28", r.stdout)
+
+
+class LockTests(unittest.TestCase):
+    """Opening a busy lock can transiently fail with PermissionError on Windows."""
+
+    def test_windows_waits_until_the_same_lock_is_accessible(self):
         real_open, calls = os.open, []
 
-        def deleting_then_free(path, flags, *rest):
+        def busy_then_free(path, flags, *rest):
             calls.append(path)
             if len(calls) == 1:
                 raise PermissionError(13, "Permission denied", path)
@@ -235,13 +571,16 @@ class LockTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as d:
             lock = mg.FileLock(Path(d) / "ids.lock")
-            with mock.patch.object(mg, "WINDOWS", True), mock.patch.object(mg.os, "open", deleting_then_free), \
+            with mock.patch.object(mg, "WINDOWS", True), mock.patch.object(mg.os, "open", busy_then_free), \
                     mock.patch.object(mg.time, "sleep") as sleep:
                 with lock:
                     self.assertTrue(lock.path.exists())
             self.assertEqual(len(calls), 2)
             sleep.assert_called_once_with(0.1)
-            self.assertFalse(lock.path.exists())
+            self.assertTrue(lock.path.is_file())
+            with mg.FileLock(lock.path, wait=0):
+                self.assertTrue(lock.path.is_file())
+            self.assertEqual(lock.path.read_bytes(), b"")
 
     def test_elsewhere_a_permission_error_is_reported_at_once(self):
         def denied(path, flags, *rest):
@@ -292,9 +631,10 @@ class WriteTests(Base):
         self.project()
         self.cli("write", "now", "Pricing page rewrite", "--pointer", "docs/pricing.md", "--date", "2026-11-08")
         self.cli("write", "now", "Checkout redesign", "--pointer", "docs/checkout.md", "--date", "2026-11-09")
-        r = self.cli("write", "close", "x", "--match", "re", ok=2)       # two lines match
+        self.write("docs/pricing.md", "# Pricing\n")
+        r = self.cli("write", "close", "x", "--match", "re", "--pointer", "docs/pricing.md", ok=2)   # two lines match
         self.assertIn("2 line(s) in flight match", r.stderr)
-        r = self.cli("write", "close", "x", "--match", "nothing like this", ok=2)
+        r = self.cli("write", "close", "x", "--match", "nothing like this", "--pointer", "docs/pricing.md", ok=2)
         self.assertIn("Pricing page rewrite", r.stderr)
         before = self.read("NOW.md")
         out = self.js("write", "close", "Pricing page live", "--match", "pricing page", "--pointer", "docs/pricing.md", "--date", DAY)
@@ -307,6 +647,57 @@ class WriteTests(Base):
         self.assertIn(f"- [{DAY}] Pricing page live — docs/pricing.md", self.read("LOG.md"))
         self.assertEqual(len(out["events"]), 2)
         self.assertNotEqual(now, before)
+
+    def test_close_needs_evidence_that_can_be_checked(self):
+        """1.5.5: a NOW.md line is closed only with evidence a person can check, and the check runs when it is written."""
+        self.project()
+        self.cli("write", "now", "Pricing page rewrite", "--pointer", "docs/pricing.md", "--date", "2026-11-08")
+        before = self.read("NOW.md")
+        for pointer in ("", "looks done to me", "docs/missing.md", "deadbeef1", "F-404", "../outside.md"):
+            r = self.cli("write", "close", "Pricing page live", "--match", "pricing", "--pointer", pointer, ok=2)
+            self.assertIn("close needs evidence", r.stderr, pointer)
+        self.assertEqual(self.read("NOW.md"), before)
+        self.write("docs/pricing.md", "# Pricing\n")
+        for pointer in ("docs/pricing.md", "`docs/pricing.md#L1`", "https://example.com/pr/1", 'user: "ship it"',
+                        "「可以上线了」"):
+            self.cli("write", "now", "Item " + pointer, "--pointer", "docs/pricing.md", "--date", DAY)
+            out = self.js("write", "close", "done", "--match", "Item " + pointer, "--pointer", pointer, "--date", DAY)
+            self.assertEqual([f["file"] for f in out["files"]], ["LOG.md", "NOW.md"], pointer)
+
+    def test_now_and_close_use_chinese_headings(self):
+        self.project()
+        self.write("NOW.md", "# NOW.md\n\n## 进行中\n\n## 最近\n")
+        self.write("docs/p.md", "# P\n")
+        self.cli("write", "now", "定价页改版", "--pointer", "docs/p.md", "--date", DAY)
+        now = self.read("NOW.md")
+        self.assertLess(now.index("定价页改版"), now.index("## 最近"))
+        self.assertNotIn("## In flight", now)
+        self.cli("write", "close", "定价页上线", "--match", "定价页", "--pointer", "docs/p.md", "--date", DAY)
+        now = self.read("NOW.md")
+        self.assertNotIn("定价页改版", now.split("## 最近")[0])
+        self.assertIn(f"- [{DAY}] 定价页上线 → LOG.md", now.split("## 最近")[1])
+
+    def test_now_and_close_drop_recently_touched_lines_idle_past_30_days(self):
+        """1.5.5: NOW.md's header says anything idle for 30 days leaves at the next update; the write now does it.
+        In flight is never trimmed, and examples inside comments stay."""
+        self.project()
+        self.write("docs/a.md", "# A\n")
+        self.write("NOW.md", "# NOW.md\n\n## In flight\n\n- [2026-09-01] Old open item; details: docs/a.md\n\n"
+                             "## Recently touched\n\n<!-- - [2026-01-05] Example → ops/README.md -->\n"
+                             "- [2026-11-01] Fresh → LOG.md\n- [2026-10-11] Exactly 30 days → LOG.md\n"
+                             "- [2026-10-10] Stale → LOG.md\n- [2026-09-20] Hand-written pointer; details: docs/a.md\n")
+        out = self.js("write", "now", "New item", "--pointer", "docs/a.md", "--date", DAY)
+        self.assertEqual(out["files"][0]["removed"], ["- [2026-10-10] Stale → LOG.md",
+                                                      "- [2026-09-20] Hand-written pointer; details: docs/a.md"])
+        now = self.read("NOW.md")
+        for kept in ("Old open item", "Example → ops", "Fresh → LOG.md", "Exactly 30 days"):
+            self.assertIn(kept, now)
+        self.cli("write", "close", "Old item done", "--match", "Old open item", "--pointer", "docs/a.md", "--date", "2026-11-20")
+        now = self.read("NOW.md")
+        self.assertNotIn("Exactly 30 days", now)
+        self.assertIn("- [2026-11-20] Old item done → LOG.md", now)
+        self.assertIn("Fresh → LOG.md", now)
+        self.assertEqual(self.js("events", "verify")["outside"], [])
 
     def test_now_adds_the_section_when_the_file_has_none(self):
         self.project()
@@ -496,7 +887,7 @@ class LoopTests(Base):
         self.assertIn("already verified", self.cli("verify", "--receipt", rid).stdout)
         self.assertEqual(self.cli("verify").stdout.strip(), "No pending receipts.")
         kinds = [(e["event"], e.get("ref"), e["actor"]) for e in self.events() if e["event"].startswith("receipt")]
-        self.assertEqual(kinds, [("receipt.open", rid, "claude-code"), ("receipt.verify", rid, "claude-code")])
+        self.assertEqual(kinds, [("receipt.open", rid, "claude"), ("receipt.verify", rid, "claude")])
         doctor = self.cli("doctor", ok=1).stdout       # red only for P-002, which this change never touched
         self.assertIn("RECEIPTS pending=0", doctor)
         self.assertIn("P-002 P1 FAILING", doctor)
@@ -612,7 +1003,9 @@ class UpgradeTests(Base):
         self.cli("upgrade", "--source", str(CLI), "--apply")
         after = self.snapshot()
         changed = sorted(k for k in after if after[k] != before.get(k))
-        self.assertEqual(changed, [f".memory/backups/memory_governance_{version}.py", "scripts/memory_governance.py"])
+        self.assertEqual(changed, [f".memory/backups/memory_governance_{version}.py", ".memory/upgrade.lock",
+                                   "scripts/memory_governance.py"])
+        self.assertEqual(after[".memory/upgrade.lock"], b"")
         self.assertEqual(after[f".memory/backups/memory_governance_{version}.py"], before["scripts/memory_governance.py"])
         self.assertEqual(sorted(set(before) - set(after)), [])
 
@@ -639,7 +1032,9 @@ class UpgradeTests(Base):
         self.assertIn(before["LOG.md"].decode("utf-8").split("## 2026-09")[1], final["LOG.md"].decode("utf-8"))
         added = sorted(set(final) - set(before))
         self.assertEqual(added, [".memory/audit_baseline.json", f".memory/backups/memory_governance_{version}.py",
-                                 ".memory/events.jsonl", ".memory/ids.json", ".memory/rules_baseline.json"])
+                                 ".memory/events.jsonl", ".memory/events.jsonl.lock", ".memory/ids.json",
+                                 ".memory/ids.lock", ".memory/receipts.jsonl.lock", ".memory/rules_baseline.json",
+                                 ".memory/upgrade.lock", ".memory/write.lock"])
 
     def test_upgrade_from_published_1_4_2(self):
         self.check_upgrade("1.4.2")
@@ -667,7 +1062,9 @@ class UpgradeTests(Base):
         self.cli("upgrade", "--source", str(CLI), "--apply")
         after = self.snapshot()
         changed = sorted(k for k in after if after[k] != before.get(k))
-        self.assertEqual(changed, [f".memory/backups/memory_governance_{version}.py", "scripts/memory_governance.py"])
+        self.assertEqual(changed, [f".memory/backups/memory_governance_{version}.py", ".memory/upgrade.lock",
+                                   "scripts/memory_governance.py"])
+        self.assertEqual(after[".memory/upgrade.lock"], b"")
         self.assertEqual(after[f".memory/backups/memory_governance_{version}.py"], before["scripts/memory_governance.py"])
         # the current commands work on the older data, and the old records stay as they were
         self.assertIn("DOCTOR", self.cli("doctor", ok=None, cli=installed).stdout)

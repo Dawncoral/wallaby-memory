@@ -29,6 +29,7 @@ jobs:
           - os: macos-latest
             python: "3.12"
     env:
+      WALLABY_MEMORY_NO_NETWORK: "1"
       PYTHONIOENCODING: utf-8
       PYTHONUTF8: "1"
     steps:

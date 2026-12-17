@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# wallaby-agent-rules 1.5.0
+# wallaby-agent-rules 1.5.5
 """demo.py: two agents, one project, and the part of it that grows into a domain.
 
 A fictional notes app, Lantern, gets a month of work in a temporary directory. Claude works on the web app and
@@ -30,6 +30,7 @@ import subprocess
 import sys
 import tempfile
 
+os.environ["WALLABY_MEMORY_NO_NETWORK"] = "1"
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
 QUICKSTART = os.path.join(REPO, "extras", "memory-governance", "quickstart.py")

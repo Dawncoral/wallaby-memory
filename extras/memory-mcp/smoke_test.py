@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 
+os.environ["WALLABY_MEMORY_NO_NETWORK"] = "1"
 HERE = os.path.dirname(os.path.abspath(__file__))
 SERVER = os.path.join(HERE, "wallaby_memory_mcp.py")
 PASS = FAIL = 0
@@ -151,7 +152,7 @@ def entries_checks():
         s = Server(proj, tools="all,memory_section")
         s.call("initialize")
         names = {t["name"] for t in s.call("tools/list")["result"]["tools"]}
-        check("section: exposed when named", "memory_section" in names and len(names) == 11, names)
+        check("section: exposed when named", "memory_section" in names and len(names) == 12, names)
         text, _ = s.tool("memory_locate", query="scenario")
         check("section: lines outside entries point to it",
               text.startswith("1 line with all the words; read with memory_section(file, start_line);")
@@ -698,6 +699,225 @@ def third_review_checks():
         shutil.rmtree(base, ignore_errors=True)
 
 
+def chinese_checks():
+    """1.5.5, from an outside test in Chinese and a comparison with the authors' own memory system: Chinese secrets and
+    full-width text, Chinese NOW.md headings, PROFILE.md in memory_read, and memory_close with checked evidence."""
+    print("== 1.5.5 chinese and close")
+    gov = os.path.join(HERE, os.pardir, "memory-governance", "memory_governance.py")
+    base = tempfile.mkdtemp(prefix="memmcp-155-")
+    try:
+        proj = os.path.join(base, "plain")
+        os.makedirs(proj)
+        ask = "- [2026-12-01] Ask before any deploy — source: user: \"ask me before you deploy\"\n"
+        judge = "".join(f"- [2026-12-0{1 + i % 9}] Judge line {i} keeps the answer short and checkable\n" for i in range(30))
+        _write(proj, {"MEMORY.md": "<!-- wallaby-agent-rules 1.0.1 -->\n# Memory\n\n## Active\n\n"
+                                   "- [2026-12-01] 报表导出格式统一为 CSV → docs/export.md\n",
+                      "NOW.md": "# NOW.md\n\n## 进行中\n\n## 最近\n",
+                      "INDEX.md": "# INDEX.md\n\n| File | What it is |\n|---|---|\n| `docs/export.md` | ＣＳＶ 导出规范 |\n",
+                      "PROFILE.md": "# PROFILE.md\n\n## How I judge work\n\n" + judge
+                                    + "\n## Always ask me first\n\n<!-- - [2026-12-01] a commented example -->\n" + ask})
+        s = Server(proj)
+        s.call("initialize")
+        text, err = s.tool("memory_read")
+        check("read: PROFILE.md comes with it, ask-first lines first, the rest counted",
+              not err and "=== PROFILE.md" in text and text.index("Ask before any deploy") < text.index("Judge line 0")
+              and "commented example" not in text and "more line(s) in PROFILE.md" in text
+              and text.index("=== PROFILE.md") < text.index("[status]"), text[-1800:])
+        # 1.5.5: NOW.md lines idle past 30 days leave the read and are counted; locate still finds them
+        import datetime as _dt
+        d = lambda n: (_dt.date.today() - _dt.timedelta(days=n)).isoformat()
+        _write(proj, {"NOW.md": f"# NOW.md\n\n## 进行中\n\n- [{d(2)}] Fresh work; details: a.md\n"
+                                f"- [{d(45)}] Forgotten migration; details: b.md\n\n## 最近\n\n"
+                                f"<!-- - [{d(400)}] commented example -->\n- [{d(40)}] Old pointer → LOG.md\n"})
+        text, err = s.tool("memory_read")
+        block = text.split("=== NOW.md ===")[1].split("===")[0]
+        check("read: NOW.md lines idle 30+ days are left out, counted, and the In flight one named",
+              not err and "Fresh work" in block and "Old pointer" not in block and "commented example" in block
+              and "[idle] 2 dated line(s)" in block and "In flight among them: [" + d(45) + "] Forgotten migration" in block,
+              block)
+        text, _ = s.tool("memory_locate", query="forgotten migration")
+        check("locate: an idle NOW.md line is still found", "Forgotten migration" in text, text[:400])
+        _write(proj, {"NOW.md": "# NOW.md\n\n## 进行中\n\n## 最近\n"})
+        text, _ = s.tool("memory_locate", query="csv 规范")
+        check("locate: full-width letters match their ASCII form", "导出规范" in text, text[:400])
+        s.tool("memory_now", item="定价页改版", pointer="docs/p.md")
+        now = open(os.path.join(proj, "NOW.md"), encoding="utf-8").read()
+        check("now: a Chinese In flight heading (进行中) is used", now.index("定价页改版") < now.index("## 最近")
+              and "## In flight" not in now, now)
+        s.tool("memory_note", text="数据库密码：Abc@12345，服务器在10.0.0.1上，令牌为 tok_abcdefgh123")
+        log = open(os.path.join(proj, "LOG.md"), encoding="utf-8").read()
+        check("note: Chinese secrets and an IP next to Chinese are redacted",
+              "Abc@12345" not in log and "10.0.0.1" not in log and "tok_abcdefgh123" not in log
+              and "[REDACTED]" in log, log)
+        text, err = s.tool("memory_close", match="定价页", text="定价页改版上线", pointer="docs/p.md")
+        check("close: without .memory/ it says what to do instead", err and "memory_note" in text, text)
+        text, err = s.tool("memory_note", text="Use Postgres", take="D")
+        check("note: take without .memory/ writes nothing and says why", err and "lock" in text
+              and "Use Postgres" not in open(os.path.join(proj, "LOG.md"), encoding="utf-8").read(), text)
+        text, _ = s.tool("memory_locate", query="导出 PDF")
+        check("locate: no widening unless asked", "[fewer words]" not in text, text[:300])
+        s.close()
+        s = Server(proj, env={"WALLABY_MEMORY_RELAX": "1"})
+        s.call("initialize")
+        text, _ = s.tool("memory_locate", query="导出 PDF")
+        check("relax=1: widens into MEMORY.md when there are no entry files",
+              text.startswith("[fewer words]") and "报表导出格式" in text, text[:400])
+        text, _ = s.tool("memory_locate", query="导出 的")
+        check("relax=1: a single Chinese character is not a word to keep",
+              "\"的\" 1 line" not in text and "报表导出格式" in text, text[:400])
+        s.close()
+
+        gp = os.path.join(base, "gov")
+        os.makedirs(gp)
+        subprocess.run([sys.executable, gov, "--target", gp, "init"], capture_output=True, text=True, timeout=60)
+        _write(gp, {"NOW.md": "# NOW.md\n\n## 进行中\n\n## 最近\n"})
+        s = Server(gp)
+        s.call("initialize")
+        text, err = s.tool("memory_now", item="定价页改版", pointer="docs/p.md")
+        now = open(os.path.join(gp, "NOW.md"), encoding="utf-8").read()
+        check("now (CLI): goes under 进行中", not err and now.index("定价页改版") < now.index("## 最近"), (text, now))
+        text, err = s.tool("memory_close", match="定价页", text="定价页改版上线", pointer="")
+        check("close: evidence is required", err and "pointer is required" in text, text)
+        text, err = s.tool("memory_close", match="定价页", text="定价页改版上线", pointer="看起来做完了")
+        check("close: words nobody can check are refused", err and "evidence" in text, text)
+        text, err = s.tool("memory_close", match="定价页", text="定价页改版上线", pointer="docs/p.md")
+        check("close: a path that does not exist is refused", err and "evidence" in text, text)
+        _write(gp, {"docs/p.md": "# Pricing\n"})
+        text, err = s.tool("memory_close", match="定价页", text="定价页改版上线", pointer="docs/p.md")
+        now = open(os.path.join(gp, "NOW.md"), encoding="utf-8").read()
+        log = open(os.path.join(gp, "LOG.md"), encoding="utf-8").read()
+        check("close: the NOW.md line leaves and LOG.md gets the entry, in one action",
+              not err and text.startswith("Closed:") and "定价页改版" not in now.split("## 最近")[0]
+              and "定价页改版上线 → LOG.md" in now.split("## 最近")[1] and "定价页改版上线" in log
+              and "docs/p.md" in log, (text, now, log[-300:]))
+        # 1.5.5: a new ID comes from the CLI's counter, never from the agent's own count
+        text, err = s.tool("memory_note", text="Use Postgres for orders", take="D")
+        check("note: take puts the next free ID in front", not err and "D-001 · Use Postgres" in text, text)
+        text, err = s.tool("memory_note", text="D-002 · Use Redis for sessions")
+        log = open(os.path.join(gp, "LOG.md"), encoding="utf-8").read()
+        check("note: a new ID typed into the text is refused and nothing is written",
+              err and "never taken" in text and "take" in text and "Use Redis" not in log, text)
+        text, err = s.tool("memory_note", text="D-001 · still on Postgres")
+        check("note: an ID already written is a reference and goes through", not err and "D-001 · still" in text, text)
+        text, err = s.tool("memory_propose", fact="Orders stay in Postgres", source="docs/p.md", take="D")
+        check("propose: take works there too", not err and "D-002 · Orders stay" in text, text)
+        text, err = s.tool("memory_note", text="x", take="d1")
+        check("note: a take that is not a series is refused", err and "capital letters" in text, text)
+        s.close()
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+
+
+def document_checks():
+    with tempfile.TemporaryDirectory(prefix="memory-docs-") as root:
+        path = "docs/review plan.md"
+        _write(root, {"INDEX.md": "- `docs/review plan.md` | Review plan\n", path: "first",
+                      "LOG.md": "# Log\n"})
+        os.mkdir(os.path.join(root, ".memory"))
+        server = Server(root, env={"WALLABY_MEMORY_MODEL": "stale", "WALLABY_MEMORY_REASONING_EFFORT": "high",
+                                   "WALLABY_MEMORY_PROVENANCE": "1"})
+        try:
+            server.call("initialize", {"clientInfo": {"name": "new-editor", "version": "1.0"}})
+            status = json.loads(server.tool("memory_status")[0])
+            check("identity: previously unseen client over stdio",
+                  status["identity"] == {"actor": "new-editor", "source": "clientInfo"}, status["identity"])
+            check("identity: status alone creates no event", not os.listdir(os.path.join(root, ".memory")))
+            note = dict(text="Drafted", files=[path], model="ignored", reasoning_effort="low")
+            params = dict(name="memory_note", arguments=note,
+                          _meta={"modelId": "vendor/alpha", "reasoning": {"effort": "medium"}, "other": "private-extra"})
+            check("docs: report a revision over stdio", not server.call("tools/call", params)["result"]["isError"])
+
+            def lookup():
+                response, error = server.tool("memory_lookup", registry="docs", query="review", detail=True)
+                if error:
+                    raise AssertionError(response)
+                return json.loads(response)["rows"][0]
+
+            first = lookup()["generation"]
+            check("docs: take model and effort from this call only",
+                  first and first["actor"] == "new-editor" and first["model"] == "vendor/alpha"
+                  and first["reasoning_effort"] == "medium" and first["model_source"] == "mcp_meta", first)
+            _write(root, {path: "second"})
+            server.tool("memory_note", text="Revised", files=[path], model="beta")
+            row = lookup()
+            check("docs: a different model with no effort inherits nothing", row["generation"]["model"] == "beta"
+                  and row["generation"]["reasoning_effort"] is None and row["generation_history"] == [first], row)
+            _write(root, {path: "third"})
+            server.tool("memory_note", text="Amended", files=[path])
+            row = lookup()
+            check("docs: no inference from an earlier call or the server environment",
+                  row["generation"] is None and len(row["generation_history"]) == 2, row)
+            schema = {tool["name"]: tool["inputSchema"] for tool in server.call("tools/list")["result"]["tools"]}
+            for field in ("files", "model", "reasoning_effort"):
+                check("close: same " + field + " schema as note",
+                      schema["memory_close"]["properties"].get(field) == schema["memory_note"]["properties"][field])
+            _write(root, {path: "fourth", "NOW.md": "## In flight\n\n- [2026-10-01] Review deliverable\n"})
+            close = dict(text="Delivered", match="Review deliverable", pointer=f"`{path}`", files=[path],
+                         model="vendor/gamma", reasoning_effort="medium")
+            check("close: invalid paths leave the work open",
+                  server.tool("memory_close", **dict(close, files=["../plan.md"]))[1])
+            check("close: reports the document and closes the item", not server.tool("memory_close", **close)[1])
+            current = lookup()["generation"]
+            check("close: current bytes have the reported model and effort",
+                  current and current["model"] == "vendor/gamma" and current["model_source"] == "reported"
+                  and current["reasoning_effort"] == "medium" and current["effort_source"] == "reported", current)
+            _write(root, {path: "fifth", "NOW.md": "## In flight\n\n- [2026-10-01] Review deliverable\n"})
+            result = server.call("tools/call", dict(name="memory_close", arguments=close, _meta={"model": "delta"}))
+            current = lookup()["generation"]
+            check("close: call metadata wins without inheriting argument effort",
+                  not result["result"]["isError"] and current["model"] == "delta"
+                  and current["model_source"] == "mcp_meta" and current["reasoning_effort"] is None, current)
+            _write(root, {path: "sixth"})
+            check("note: reserve one ID and report one document in the same event",
+                  not server.tool("memory_note", text="Choose format", files=[path], model="epsilon", take="D")[1]
+                  and lookup()["generation"]["model"] == "epsilon")
+            with open(os.path.join(root, ".memory", "events.jsonl"), encoding="utf-8") as f:
+                events = f.read()
+            rows = [json.loads(x) for x in events.splitlines()]
+            check("close: one report per action across the two changed files",
+                  sum(r["event"] == "write.close" and "doc_generation" in r for r in rows) == 2)
+            check("note: only one write and one ID for take plus files",
+                  len([r for r in rows if "Choose format" in r.get("summary", "")]) == 1
+                  and rows[-1].get("ref") == "D-001" and rows[-1]["doc_generation"][0]["model"] == "epsilon")
+            check("docs: never copy unrelated metadata, defaults or overridden fields",
+                  all(v not in events for v in ("private-extra", "stale", "ignored", "high")), events)
+            for files in ("docs/plan.md", [None], ["../plan.md"], ["docs/api-key.md"], [path] * 11):
+                check("docs: reject invalid paths and lists", server.tool("memory_note", text="Invalid", files=files)[1])
+        finally:
+            server.close()
+        # Exercise one signal in isolation even when a developer runs the tests inside an agent.
+        import runpy
+        markers = runpy.run_path(SERVER)["AGENT_ENV_NAMES"]
+        env = {k: v for k, v in os.environ.items() if k not in markers and
+               not k.endswith(("_AI_SHELL_ID", "_AGENT_NAME", "_SESSION_ID", "_CONVERSATION_ID"))}
+        env.update(AI_AGENT="one-shot", WALLABY_MEMORY_ACTOR="")
+        run = [sys.executable, SERVER, "--root", root, "--call"]
+        info = json.loads(subprocess.check_output(run + ["memory_status"], env=env, text=True))
+        check("identity: --call identifies the local writer", info["identity"] == {"actor": "one-shot", "source": "AI_AGENT"})
+        subprocess.check_output(run + ["memory_note", "--args", json.dumps({"text": "Same writer"})], env=env)
+        with open(os.path.join(root, ".memory", "events.jsonl"), encoding="utf-8") as f:
+            last = json.loads(f.readlines()[-1])
+        check("identity: --call writes under the same name", last["actor"] == "one-shot", last)
+
+        for client, override, expected in (
+            ("codex-mcp-client", "", {"actor": "codex", "via": "codex-mcp-client", "source": "clientInfo"}),
+            ("codex-mcp-client", "kimi-code", {"actor": "kimi", "via": "kimi-code", "source": "WALLABY_MEMORY_ACTOR"}),
+            ("", "", {"actor": "cli", "source": None}),
+        ):
+            server = Server(root, env={"AI_AGENT": "gemini-cli", "CLAUDECODE": "1", "WALLABY_MEMORY_ACTOR": override})
+            try:
+                server.call("initialize", {"clientInfo": {"name": client}})
+                identity = json.loads(server.tool("memory_status")[0])["identity"]
+                check("identity: status uses a canonical name and retains aliases", identity == expected, identity)
+                check("identity: write succeeds", not server.tool("memory_note", text="Hello")[1])
+                with open(os.path.join(root, ".memory", "events.jsonl"), encoding="utf-8") as f:
+                    event = json.loads(f.readlines()[-1])
+                check("identity: status and event agree on actor and via",
+                      all(event.get(k) == identity.get(k) for k in ("actor", "via")), event)
+            finally:
+                server.close()
+
+
 def main():
     tmp = tempfile.mkdtemp(prefix="memmcp-")
     try:
@@ -713,9 +933,9 @@ def main():
         r = s.call("initialize", {"protocolVersion": "2024-11-05"})
         check("initialize", r["result"]["serverInfo"]["name"] == "wallaby-memory-mcp")
         names = {t["name"] for t in s.call("tools/list")["result"]["tools"]}
-        check("ten tools", names == {"memory_read", "memory_locate", "memory_propose", "memory_note",
-                                     "memory_now", "memory_check", "memory_status", "memory_lookup",
-                                     "memory_route", "memory_changes"}, names)
+        check("eleven tools", names == {"memory_read", "memory_locate", "memory_propose", "memory_note",
+                                        "memory_now", "memory_close", "memory_check", "memory_status",
+                                        "memory_lookup", "memory_route", "memory_changes"}, names)
         text, err = s.tool("memory_read")
         check("read: MEMORY + NOW + conflict rule", not err and "USD" in text and "=== NOW.md ===" in text
               and "Conflict order" in text)
@@ -757,7 +977,7 @@ def main():
         st = json.loads(s.tool("memory_status")[0])
         check("status: current install is not told to upgrade", st["files_version"] == "1.0.1"
               and "upgrade" not in st and st["pending_proposals"] == 1 and st["facts"] == 1
-              and st["rules_release"] == "1.5.4" and st["writes_format"] == "1.0.1")
+              and st["rules_release"] == "1.5.5" and st["writes_format"] == "1.0.1")
         text, _ = s.tool("memory_read")
         prints = dict(re.findall(r"(MEMORY\.md|NOW\.md)=([0-9a-f]{16})", text))
         check("read: gives fingerprints", set(prints) == {"MEMORY.md", "NOW.md"}, text[:300])
@@ -851,7 +1071,11 @@ def main():
         check("lookup: status filter", [r["capability"] for r in out["rows"]] == ["old_dump.sh"], out)
         out = json.loads(s5.tool("memory_lookup", registry="map", query="restore")[0])
         check("lookup: map rows", out["rows"] and out["rows"][0]["area"] == "Operations", out)
-        text, err = s5.tool("memory_lookup", registry="docs")
+        out = json.loads(s5.tool("memory_lookup", registry="docs", query="restore")[0])
+        check("lookup: documents in an index part without event history",
+              out["total"] == 1 and out["rows"][0]["path"] == "ops/restore.md"
+              and out["rows"][0]["generation"] is None, out)
+        text, err = s5.tool("memory_lookup", registry="unknown")
         check("lookup: unknown registry is an error", err)
         raw, err = s5.tool("memory_route", intent="change the nightly backup", paths=["scripts/backup.py"])
         card = json.loads(raw)
@@ -909,7 +1133,7 @@ def main():
                       listing == ["LOG.md", "MEMORY.md", "NOW.md", "PROPOSALS.md"], listing)
         ver = subprocess.run([sys.executable, SERVER, "--version"], capture_output=True, text=True, timeout=10)
         check("--version names server, release and core format",
-              ver.stdout.strip() == "wallaby-memory-mcp 0.5.7 (wallaby-memory 1.5.4, core format 1.0.1)",
+              ver.stdout.strip() == "wallaby-memory-mcp 0.5.8 (wallaby-memory 1.5.5, core format 1.0.1)",
               ver.stdout)
         # 1.4.4: latest state in memory_locate, goals in memory_lookup, doctor in memory_check, the size budget
         st = tempfile.mkdtemp(prefix="memmcp-state-")
@@ -930,7 +1154,9 @@ def main():
             s4 = Server(st)
             s4.call("initialize", {"protocolVersion": "2024-11-05"})
             raw = json.dumps(s4.call("tools/list")["result"])
-            check("tool descriptions stay within 4,274 bytes", len(raw.encode()) <= 4274, len(raw.encode()))
+            # 1.5.5 raised it from 4,274 for memory_close, the query wording in memory_locate, take on memory_note and
+            # memory_propose, and files and the model on memory_note; shorter descriptions took some of it back
+            check("tool descriptions stay within 4,770 bytes", len(raw.encode()) <= 4770, len(raw.encode()))
             text, err = s4.tool("memory_locate", query="pricing")
             state = text.split("Latest state", 1)[-1]
             check("locate: index row and latest state by source",
@@ -1004,6 +1230,8 @@ def main():
             boundary_checks()
         second_review_checks()
         third_review_checks()
+        chinese_checks()
+        document_checks()
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     print(f"\n{PASS} passed, {FAIL} failed")

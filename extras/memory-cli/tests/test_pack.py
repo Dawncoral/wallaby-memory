@@ -19,6 +19,43 @@ UV, UVX, NPM, TAR, NODE = (shutil.which(t) for t in ("uv", "uvx", "npm", "tar", 
 HAVE = all((UV, UVX, NPM, TAR))
 
 
+class OfflineBackendTests(unittest.TestCase):
+    """1.5.5: an empty uv cache with a uv whose bundled backend is outside the pin is not a broken package."""
+
+    def build(self, *replies):
+        calls, real = [], subprocess.run
+        replies = list(replies)
+
+        def fake(cmd, **kw):
+            calls.append(cmd)
+            code, err = replies.pop(0)
+            return subprocess.CompletedProcess(cmd, code, "", err)
+        subprocess.run = fake
+        try:
+            pack.build_python("uv", Path("out"), Path("py"))
+            return calls, None
+        except SystemExit as e:
+            return calls, e.code
+        finally:
+            subprocess.run = real
+
+    def test_a_cache_miss_is_fetched_once_with_the_network(self):
+        calls, code = self.build((2, "uv-build was not found in the cache"), (0, ""))
+        self.assertIsNone(code)
+        self.assertIn("--offline", calls[0])
+        self.assertNotIn("--offline", calls[1])
+
+    def test_no_backend_and_no_network_exits_3(self):
+        calls, code = self.build((2, "not found in the cache"), (2, "network unreachable"))
+        self.assertEqual(code, 3)
+        self.assertEqual(len(calls), 2)
+
+    def test_any_other_failure_is_not_retried(self):
+        calls, code = self.build((1, "pyproject.toml: invalid"),)
+        self.assertIn("invalid", code)
+        self.assertEqual(len(calls), 1)
+
+
 @unittest.skipUnless(HAVE, "uv, npm and tar are needed")
 class PackTests(unittest.TestCase):
     @classmethod
@@ -27,6 +64,9 @@ class PackTests(unittest.TestCase):
         cls.out = cls.tmp / "dist"
         r = subprocess.run([sys.executable, str(CLI_DIR / "pack.py"), "--out", str(cls.out)],
                            capture_output=True, text=True, timeout=300)
+        if r.returncode == 3 and not os.environ.get("CI"):
+            shutil.rmtree(cls.tmp, ignore_errors=True)
+            raise unittest.SkipTest("uv cannot build offline here and could not fetch its build backend: " + r.stderr[-300:])
         assert r.returncode == 0, r.stdout + r.stderr
         ver = pack.version()
         cls.wheel = cls.out / ("wallaby_memory-%s-py3-none-any.whl" % ver)
@@ -89,6 +129,9 @@ class PackTests(unittest.TestCase):
                                              capture_output=True, text=True).stdout)
         self.assertEqual(manifest["dsh"], {"bundle": {"patch": "./dsh.cordis.yml"}})
         self.assertIn("dsh-plugin", manifest["keywords"])
+        zh = json.loads(subprocess.run([TAR, "xzOf", str(self.tgz), "package/locale/zh.json"],
+                                       capture_output=True, text=True, encoding="utf-8").stdout)
+        self.assertTrue(zh["meta"]["title"] and zh["meta"]["description"])
         patch = subprocess.run([TAR, "xzOf", str(self.tgz), "package/dsh.cordis.yml"],
                                capture_output=True, text=True).stdout
         self.assertIn("name: '@deepseek-ai/dsh-mcp-client'", patch)

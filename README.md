@@ -1,10 +1,10 @@
-<!-- wallaby-agent-rules 1.5.4 -->
+<!-- wallaby-agent-rules 1.5.5 -->
 # wallaby-memory
 
 **AI remembers, you find.** Long-term memory for your coding agent in plain Markdown files, and a map of the project for you.
 
 [![CI](https://github.com/Dawncoral/wallaby-memory/actions/workflows/quickstart.yml/badge.svg)](https://github.com/Dawncoral/wallaby-memory/actions/workflows/quickstart.yml)
-[![Version](https://img.shields.io/badge/version-1.5.4-blue.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.5.5-blue.svg)](CHANGELOG.md)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 [![OpenSSF Scorecard](https://api.securityscorecards.dev/projects/github.com/Dawncoral/wallaby-memory/badge)](https://scorecard.dev/viewer/?uri=github.com/Dawncoral/wallaby-memory)
 
@@ -68,6 +68,8 @@ python3 extras/memory-governance/quickstart.py --target /path/to/your-project mc
 
 See [the quickstart](docs/quickstart.md), [client setup](docs/clients.md), and [troubleshooting](docs/troubleshooting.md).
 
+To check which model an agent reported for a draft, ask it to look up the file with `memory_lookup` and `registry: docs`. Changed the draft? The [document history](extras/memory-governance/README.md#document-history) keeps earlier reports separate. A revision without a matching report shows `null`.
+
 ## What the benchmark measures
 
 LongMemEval-S asks 500 questions, each about a long history of chats with one user. Our kit writes each history into one Markdown file, one dated entry per chat, and lets the reader model search it with the Memory MCP's two read tools: `memory_locate`, then `memory_section`. So the benchmark measures the read side, finding a fact in a long file by its words. It does not measure the write side, which most of this repository is about: what goes into `MEMORY.md`, the closeout, the weekly checks.
@@ -77,11 +79,12 @@ An earlier run with Kimi K3.1 Pro as the reader is [written up on our blog](http
 
 ## Limits
 
-- **Lookups match words, not meaning.** `memory_locate` returns lines that hold every word of the query, ignoring case. There are no embeddings and no ranking model, so a synonym or a paraphrase misses. Chinese and Japanese text is not split into words: a query word must appear as written. A query that matches nothing says so. With `WALLABY_MEMORY_RELAX=1` it answers for fewer words and names the words it dropped. The benchmark runs had this on; the default has it off.
+- **Lookups match words, not meaning.** `memory_locate` returns lines that hold every word of the query, ignoring case; full-width letters and digits match their ASCII forms. There are no embeddings and no ranking model, so a synonym or a paraphrase misses. Chinese and Japanese text is not split into words: a query word must appear as written, and Traditional and Simplified forms are different words. A query that matches nothing says so. With `WALLABY_MEMORY_RELAX=1` it answers for fewer words and names the words it dropped. The benchmark runs had this on; the default has it off.
+- **Redaction is a backstop.** Before a line is saved, the write tools blank keys, tokens, emails, IP addresses, and passwords written after `password=` or its Chinese equivalent. They do not catch phone, ID card or bank card numbers, or a secret written any other way. Keep secrets out of memory files. The weekly health check looks for common key patterns in tracked files.
 - **The rules are instructions; the checks come after.** The entry file tells the agent when to read and write memory, and nothing forces it to. `doctor`, the health check and the weekly reconcile are deterministic and catch the drift afterwards.
 - **One project on one machine.** Several agents can share a project. IDs and the event log do not coordinate across machines.
-- **The optional layers are big.** The core is an entry file and a few Markdown files. The governance CLI is one file of about 5,800 lines and the MCP server one of about 2,000, both standard library only, and both can be skipped.
-- **Made by an inference provider.** Wallaby sells LLM inference. The memory tools need no Wallaby account and make no network calls; they work with any model. Only the benchmark kit calls a model, the one you point it at.
+- **The optional layers are big.** The core is an entry file and a few Markdown files. The governance CLI is one file of about 7,000 lines and the MCP server one of about 3,000, both standard library only, and both can be skipped.
+- **Made by an inference provider.** Wallaby sells LLM inference. The memory tools keep your files on your machine and work without a Wallaby account. The [release check](#updating) contacts GitHub by default. Only the benchmark kit calls a model, the one you point it at.
 
 ## The 30-second version
 
@@ -183,7 +186,13 @@ The worked example, on Kimi K3 at Moonshot's list prices of 2026-11-05. A health
 
 ## Updating
 
-Already using this? Paste the **L2 — Upgrade check** prompt from [PROMPT.md](PROMPT.md) to your AI. It detects your version (via the first-line marker comment or file fingerprints), then proposes an incremental upgrade list — you approve item by item. **Your content is never overwritten.** Every version ships as a GitHub Release with migration notes — watch the repo to get notified. Version history and migration steps: [CHANGELOG.md](CHANGELOG.md); the one-page card for moving from pre-1.0 versions: [upgrade/pre-1.0.md](upgrade/pre-1.0.md).
+From wallaby-memory 1.5.5, `memory_read` checks [GitHub Releases](https://github.com/Dawncoral/wallaby-memory/releases) at most once every six hours when you use it. It asks your agent to show you each new version once per OS user on that machine. The request contains no memory, project path or user ID. GitHub sees the connection's IP address. Nothing installs automatically.
+
+To disable automatic checks before the first read, run `uvx wallaby-memory updates off` or `npx wallaby-memory updates off`. Run `updates on` to resume. To block even manual checks, set `WALLABY_MEMORY_NO_NETWORK=1` in the environment of the server and CLI. Package managers have their own network settings.
+
+**Already using an older copy?** Running a new installer leaves your existing scripts in place. Run `uvx wallaby-memory updates check` or `npx wallaby-memory updates check` in your project. Compare the script list with the [migration steps](CHANGELOG.md). The automatic notice comes from the server that your client actually starts.
+
+If you use only Markdown, choose **Watch → Custom → Releases** on GitHub or subscribe to the [release feed](https://github.com/Dawncoral/wallaby-memory/releases.atom). Paste the **L2 upgrade check** from [PROMPT.md](PROMPT.md) into your assistant to review each change. See [upgrading from pre-1.0](upgrade/pre-1.0.md) for older layouts.
 
 ## Roadmap
 
@@ -193,7 +202,7 @@ Shipped so far: the closeout ritual, the deeper health check (ten scans: drift, 
 
 - [`templates/`](templates/) — NOW / INDEX / LOG templates, optional MAP / CAPABILITIES / FAILURES / PROFILE templates, and the health check and reconcile scripts, ready to copy.
 - [`templates/integrations/`](templates/integrations/) — per-tool cards: entry file, gotchas, 30-second self-check.
-- [`extras/memory-governance/`](extras/memory-governance/) — conduction, premise checks, contradiction history, verification receipts, change routing, registry audits and convergence, map sync, memory and domain splits, checked writes, an event log, and ID counters through one zero-dependency CLI.
+- [`extras/memory-governance/`](extras/memory-governance/) — conduction, premise checks, contradiction history, verification receipts, change routing, registry audits and convergence, map sync, memory and domain splits, checked writes, an event log, ID counters, and a way to hand a key to a command without printing it, through one zero-dependency CLI.
 - [`extras/memory-cli/`](extras/memory-cli/) — the one-command setup behind `uvx wallaby-memory` and `npx wallaby-memory`: memory files, the governance CLI, the Memory MCP server and project-level client configs in one step, with a handshake check and `restore`.
 - [`extras/memory-mcp/`](extras/memory-mcp/) — the same memory files as an MCP server: read, look up, propose, log, search capabilities, and route a change, with writes redacted and proposals kept out of MEMORY.md.
 - [`examples/growing-project/`](examples/growing-project/) — two agents share one project's memory for a month. The CLI nominates the directory one of them kept changing on its own, and `apply --confirm` promotes it to a domain. From then on, `memory_read` hands the domain's doc and recent lines to the next agent that touches it. Offline, one command.

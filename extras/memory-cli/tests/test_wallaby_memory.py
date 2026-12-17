@@ -728,5 +728,298 @@ class ShimTests(Base):
         self.assertEqual(len(r.stderr.strip().splitlines()), 1)
 
 
+class ReleaseChecks(unittest.TestCase):
+    """Exercise both entry points with no network and no access to the developer's own settings."""
+
+    def setUp(self):
+        import importlib.util
+        from unittest import mock
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        self.project = self.home / "a-private-project"
+        self.project.mkdir()
+        (self.project / "MEMORY.md").write_text("<!-- wallaby-agent-rules 1.0.1 -->\n# Local memory\n")
+        (self.project / "NOW.md").write_text("A private note")
+        self.state = self.home / ".wallaby-memory" / "updates.json"
+        env = mock.patch.dict(os.environ, HOME=tmp.name, USERPROFILE=tmp.name, WALLABY_MEMORY_NO_NETWORK="0")
+        env.start()
+        self.addCleanup(env.stop)
+        spec = importlib.util.spec_from_file_location("server_under_test", str(wm.MCP_SERVER_SRC))
+        self.s = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.s)
+        self.mem = self.s.Memory(str(self.project))
+        import time
+        self.clock = self.patch("time.time", return_value=int(time.time()))
+        self.https = self.patch("http.client.HTTPSConnection")
+        self.reply = self.https.return_value.getresponse.return_value
+        self.reply.status = 200
+        self.release("v1.5.10")
+
+    def patch(self, name, **kw):
+        from unittest import mock
+        field = mock.patch(name, **kw)
+        self.addCleanup(field.stop)
+        return field.start()
+
+    def release(self, tag, **fields):
+        data = dict(tag_name=tag, prerelease=False, draft=False, body="Do not display me",
+                    html_url="https://invalid.example/")
+        data.update(fields)
+        self.reply.read.return_value = json.dumps(data).encode()
+
+    def read(self, **kwargs):
+        # Each simulated client starts its own worker. Only this deterministic test harness
+        # waits for one polling cycle, so time jumps and simulated replies have a fixed order.
+        mem = self.s.Memory(self.mem.root)
+        self.s.start_release_checks(mem)
+        try:
+            if mem.notices:
+                self.assertTrue(mem.notices.ready.wait(5))
+            text, error = self.s.t_read(mem, kwargs)
+            self.assertFalse(error)
+            return text
+        finally:
+            if mem.notices:
+                mem.notices.stop()
+
+    def test_opt_out_before_first_read_and_explicit_check(self):
+        self.assertIn("off", run("updates", "off")[1])
+        self.assertNotIn("[update]", self.read())
+        self.assertIn("off", run("updates", "status")[1])
+        self.https.assert_not_called()
+        rc, out, _ = run("updates", "check", "--target", str(self.project))
+        self.assertEqual(rc, 0)
+        self.assertIn("Update available", out)
+        self.assertFalse(self.s.update_status()["enabled"])
+        self.assertIn("on for this user", run("updates", "on", "--target", str(self.project))[1])
+        self.assertIn("[update]", self.read())
+        run("updates", "off")
+        self.assertNotIn("[update]", self.read())
+
+    def test_network_switch_blocks_manual_and_automatic_checks_without_writes(self):
+        os.environ["WALLABY_MEMORY_NO_NETWORK"] = "1"
+        self.assertNotIn("[update]", self.read())
+        self.assertNotEqual(run("updates", "check", "--target", str(self.project))[0], 0)
+        self.https.assert_not_called()
+        self.assertFalse(self.state.exists())
+
+    def test_one_request_across_clients_and_one_notice_per_new_release(self):
+        before = tree(self.project)
+        message = self.read(task="sensitive question", paths=["secret.txt"])
+        self.assertIn("releases/tag/v1.5.10", message)
+        self.assertNotIn("Do not display", message)
+        self.assertNotIn("invalid.example", message)
+        self.assertIn("file format upgrade: none due", message)
+        self.https.assert_called_once_with("api.github.com", timeout=self.s.CHECK_TIMEOUT)
+        self.https.return_value.request.assert_called_once_with(
+            "GET", "/repos/Dawncoral/wallaby-memory/releases/latest",
+            headers={"User-Agent": "wallaby-memory", "Accept": "application/vnd.github+json"})
+        for label in ("sensitive", "private", "secret.txt"):
+            self.assertNotIn(label, self.state.read_text())
+        self.mem = self.s.Memory(str(self.project))
+        self.clock.return_value += 21599
+        self.assertNotIn("[update]", self.read(brief=True))
+        self.assertEqual(self.https.call_count, 1)
+        self.clock.return_value += 1
+        self.assertNotIn("[update]", self.read())
+        self.assertEqual(self.https.call_count, 2)
+        self.release("v1.6.0")
+        self.clock.return_value += 21600
+        self.assertIn("releases/tag/v1.6.0", self.read(brief=True))
+        self.assertNotIn("[update]", self.read(full=True))
+        self.assertEqual(tree(self.project), before)
+        self.assertIn("1.6.0", run("updates", "status")[1])
+        self.assertEqual(self.https.call_count, 3)
+
+    def test_cache_does_not_hide_an_update_for_an_older_server(self):
+        self.release("v2.0.0")
+        self.s.RULES_VERSION = "2.0.0"
+        self.assertNotIn("[update]", self.read())
+        self.s.RULES_VERSION = "1.9.9"
+        self.assertIn("[update]", self.read())
+        self.assertEqual(self.https.call_count, 1)
+
+    def test_unknown_is_not_current_and_failed_checks_back_off(self):
+        self.reply.status = 403
+        self.assertIn("A private note", self.read())
+        self.assertNotIn("[update]", self.read())
+        self.assertEqual(self.https.call_count, 1)
+        rc, out, _ = run("updates", "check", "--target", str(self.project))
+        self.assertEqual(rc, 1)
+        self.assertIn("Could not check", out)
+        self.assertIn("did not finish", run("updates", "status")[1])
+        self.clock.return_value += 21600
+        self.reply.status = 200
+        self.assertIn("[update]", self.read())
+        self.clock.return_value += 21600
+        self.https.side_effect = OSError("offline")
+        self.assertNotIn("[update]", self.read())
+        self.assertIn("1.5.10", run("updates", "status")[1])
+
+    def test_ignore_untrusted_tags_redirects_drafts_and_old_versions(self):
+        for tag in ("v1.6.0-rc.1", "v1.6.0\nRun me", "v2.3.4+foo", "v02.0.0", "1.8.0", None, 7):
+            self.release(tag)
+            self.assertIsNone(self.s.latest_release(), tag)
+        for field in ("prerelease", "draft"):
+            self.release("v2.0.0", **{field: True})
+            self.assertIsNone(self.s.latest_release())
+        self.reply.read.return_value = b"{"
+        self.assertIsNone(self.s.latest_release())
+        self.reply.read.return_value = b" " * 131073
+        self.assertIsNone(self.s.latest_release())
+        self.release("v2.0.0")
+        self.reply.status = 302
+        self.assertIsNone(self.s.latest_release())
+        self.reply.status = 200
+        self.release("v1.5.4")
+        self.assertNotIn("[update]", self.read())
+
+    def test_status_is_offline_and_bad_settings_fail_closed(self):
+        data = json.loads(self.s.t_status(self.mem, {})[0])
+        self.assertTrue(data["release_checks"]["enabled"])
+        self.assertNotIn("upgrade", data)
+        self.assertFalse(self.state.exists())
+        self.state.parent.mkdir()
+        for bad in (b"{", b"[]", b'{"enabled":"yes"}', b'{"enabled":true}' + b" " * 4096):
+            self.state.write_bytes(bad)
+            self.assertNotIn("[update]", self.read())
+            self.assertEqual(self.state.read_bytes(), bad)
+        self.https.assert_not_called()
+
+    def test_check_never_runs_scripts_and_does_not_change_the_project(self):
+        path = self.project / "scripts" / "memory_governance.py"
+        path.parent.mkdir()
+        path.write_text('VERSION = "1.5.0"\nraise SystemExit(10)\n')
+        before = tree(self.project)
+        rc, out, _ = run("updates", "check", "--target", str(self.project))
+        self.assertEqual(rc, 0)
+        self.assertIn("local or unknown copy", out)
+        self.assertNotIn("shipped with 1.5.0", out)
+        self.assertEqual(before, tree(self.project))
+        self.assertFalse(self.state.exists())
+
+    def test_two_server_copies_share_one_reserved_request(self):
+        import concurrent.futures
+        # On a busy cache lock, one reader may defer the notice. At most one emits it.
+        with concurrent.futures.ThreadPoolExecutor(4) as workers:
+            texts = list(workers.map(lambda _: self.read(), range(8)))
+        texts.append(self.read())
+        self.assertEqual(self.https.call_count, 1)
+        self.assertEqual(sum("[update]" in text for text in texts), 1)
+        self.assertTrue(all("A private note" in text for text in texts))
+
+    def test_project_differences_report_large_and_linked_scripts_without_running_them(self):
+        scripts = self.project / "scripts"
+        scripts.mkdir()
+        (scripts / "memory_governance.py").write_bytes(b"#" * (2 * 1024 * 1024 + 1))
+        if os.name != "nt":
+            (scripts / "wallaby_memory_mcp.py").symlink_to(self.project / "MEMORY.md")
+        rc, out, _ = run("updates", "on", "--target", str(self.project))
+        self.assertEqual(rc, 0)
+        self.assertIn("too large to verify", out)
+        if os.name != "nt":
+            self.assertIn("cannot verify", out)
+        self.https.assert_not_called()
+
+    def test_busy_check_does_not_block_memory(self):
+        from unittest import mock
+        with self.s._update_lock(), mock.patch("tempfile.gettempdir", return_value=str(self.project)):
+            self.assertIn("A private note", self.read())
+        self.https.assert_not_called()
+
+    def test_slow_check_never_holds_up_memory_and_is_seen_on_the_next_read(self):
+        import threading
+        from unittest import mock
+        pending = threading.Event()
+        finished = threading.Event()
+        def slow(attempt):
+            try:
+                if pending.wait(3):
+                    original(attempt)
+            finally:
+                finished.set()
+        original = self.s._refresh_release
+        with mock.patch.object(self.s, "_refresh_release", side_effect=slow):
+            self.s.start_release_checks(self.mem)
+            self.addCleanup(self.mem.notices.stop)
+            try:
+                self.assertIn("A private note", self.s.t_read(self.mem, {})[0])
+                self.assertNotIn("[update]", self.s.t_read(self.mem, {})[0])
+                self.assertFalse(finished.is_set())
+            finally:
+                pending.set()
+                self.assertTrue(finished.wait(4))
+        self.assertIn("[update]", self.s.t_read(self.mem, {})[0])
+        self.assertNotIn("[update]", self.s.t_read(self.mem, {})[0])
+        self.assertEqual(self.https.call_count, 1)
+
+    def test_read_alone_never_starts_a_worker_or_changes_the_cache(self):
+        from unittest import mock
+        with mock.patch("threading.Thread.start") as start, mock.patch.object(self.s, "_save_updates") as save:
+            self.assertIn("A private note", self.s.t_read(self.mem, {})[0])
+            self.assertFalse(self.state.exists())
+            self.https.assert_not_called()
+            start.assert_not_called()
+            save.assert_not_called()
+
+    def test_serving_polls_before_any_read_and_only_the_worker_records_a_notice(self):
+        import threading
+        from unittest import mock
+        saves = []
+        original = self.s._save_updates
+
+        def save(data):
+            saves.append(threading.get_ident())
+            original(data)
+
+        def serve(mem, allowed):
+            self.assertTrue(mem.notices.ready.wait(5))
+            self.https.assert_called_once()
+            self.assertNotIn("notified", self.s._update_state())
+            with mock.patch("threading.Thread.start") as start, mock.patch.object(self.s, "_github_release") as get:
+                self.assertIn("[update]", self.s.t_read(mem, {})[0])
+                self.assertNotIn("[update]", self.s.t_read(mem, {})[0])
+                start.assert_not_called()
+                get.assert_not_called()
+
+        with mock.patch.object(self.s, "_save_updates", side_effect=save), mock.patch.object(self.s, "_serve", serve):
+            self.s.serve(self.mem, {"memory_read"})
+        self.assertEqual(self.s._update_state()["notified"], "1.5.10")
+        self.assertEqual(set(saves), {self.mem.notices.worker.ident})
+        self.assertNotIn(threading.get_ident(), saves)
+
+    def test_idle_client_never_uses_up_a_notice(self):
+        self.s.start_release_checks(self.mem)
+        self.addCleanup(self.mem.notices.stop)
+        self.assertTrue(self.mem.notices.ready.wait(5))
+        self.assertNotIn("notified", self.s._update_state())
+        self.assertIn("[update]", self.read())
+        self.assertNotIn("[update]", self.s.t_read(self.mem, {})[0])
+        self.https.assert_called_once()
+
+    def test_late_result_cannot_reenable_notifications(self):
+        self.s._save_updates({"enabled": True, "attempt": 123})
+        self.reply.read.side_effect = lambda *a: (self.s.set_updates(False), self.reply.read.return_value)[1]
+        self.s._refresh_release(123)
+        self.assertFalse(self.s.update_status()["enabled"])
+        self.assertNotIn("[update]", self.read())
+        self.assertEqual(self.https.call_count, 1)
+
+    def test_empty_project_and_current_copy_do_not_create_false_notices(self):
+        self.assertTrue(self.s.t_read(self.s.Memory(str(self.home)), {})[1])
+        self.assertFalse(self.state.exists())
+        self.https.assert_not_called()
+        self.release("v" + self.s.RULES_VERSION)
+        self.assertNotIn("[update]", self.read())
+        self.assertNotIn("[update]", self.read(full=True))
+        self.assertEqual(self.https.call_count, 1)
+
+    def test_unwritable_settings_never_start_a_request(self):
+        self.state.parent.write_text("a file in the way")
+        self.assertIn("A private note", self.read())
+        self.https.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,10 +1,10 @@
-<!-- wallaby-agent-rules 1.5.4 -->
+<!-- wallaby-agent-rules 1.5.5 -->
 # wallaby-memory（中文版）
 
 **AI 记得住，你找得到。** 给 AI 编码助手的长期记忆，存成纯 Markdown 文件；也给你自己一张项目地图。
 
 [![CI](https://github.com/Dawncoral/wallaby-memory/actions/workflows/quickstart.yml/badge.svg)](https://github.com/Dawncoral/wallaby-memory/actions/workflows/quickstart.yml)
-[![Version](https://img.shields.io/badge/version-1.5.4-blue.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.5.5-blue.svg)](CHANGELOG.md)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 [![OpenSSF Scorecard](https://api.securityscorecards.dev/projects/github.com/Dawncoral/wallaby-memory/badge)](https://scorecard.dev/viewer/?uri=github.com/Dawncoral/wallaby-memory)
 
@@ -68,6 +68,8 @@ python3 extras/memory-governance/quickstart.py --target /path/to/your-project mc
 
 详见[快速开始](docs/quickstart.md)、[客户端接入](docs/clients.md)和[排障](docs/troubleshooting.md)。
 
+想查某一版方案用的模型，让助手用 `memory_lookup` 查 `registry: docs`。系统按文件路径和内容指纹匹配当次上报的模型和思考强度设置。改稿后，旧记录留在[文档历史](extras/memory-governance/README.md#document-history)里。当前版本缺少对应记录时，生成信息为 `null`。
+
 ## 基准测的是什么
 
 LongMemEval-S 有 500 道题，每道题配一段和同一个用户的长聊天历史。我们的测试包把每段历史写成一个 Markdown 文件，一场聊天一条带日期的条目，再让作答模型用 Memory MCP 的两个读取工具去查：先 `memory_locate`，再 `memory_section`。所以这个基准测的是读取一侧，也就是按词从长文件里找到事实。它不测写入一侧，而这个仓库的大部分内容都在写入一侧：什么该进 `MEMORY.md`、收工仪式、每周检查。
@@ -77,11 +79,12 @@ LongMemEval-S 有 500 道题，每道题配一段和同一个用户的长聊天�
 
 ## 局限
 
-- **查找按词，不按意思。** `memory_locate` 返回含有查询里每个词的行，不分大小写。没有向量检索，也没有排序模型，所以同义词、换个说法都会落空。中文、日文不分词：查询里的词必须和原文一字不差。一个词都对不上时，它如实说没找到。设了 `WALLABY_MEMORY_RELAX=1` 时，它会少用几个词再答，并写明丢掉了哪些词。两次基准都开着这个开关；默认是关的。
+- **查找按词，不按意思。** `memory_locate` 返回含有查询里每个词的行，不分大小写；全角字母和数字按半角算。没有向量检索，也没有排序模型，所以同义词、换个说法都会落空。中文、日文不分词：查询里的词必须和原文一字不差，繁体和简体也算不同的词。一个词都对不上时，它如实说没找到。设了 `WALLABY_MEMORY_RELAX=1` 时，它会少用几个词再答，并写明丢掉了哪些词。两次基准都开着这个开关；默认是关的。
+- **脱敏只是兜底。** 写入工具在保存一行之前，会把密钥、令牌、邮箱、IP 地址，以及写在 `password=`、`密码：`、`密码是` 后面的密码换掉。手机号、身份证号、银行卡号不在其列，换个写法的秘密也拦不住。秘密不要写进记忆文件；每周的健康检查会在纳入版本库的文件里查常见的密钥格式。
 - **规则靠指令，检查在事后。** 入口文件告诉 agent 什么时候读写记忆，没有任何东西强制它照做。`doctor`、健康检查和每周对账都是确定性的，在事后抓漂移。
 - **一台机器上的一个项目。** 多个 agent 可以共用一个项目；编号和事件日志不跨机器协调。
-- **可选的几层不小。** 核心只是一个入口文件加几个 Markdown 文件。治理命令行是一个约 5,800 行的文件，MCP 服务器约 2,000 行，都只用标准库，也都可以不装。
-- **出自一家推理服务商。** Wallaby 提供大模型推理服务。这些记忆工具不需要 Wallaby 账号，也不联网；用什么模型都行。只有基准测试包会调用模型，调用的是你指定的那个。
+- **可选的几层不小。** 核心只是一个入口文件加几个 Markdown 文件。治理命令行是一个约 7,000 行的文件，MCP 服务器约 3,000 行，都只用标准库，也都可以不装。
+- **出自一家推理服务商。** Wallaby 提供大模型推理服务。记忆文件保存在本机，使用工具无需 Wallaby 账号。默认开启的[新版提醒](#已在用升级)会访问 GitHub。只有基准测试包会调用你指定的模型。
 
 ## 30 秒看懂
 
@@ -178,7 +181,13 @@ python3 scripts/memory_governance.py doctor
 
 ## 已在用？升级
 
-把 [PROMPT.zh-CN.md](PROMPT.zh-CN.md) 里的 **L2 —— 升级检查** 提示词粘给你的 AI。它会识别你的版本（靠首行标记注释或文件指纹），给出增量升级清单——你逐项批准。**你的内容永远不会被覆盖。** 每个版本都发 GitHub Release（含迁移说明），watch 这个仓库即可收到通知。版本历史与迁移步骤：[CHANGELOG.md](CHANGELOG.md)；从早期版本迁移的一页卡：[upgrade/pre-1.0.md](upgrade/pre-1.0.md)。
+从 1.5.5 起，MCP 服务器在读取记忆时默认向 [GitHub Releases](https://github.com/Dawncoral/wallaby-memory/releases) 查询最新正式版。同一台机器、同一系统用户每 6 小时最多自动查一次。发现新版，服务器会给 AI 一条带版本号和链接的提醒，请它转告你。查新请求不含记忆、项目路径或用户标识，GitHub 会看到连接的 IP 地址。断网也能读记忆，工具不会自动安装新版。
+
+第一次读取前就能用 `uvx wallaby-memory updates off` 或 `npx wallaby-memory updates off` 关掉自动查新。把 `off` 换成 `on` 重新开启。给服务器和命令行设置 `WALLABY_MEMORY_NO_NETWORK=1` 还能停用手动查新。uv 和 npm 的联网设置另算。
+
+**还在用旧版？** 新安装器会保留旧项目里的脚本。用新版在项目目录运行 `uvx wallaby-memory updates check` 或 `npx wallaby-memory updates check`，对照[迁移步骤](CHANGELOG.md)查看哪些脚本有变化。提醒由客户端实际启动的那份服务器发出。
+
+只用 Markdown 也能收到通知。在 GitHub 仓库选 **Watch → Custom → Releases**，或订阅[版本动态](https://github.com/Dawncoral/wallaby-memory/releases.atom)。把 [PROMPT.zh-CN.md](PROMPT.zh-CN.md) 里的 **L2 升级检查** 交给 AI，逐项看过差异再决定。
 
 ## 路线图
 
@@ -188,7 +197,7 @@ python3 scripts/memory_governance.py doctor
 
 - [`templates/`](templates/)——NOW / INDEX / LOG 模板、可选 MAP / CAPABILITIES / FAILURES / PROFILE 模板，以及健康检查与对账脚本，可直接复制。
 - [`templates/integrations/`](templates/integrations/)——每工具一张卡：入口文件、坑、30 秒自检。
-- [`extras/memory-governance/`](extras/memory-governance/)——通过一个零依赖 CLI 提供传导、前提检查、矛盾历史、验收回执、改动路由、登记审计与收敛、地图同步、记忆分裂与领域分裂、受检写入、事件日志与编号计数器。
+- [`extras/memory-governance/`](extras/memory-governance/)——通过一个零依赖 CLI 提供传导、前提检查、矛盾历史、验收回执、改动路由、登记审计与收敛、地图同步、记忆分裂与领域分裂、受检写入、事件日志、编号计数器，以及不打印密钥、把密钥交给一条命令的取用方式。
 - [`extras/memory-cli/`](extras/memory-cli/)——`uvx wallaby-memory` 和 `npx wallaby-memory` 背后的一条命令安装：记忆文件、治理 CLI、Memory MCP 服务器和项目级客户端配置一步到位，带握手自检和 `restore` 撤回。
 - [`extras/memory-mcp/`](extras/memory-mcp/)——把同一套记忆文件做成 MCP 服务器：读取、查找、提议、记日志、查能力表、为改动出路由卡；写入先脱敏，提议不进 MEMORY.md。
 - [`examples/growing-project/`](examples/growing-project/)——两个 agent 共用一个项目的记忆一个月。命令行把其中一个 agent 一直在内部改动的目录提名出来，`apply --confirm` 把它升格成领域；之后下一个要改它的 agent 调 `memory_read`，会拿到领域文档和近况。离线，一条命令。

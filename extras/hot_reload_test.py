@@ -7,7 +7,10 @@ code which does not start is left alone and reported. POSIX only; never touches 
 
 Usage: python3 extras/hot_reload_test.py
 """
+import hashlib
 import json
+from pathlib import Path
+from unittest import mock
 import os
 import select
 import shutil
@@ -104,7 +107,18 @@ def run(label, source, prefix):
         os.utime(code, (time.time() - 60, time.time() - 60))
         old = version_line(code)
         v0 = old.split('"')[1]
-        srv = Server(code, tmp)
+        ordinary = Server(code, tmp, {prefix + "_HOT_RELOAD_DEV": "0", "HOME": tmp})
+        try:
+            ordinary.rpc("initialize")
+            tool = ordinary.rpc("tools/list")["result"]["tools"][0]["name"]
+            edit(code, old, 'SERVER_VERSION = "8.0.0"')
+            check("a checkout alone only requests a reconnect", "reconnect" in ordinary.call(tool))
+            current = ordinary.rpc("initialize")["result"]["serverInfo"]["version"]
+            check("the original process stays on its version", current == v0, current)
+        finally:
+            ordinary.close()
+        edit(code, 'SERVER_VERSION = "8.0.0"', old)
+        srv = Server(code, tmp, {prefix + "_HOT_RELOAD_DEV": "1"})
         srv.rpc("initialize", {"protocolVersion": "2024-11-05", "clientInfo": {"name": "hot-reload-test"}})
         tool = srv.rpc("tools/list")["result"]["tools"][0]["name"]
         check("no note while the code is unchanged", srv.call(tool) == "")
@@ -146,11 +160,57 @@ def run(label, source, prefix):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def installer_upgrade():
+    """An actual installer upgrade on real pipes. The old fixture uses this guard and a synthetic version."""
+    sys.path.insert(0, os.path.join(HERE, "memory-cli"))
+    import wallaby_memory as wm
+    with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(
+            os.environ, HOME=tmp, WALLABY_MEMORY_NO_NETWORK="1", WALLABY_MEMORY_MCP_HOT_RELOAD_DEV="0"):
+        root = Path(tmp).resolve() / "project"
+        code = root / wm.SERVER_REL
+        code.parent.mkdir(parents=True)
+        (root / "MEMORY.md").write_text("# Memory", encoding="utf-8")
+        shutil.copy(wm.MCP_SERVER_SRC, code)
+        new = version_line(code)
+        edit(code, new, 'SERVER_VERSION = "0.0.1"')
+        server = Server(str(code), str(root))
+        try:
+            server.rpc("initialize", {"clientInfo": {"name": "codex-cli"}})
+            old = code.read_bytes()
+            with mock.patch.object(wm, "KNOWN_SCRIPT_HASHES",
+                                   wm.KNOWN_SCRIPT_HASHES | {wm._script_hash(code), wm._script_hash(wm.MCP_SERVER_SRC)}):
+                check("upgrade preview succeeds", wm.main(["upgrade", "--target", str(root)]) == 0)
+                check("preview changes neither server nor trust", code.read_bytes() == old
+                      and not (Path(tmp) / ".wallaby-memory").exists())
+                old_mask = os.umask(0o002)
+                try:
+                    check("explicit installer upgrade succeeds", wm.main(["upgrade", "--target", str(root), "--apply"]) == 0)
+                finally:
+                    os.umask(old_mask)
+            record = wm.reload_record(code, root)
+            check("the installer writes private approval even with a shared umask",
+                  record.stat().st_mode & 0o777 == 0o600)
+            check("only the exact upgraded bytes are approved outside the project",
+                  record.read_text().strip() == hashlib.sha256(code.read_bytes()).hexdigest()
+                  and root not in record.parents)
+            os.utime(code, (time.time() - 10, time.time() - 10))
+            answer = server.rpc("tools/call", {"name": "memory_status", "arguments": {}})["result"]["content"]
+            status = json.loads(answer[0]["text"])
+            check("the verified server takes over without losing the request",
+                  status["server_version"] == new.split('"')[1] and len(answer) > 1 and
+                  "v0.0.1 ->" in answer[1]["text"] and status["identity"].get("via") == "codex-cli", answer)
+            edit(code, new, 'SERVER_VERSION = "9.7.2"')
+            check("a later local edit does not inherit approval", "reconnect" in server.call("memory_status"))
+        finally:
+            server.close()
+
+
 if __name__ == "__main__":
     if os.name != "posix":
         print("skipped: the in-place restart is POSIX only")
         sys.exit(0)
     for label, source, prefix in SERVERS:
         run(label, source, prefix)
+    installer_upgrade()
     print(f"\n{PASS} passed, {FAIL} failed")
     sys.exit(1 if FAIL else 0)

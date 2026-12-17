@@ -62,7 +62,8 @@ The entry file is chosen from what the project already has:
 - With only a `.gemini/` directory, `GEMINI.md` is created.
 - Otherwise `AGENTS.md` is created.
 
-`init` never overwrites, merges, or repairs an existing file. A second run
+`init` never overwrites, merges, or repairs an existing file. The one exception
+is a file with zero bytes, which it fills as if it were missing. A second run
 prints `KEEP` for every existing file, changes no bytes, and changes no mtime;
 `LOG.md` does not get a second initialization line. It is safe to run again
 after an interrupted run. New files are created exclusively, paths stay inside

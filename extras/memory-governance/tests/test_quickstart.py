@@ -149,6 +149,19 @@ class QuickstartTestCase(unittest.TestCase):
         self.assertFalse((target / "CLAUDE.md").exists())
         self.assertFalse((target / "GEMINI.md").exists())
 
+    def test_3b_empty_files_made_ahead_of_init_are_filled_and_read(self):
+        target = self.target()
+        for rel in ("MEMORY.md", "NOW.md"):
+            (target / rel).touch()
+        result = self.init(target)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for rel in ("MEMORY.md", "NOW.md"):
+            self.assertIn("# " + rel, (target / rel).read_text(encoding="utf-8"))
+        server = Path(__file__).resolve().parents[2] / "memory-mcp" / "wallaby_memory_mcp.py"
+        read = subprocess.run([sys.executable, str(server), "--root", str(target), "--call", "memory_read",
+                               "--args", "{}"], capture_output=True, text=True, timeout=60)
+        self.assertEqual(read.returncode, 0, read.stdout + read.stderr)
+
     def test_4_credentials_and_env_are_not_indexed_or_read(self):
         target = self.target()
         cred = target / ".credentials" / "api.txt"

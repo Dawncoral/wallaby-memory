@@ -830,6 +830,22 @@ def fingerprint(path):
     return digest.hexdigest()[:16]
 
 
+# The fingerprints of the bytes this tool call read, so a reply never pairs old text with a newer file's
+# fingerprint. A file read twice in one call with different bytes gets a fingerprint that matches nothing, so
+# memory_changes reports it as changed. Cleared before every tool call.
+_SEEN = {}
+_MIXED = "0" * 16
+
+
+def _saw(path, data):
+    key, digest = os.path.abspath(path), hashlib.sha256(data).hexdigest()[:16]
+    _SEEN[key] = digest if _SEEN.get(key, digest) == digest else _MIXED
+
+
+def seen_fingerprint(path):
+    return _SEEN.get(os.path.abspath(path)) or fingerprint(path)
+
+
 def project_file(mem, name):
     """A regular file inside the root, by relative path; anything outside the project is refused."""
     name = str(name or "").strip()
@@ -899,7 +915,7 @@ def status_block(mem):
         return "file format upgrade: " + (upgrade_hint(mem.installed_version()) or "none due")
 
     def prints():
-        fp = [f"{FILES[k]}={fingerprint(mem.path(k))}" for k in ("MEMORY", "NOW") if os.path.isfile(mem.path(k))]
+        fp = [f"{FILES[k]}={seen_fingerprint(mem.path(k))}" for k in ("MEMORY", "NOW") if os.path.isfile(mem.path(k))]
         return "[fingerprints] " + "  ".join(fp) + "  (hand them to memory_changes before you deliver)"
 
     lines = ["[status] " + d + " · no need to call memory_status at the start"]
@@ -918,8 +934,10 @@ def _flag(value):
 def t_read(mem, args):
     memory, now = mem.read("MEMORY"), mem.read("NOW")
     if not memory and not now:
-        return (f"No memory files under {mem.root}. Run `uvx wallaby-memory init` or `npx wallaby-memory init` in "
-                f"that folder first.", True)
+        what = ("MEMORY.md and NOW.md are empty" if any(os.path.lexists(mem.path(k)) for k in ("MEMORY", "NOW"))
+                else "No memory files")
+        return (f"{what} under {mem.root}. Run `uvx wallaby-memory init` or `npx wallaby-memory init` in "
+                f"that folder first{' (it fills empty files)' if what != 'No memory files' else ''}.", True)
     head = [f"[wallaby memory · files {mem.installed_version() or 'unmarked'} · server {SERVER_VERSION}]",
             CONFLICT_RULE]
     notice = mem.notices.take() if mem.notices else ""
@@ -1228,7 +1246,6 @@ KNOWN_SCRIPT_HASHES = frozenset("""
 280d89e5f293dcc01d22f0d72338f83798698a22a2351c38bc6cb0713843a6c3
 2895507f0b1df166184a907e86e46c4acfd7a898c959e3e103770145e242f57a
 2979ba80ca12561f565104f55208ebcd7475b435012b06106e69835d5aa8aa82
-30e18e2974d234cadf1ff17916dc1185540297d198d00c357fa3349b62c39fe8
 333c57b07cb0054503ac14d682dc35b2dad876a14ef440c6fdaaae4f5f743698
 37944e521500b1fee81c8f85d51484fae26a024b900cfcd1495eb25e56155425
 3b1b7d1b76eec15afe1bbcc0ea2deb75ebc5a4000b06e3633194bc138b6eb505
@@ -1268,6 +1285,7 @@ a7b6bec50c5641328a288ac09795130366478fd360098bba4822bc4ccbfa84ff
 a81c5c25685e73605550d3a5ea1c0d44ed57ab2f3b8834d63eaf70e80a90d846
 ae4092b5b577fff0965aaa4e21e6c50078ec71d240d318ee74c50730c21233e0
 b00987b7c1a0824facda9abdeed1e7f8ebf2293ce8e6bcb8ab92e9703deae2f5
+b06968249b6932f2c0c100fc5617a645eb618865b97c034c6622903aaf914eb7
 b19d50153da2eea097b5930babc8cd868c6a09cfec30e5913cc90d89f1b1cd27
 c1383d78505b3ee6aceec9c8732fe4c3ad862bb9774c2ee08d95f56c5848606e
 c6e5ab87fdc4959cc01549fffc88a54307117c843efaf48e6e96b4c15cb5317a
@@ -1377,9 +1395,23 @@ def cli_write(mem, argv, entry=None):
         return None, (r.stderr or r.stdout).strip()[:2000] or "the governance CLI failed without a message"
     try:
         result = json.loads(r.stdout)
-        return (result[0] if entry is not None else result), None
-    except (ValueError, KeyError, IndexError, TypeError):
+        result = result[0] if entry is not None else result
+        result["unrecorded"] = [ln.strip()[len("WARNING "):] for ln in r.stderr.splitlines() if "event not recorded" in ln]
+        return result, None
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError):
         return None, "the governance CLI answered with text that is not JSON"
+
+
+def journal_note(mem, res):
+    """1.5.5: the change is on disk but .memory/events.jsonl has no event for it. Say so: a caller that sees only
+    success never learns the history has a gap."""
+    if res is not None:
+        why = (res.get("unrecorded") or [""])[0]
+    elif os.path.isdir(os.path.join(mem.root, ".memory")):
+        why = "no governance CLI this server will run was found under this root"
+    else:
+        return ""   # no .memory/: there is no event history to keep
+    return f"\nNot in .memory/events.jsonl ({why}). Run memory_check to see why." if why else ""
 
 
 def written_line(result):
@@ -1398,6 +1430,18 @@ STATE_BUDGET = 1536   # bytes for the latest-state part of memory_locate
 STATE_PER_SOURCE = 5
 DONE_WORDS = re.compile(r"(?<![A-Za-z0-9_])(shipped|done|merged|released|closed|fixed|deployed|launched|completed|"
                         r"finished)(?![A-Za-z0-9_])|已上线|已发布|已完成|已合并|已修", re.I)
+# A rejection or a negation is not a completion: "Rejected proposal: release completed", "not done yet",
+# "hasn't been merged", 未完成. Free text is a hint, so a line with one of these never counts as done.
+_DONE = r"(?:shipped|done|merged|released|closed|fixed|deployed|launched|completed|finished)"
+NOT_DONE = re.compile(r"^Rejected proposal:|(?<![A-Za-z0-9_])(?:not|never|no longer|isn['’]t|aren['’]t|wasn['’]t|"
+                      r"weren['’]t|hasn['’]t|haven['’]t|hadn['’]t|won['’]t|can['’]t|cannot)(?:\s+\w+){0,2}?\s+" + _DONE +
+                      r"(?![A-Za-z0-9_])|未完成|没完成|没有完成|尚未|还没|未上线|未发布|未合并|未修", re.I)
+
+
+def says_done(text):
+    return bool(DONE_WORDS.search(text)) and not NOT_DONE.search(text)
+
+
 STATE_RULE = ("Current state comes from NOW.md and MEMORY.md; LOG.md explains how it changed; PROPOSALS.md is not a fact yet. "
               "A live check (git log, the running system) beats every file.")
 
@@ -1532,16 +1576,23 @@ def state_text(hits):
     if not hits:
         return ""
     lines = ["Latest state (newest first; " + STATE_RULE + ")"]
+    now_open = [h for h in hits.get("NOW.md", []) if h["section"].lower().startswith("in flight")]
+    done_log = [h for h in hits.get("LOG.md", []) if says_done(h["text"])]
+    if now_open and done_log and done_log[0]["date"] >= now_open[0]["date"]:
+        # First, so the budget below never drops it: the warning and one line from each side.
+        lines.append(f"! NOW.md still lists it in flight, but {done_log[0]['file']} says it is done on {done_log[0]['date']}: "
+                     "check before you say either.")
+        for h, label in ((now_open[0], "NOW.md"), (done_log[0], "LOG.md")):
+            lines.append(f"- {h.get('file', label)}:{h['line']} [{h['date']}] {h['section'] or '-'}"
+                         f"{' [says done]' if label == 'LOG.md' else ''}: {h['text'][:160]}")
+    shown = set(lines)
     for label in ("NOW.md", "MEMORY.md", "LOG.md", "PROPOSALS.md"):
         for h in hits.get(label, []):
             where = f"{h.get('file', label)}:{h['line']}"
-            flag = " [says done]" if DONE_WORDS.search(h["text"]) else ""
-            lines.append(f"- {where} [{h['date']}] {h['section'] or '-'}{flag}: {h['text'][:160]}")
-    now_open = [h for h in hits.get("NOW.md", []) if h["section"].lower().startswith("in flight")]
-    done_log = [h for h in hits.get("LOG.md", []) if DONE_WORDS.search(h["text"])]
-    if now_open and done_log and done_log[0]["date"] >= now_open[0]["date"]:
-        lines.append(f"! NOW.md still lists it in flight, but {done_log[0]['file']} says it is done on {done_log[0]['date']}: "
-                     "check before you say either.")
+            flag = " [says done]" if label != "PROPOSALS.md" and says_done(h["text"]) else ""
+            line = f"- {where} [{h['date']}] {h['section'] or '-'}{flag}: {h['text'][:160]}"
+            if line not in shown:
+                lines.append(line)
     out, size = [], 0
     for ln in lines:
         size += len(ln.encode()) + 1
@@ -1644,11 +1695,13 @@ def _read_text(path):
     if size > MAX_SCAN_FILE:
         raise ValueError(f"{os.path.basename(path)} is {size / 1048576:.1f} MB; files over "
                          f"{MAX_SCAN_FILE // 1048576} MB are not read")
-    with open(path, encoding="utf-8", errors="replace") as f:
-        text = f.read(MAX_SCAN_FILE + 1)          # a file that grew since the size check stops here
-    if len(text) > MAX_SCAN_FILE:
+    with open(path, "rb") as f:
+        data = f.read(MAX_SCAN_FILE + 1)          # a file that grew since the size check stops here
+    if len(data) > MAX_SCAN_FILE:
         raise ValueError(f"{os.path.basename(path)} grew past {MAX_SCAN_FILE // 1048576} MB while it was read")
-    return text
+    _saw(path, data)
+    # The same text that open(..., encoding="utf-8", errors="replace") gives, newlines included.
+    return data.decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n")
 
 
 def _read_lines(path):
@@ -2248,7 +2301,7 @@ def t_section(mem, args):
     kept, cut = _clip_lines(lines[start:min(end, start + max_lines)], max_bytes)
     last = start + len(kept)
     more = last < end
-    head = (f"[file] {rel}  [lines] {start + 1}\u2013{last} / {total}  [fingerprint] {fingerprint(path)}"
+    head = (f"[file] {rel}  [lines] {start + 1}\u2013{last} / {total}  [fingerprint] {seen_fingerprint(path)}"
             + ("  [truncated]" if more or cut else "") + (f"  [continue] start_line={last + 1}" if more else ""))
     return head + "\n" + "\n".join(kept), False
 
@@ -2295,13 +2348,13 @@ def t_propose(mem, args):
     if res is not None:
         if res.get("skipped"):
             return res["skipped"][:1].upper() + res["skipped"][1:] + ".", False
-        return f"Proposed (not a fact until a person approves it):\n{written_line(res)}", False
+        return f"Proposed (not a fact until a person approves it):\n{written_line(res)}{journal_note(mem, res)}", False
     d, _ = today()
     line = f"- [{d}] {fact} — source: {source} (proposed" + (f" · from {origin}" if origin else "") + ")"
     with mem.locked():   # read and write as one step, or two writers at once lose a line
         text = mem.read("PROPOSALS") or PROPOSALS_HEADER
         mem.write("PROPOSALS", text.rstrip("\n") + "\n" + line + "\n")
-    return f"Proposed (not a fact until a person approves it):\n{line}", False
+    return f"Proposed (not a fact until a person approves it):\n{line}{journal_note(mem, None)}", False
 
 
 def document_entry(args, meta, **entry):
@@ -2351,12 +2404,12 @@ def t_note(mem, args, meta=None):
     if res is None and take:
         return NO_TAKE, True
     if res is not None:
-        return f"Logged in LOG.md:\n{written_line(res)}", False
+        return f"Logged in LOG.md:\n{written_line(res)}{journal_note(mem, res)}", False
     d, month = today()
     line = f"- [{d}] {text} — {who}"
     with mem.locked():
         mem.insert_log(month, line)
-    return f"Logged in LOG.md:\n{line}", False
+    return f"Logged in LOG.md:\n{line}{journal_note(mem, None)}", False
 
 
 def t_now(mem, args):
@@ -2370,12 +2423,12 @@ def t_now(mem, args):
     if err:
         return err, True
     if res is not None:
-        return f"NOW.md updated:\n{written_line(res)}", False
+        return f"NOW.md updated:\n{written_line(res)}{journal_note(mem, res)}", False
     d, _ = today()
     line = f"- [{d}] {item}; details: {pointer}"
     with mem.locked():
         mem.insert_after("NOW", now_heading(mem), line)
-    return f"NOW.md updated:\n{line}", False
+    return f"NOW.md updated:\n{line}{journal_note(mem, None)}", False
 
 
 def now_heading(mem):
@@ -2411,7 +2464,7 @@ def t_close(mem, args, meta=None):
     for f in res.get("files") or []:
         out += [f"{f.get('file')}: - {r}" for r in f.get("removed") or []]
         out += [f"{f.get('file')}: + {r.get('text', '')}" for r in f.get("added") or []]
-    return "Closed:\n" + "\n".join(out), False
+    return "Closed:\n" + "\n".join(out) + journal_note(mem, res), False
 
 
 def t_check(mem, args):
@@ -2961,6 +3014,7 @@ def _serve(mem, allowed):
             if not isinstance(arguments, dict):
                 send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": "invalid params: arguments must be an object"}})
                 continue
+            _SEEN.clear()
             try:
                 if name in ("memory_note", "memory_close"):
                     meta = params.get("_meta")

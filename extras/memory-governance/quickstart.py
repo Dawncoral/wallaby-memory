@@ -258,7 +258,8 @@ def ensure_dir(root, rel_dir):
 
 
 def write_new(root, rel, text):
-    """Create one file exclusively. Return True when created, False when it already exists."""
+    """Create one file exclusively. Return True when created, False when it already exists. 1.5.5: a zero-byte file
+    made ahead of init has nothing to keep and is filled; left empty, doctor passed and the first read found no memory."""
     root = Path(root)
     rel = Path(rel)
     target = root / rel
@@ -266,8 +267,10 @@ def write_new(root, rel, text):
         raise QuickstartError("write", target, "the path escapes the target directory",
                               "choose a target inside the project, then run init again")
     ensure_dir(root, rel.parent)
-    if target.exists() or target.is_symlink():
+    if target.is_symlink():
         return False
+    if target.exists():
+        return _fill_empty(target, text)
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
     try:
         fd = os.open(str(target), flags, 0o644)
@@ -285,6 +288,20 @@ def write_new(root, rel, text):
         except OSError:
             pass
         raise
+    return True
+
+
+def _fill_empty(target, text):
+    if not target.is_file() or target.stat().st_size:
+        return False
+    try:
+        fd = os.open(str(target), os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0))
+    except OSError:
+        return False
+    with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
+        if os.fstat(f.fileno()).st_size:   # someone wrote to it since the check: keep theirs
+            return False
+        f.write(text)
     return True
 
 

@@ -1,7 +1,7 @@
 # >>> agent_names v1 >>>  (source: extras/shared/agent_names.py | python3 extras/embed.py sync)
-def _host_signal(env=None):
-    """Detect one local host by its markers. Never record session IDs or use a caller-supplied prefix."""
-    env, found = os.environ if env is None else env, {}
+def _host_signals(env):
+    """Collect every host so conflicting evidence cannot disappear. Never record session IDs or use a caller-supplied prefix."""
+    found = {}
     for key, brand in (("OPENCODE", "OpenCode"), ("CURSOR_AGENT", "Cursor")):
         if env.get(key, "").lower() in ("1", "true"):
             found[key.split("_")[0]] = brand
@@ -21,6 +21,12 @@ def _host_signal(env=None):
             if not any(env.get(prefix + suffix) for suffix in (companion, "_THREAD_ID", "_CURRENT_MODEL_ID")):
                 continue
         found.setdefault(prefix, "WorkBuddy" if prefix == "CODEBUDDY" else brand.capitalize())
+    return found
+
+
+def _host_signal(env=None):
+    """A model setting needs exactly one namespace, even when aliases have the same owner."""
+    found = _host_signals(os.environ if env is None else env)
     if len(found) != 1:
         return "", ""
     prefix, name = next(iter(found.items()))
@@ -65,21 +71,32 @@ _AGENT_FAMILIES = set(KNOWN_AGENT_NAMES.values()) | {agent for agent, _ in AGENT
 
 
 def detect_agent(env=None):
-    """The agent this process runs under, from its environment: AI_AGENT, else the one agent whose own variables
-    are set. None when two agents' variables are set, as in an agent started from another agent's shell."""
+    """All inherited names and markers must identify a single family."""
     return _detect(os.environ if env is None else env)[0]
 
 
-def _detect(env):
+def _agent_candidates(env):
     named = str(env.get(AGENT_ENV) or "").strip()
-    if (re.fullmatch(r"[A-Za-z][A-Za-z0-9_.@ -]{0,63}", named)
-            and named.lower() not in ("true", "false", "unknown", "none", "null", "agent", "cli")):
-        return named, AGENT_ENV
-    found = OrderedDict((agent, agent) for agent, markers in AGENT_ENV_MARKERS if any(env.get(m) for m in markers))
-    host = _host_signal(env)[0]
-    if host:
-        found.setdefault(host.casefold(), host)
-    return (next(iter(found.values())), "host_env") if len(found) == 1 else (None, None)
+    if (re.fullmatch(r"[A-Za-z][A-Za-z0-9_. -]{0,63}(?:@v?[0-9][A-Za-z0-9_.+-]*)?", named)
+            and len(named) <= 64 and named.lower() not in ("true", "false", "unknown", "none", "null", "agent", "cli")):
+        yield named, AGENT_ENV
+    for family, markers in AGENT_ENV_MARKERS:
+        if any(str(env.get(m) or "").strip().lower() not in ("", "0", "false", "off") for m in markers):
+            yield family, "host_env"
+    for name in _host_signals(env).values():
+        yield name, "host_env"
+
+
+def _agent_family(name):
+    key = agent_name(name).casefold()
+    return "workbuddy" if key == "codebuddy" else key
+
+
+def _detect(env):
+    found = {}
+    for name, source in _agent_candidates(env):
+        found.setdefault(_agent_family(name), (name, source))
+    return next(iter(found.values())) if len(found) == 1 else (None, None)
 
 
 def agent_name(name):

@@ -855,7 +855,12 @@ def document_checks():
                 check("docs: reject invalid paths and lists", server.tool("memory_note", text="Invalid", files=files)[1])
         finally:
             server.close()
-        env = dict(os.environ, AI_AGENT="one-shot", WALLABY_MEMORY_ACTOR="")
+        # Exercise one signal in isolation even when a developer runs the tests inside an agent.
+        import runpy
+        markers = runpy.run_path(SERVER)["AGENT_ENV_NAMES"]
+        env = {k: v for k, v in os.environ.items() if k not in markers and
+               not k.endswith(("_AI_SHELL_ID", "_AGENT_NAME", "_SESSION_ID", "_CONVERSATION_ID"))}
+        env.update(AI_AGENT="one-shot", WALLABY_MEMORY_ACTOR="")
         run = [sys.executable, SERVER, "--root", root, "--call"]
         info = json.loads(subprocess.check_output(run + ["memory_status"], env=env, text=True))
         check("identity: --call identifies the local writer", info["identity"] == {"actor": "one-shot", "source": "AI_AGENT"})
@@ -863,6 +868,24 @@ def document_checks():
         with open(os.path.join(root, ".memory", "events.jsonl"), encoding="utf-8") as f:
             last = json.loads(f.readlines()[-1])
         check("identity: --call writes under the same name", last["actor"] == "one-shot", last)
+
+        for client, override, expected in (
+            ("codex-mcp-client", "", {"actor": "codex", "via": "codex-mcp-client", "source": "clientInfo"}),
+            ("codex-mcp-client", "kimi-code", {"actor": "kimi", "via": "kimi-code", "source": "WALLABY_MEMORY_ACTOR"}),
+            ("", "", {"actor": "cli", "source": None}),
+        ):
+            server = Server(root, env={"AI_AGENT": "gemini-cli", "CLAUDECODE": "1", "WALLABY_MEMORY_ACTOR": override})
+            try:
+                server.call("initialize", {"clientInfo": {"name": client}})
+                identity = json.loads(server.tool("memory_status")[0])["identity"]
+                check("identity: status uses a canonical name and retains aliases", identity == expected, identity)
+                check("identity: write succeeds", not server.tool("memory_note", text="Hello")[1])
+                with open(os.path.join(root, ".memory", "events.jsonl"), encoding="utf-8") as f:
+                    event = json.loads(f.readlines()[-1])
+                check("identity: status and event agree on actor and via",
+                      all(event.get(k) == identity.get(k) for k in ("actor", "via")), event)
+            finally:
+                server.close()
 
 
 def main():

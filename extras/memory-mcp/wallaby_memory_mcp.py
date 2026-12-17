@@ -205,9 +205,9 @@ def _headings(lines):
 
 
 # >>> agent_names v1 >>>  (source: extras/shared/agent_names.py | python3 extras/embed.py sync)
-def _host_signal(env=None):
-    """Detect one local host by its markers. Never record session IDs or use a caller-supplied prefix."""
-    env, found = os.environ if env is None else env, {}
+def _host_signals(env):
+    """Collect every host so conflicting evidence cannot disappear. Never record session IDs or use a caller-supplied prefix."""
+    found = {}
     for key, brand in (("OPENCODE", "OpenCode"), ("CURSOR_AGENT", "Cursor")):
         if env.get(key, "").lower() in ("1", "true"):
             found[key.split("_")[0]] = brand
@@ -227,6 +227,12 @@ def _host_signal(env=None):
             if not any(env.get(prefix + suffix) for suffix in (companion, "_THREAD_ID", "_CURRENT_MODEL_ID")):
                 continue
         found.setdefault(prefix, "WorkBuddy" if prefix == "CODEBUDDY" else brand.capitalize())
+    return found
+
+
+def _host_signal(env=None):
+    """A model setting needs exactly one namespace, even when aliases have the same owner."""
+    found = _host_signals(os.environ if env is None else env)
     if len(found) != 1:
         return "", ""
     prefix, name = next(iter(found.items()))
@@ -271,21 +277,32 @@ _AGENT_FAMILIES = set(KNOWN_AGENT_NAMES.values()) | {agent for agent, _ in AGENT
 
 
 def detect_agent(env=None):
-    """The agent this process runs under, from its environment: AI_AGENT, else the one agent whose own variables
-    are set. None when two agents' variables are set, as in an agent started from another agent's shell."""
+    """All inherited names and markers must identify a single family."""
     return _detect(os.environ if env is None else env)[0]
 
 
-def _detect(env):
+def _agent_candidates(env):
     named = str(env.get(AGENT_ENV) or "").strip()
-    if (re.fullmatch(r"[A-Za-z][A-Za-z0-9_.@ -]{0,63}", named)
-            and named.lower() not in ("true", "false", "unknown", "none", "null", "agent", "cli")):
-        return named, AGENT_ENV
-    found = OrderedDict((agent, agent) for agent, markers in AGENT_ENV_MARKERS if any(env.get(m) for m in markers))
-    host = _host_signal(env)[0]
-    if host:
-        found.setdefault(host.casefold(), host)
-    return (next(iter(found.values())), "host_env") if len(found) == 1 else (None, None)
+    if (re.fullmatch(r"[A-Za-z][A-Za-z0-9_. -]{0,63}(?:@v?[0-9][A-Za-z0-9_.+-]*)?", named)
+            and len(named) <= 64 and named.lower() not in ("true", "false", "unknown", "none", "null", "agent", "cli")):
+        yield named, AGENT_ENV
+    for family, markers in AGENT_ENV_MARKERS:
+        if any(str(env.get(m) or "").strip().lower() not in ("", "0", "false", "off") for m in markers):
+            yield family, "host_env"
+    for name in _host_signals(env).values():
+        yield name, "host_env"
+
+
+def _agent_family(name):
+    key = agent_name(name).casefold()
+    return "workbuddy" if key == "codebuddy" else key
+
+
+def _detect(env):
+    found = {}
+    for name, source in _agent_candidates(env):
+        found.setdefault(_agent_family(name), (name, source))
+    return next(iter(found.values())) if len(found) == 1 else (None, None)
 
 
 def agent_name(name):
@@ -307,13 +324,15 @@ ACTOR_ENV = "WALLABY_MEMORY_ACTOR"
 _ACTOR_BAD = re.compile(r"[^A-Za-z0-9_.:@/-]")
 
 
-def actor_identity(value=None):
-    """Who writes, and how we know: --actor, $WALLABY_MEMORY_ACTOR, AI_AGENT, or the host's own variables.
+def actor_identity(value=None, *, client=None):
+    """Who writes, and how we know: --actor, $WALLABY_MEMORY_ACTOR, client name, then agreement across environment signals.
     The generic log label cli is not an identity, and the operating-system user name is never used."""
     if value:
         raw, source = value, "argument"
     elif os.environ.get(ACTOR_ENV):
         raw, source = os.environ[ACTOR_ENV], ACTOR_ENV
+    elif client:
+        raw, source = client, "clientInfo"
     else:
         raw, source = _detect(os.environ)
     raw = str(raw or "").strip()
@@ -326,6 +345,12 @@ def actor_identity(value=None):
 def resolve_actor(value=None):
     """--actor, else $WALLABY_MEMORY_ACTOR, else the agent this command runs under (actor_identity), else "cli"."""
     return actor_identity(value)["actor"] or "cli"
+
+
+def actor_fields(came_as):
+    """Use the same spelling for status and new events. Keep an alias only when it differs."""
+    name = agent_name(came_as)
+    return {"actor": name, **({"via": came_as} if name != came_as else {})}
 # <<< actor v1 <<<
 
 
@@ -1247,11 +1272,11 @@ def run_governance(mem, argv, stdin=None):
     return None
 
 
-def client_actor():
-    """Keep a short client label. A handshake grants no permissions."""
-    if not CLIENT or redact(CLIENT) != CLIENT or CLIENT.startswith(("/", "\\")):
-        return ""
-    return re.sub(r"[^A-Za-z0-9_.:@/-]", "", CLIENT)[:64]
+def writer_identity(mem):
+    """A client name identifies a writer. It grants no permissions."""
+    identity = actor_identity(client=CLIENT)
+    identity.update(actor_fields(identity["actor"] or "cli"))
+    return identity
 
 
 def cli_write(mem, argv, entry=None):
@@ -1259,13 +1284,13 @@ def cli_write(mem, argv, entry=None):
     (None, None) means "write the file here, the old way": no .memory/, or no CLI with the write command."""
     if not os.path.isdir(os.path.join(mem.root, ".memory")):
         return None, None
-    actor = client_actor()
+    identity = writer_identity(mem)
     stdin = None
     if entry is not None:
         # A single batch entry keeps per-call fields off the command line and out of the server's environment.
         argv, stdin = ["batch", "--file", "-"], json.dumps(entry)
-    # In --call mode there is no handshake. Let the CLI identify its own host.
-    flags = ["--actor=" + (actor or "mcp")] if CLIENT is not None else []
+    # Freeze the same decision as status, including an ambiguous environment ("cli").
+    flags = ["--actor=" + identity.get("via", identity["actor"])]
     r = run_governance(mem, ["write"] + argv + ["--json"] + flags, stdin)
     if r is None:
         return None, None
@@ -2380,22 +2405,6 @@ def t_route(mem, args):
     if r is None:
         return NO_GOVERNANCE, True
     return (r.stdout.strip(), False) if r.returncode == 0 else ((r.stderr or r.stdout).strip()[:2000], True)
-
-
-def writer_identity(mem):
-    """Only --call uses the CLI host. A connected server reports its own handshake."""
-    if CLIENT is not None:
-        actor = client_actor()
-        return {"actor": actor or None, "source": "clientInfo" if actor else None}
-    try:
-        result = run_governance(mem, ["events", "whoami", "--json"])
-        if result is not None and result.returncode == 0:
-            identity = json.loads(result.stdout)
-            if isinstance(identity, dict) and identity.get("source") in ("AI_AGENT", "WALLABY_MEMORY_ACTOR", "host_env"):
-                return {"actor": identity["actor"], "source": identity["source"]}
-    except (OSError, ValueError, KeyError, subprocess.TimeoutExpired):
-        pass
-    return {"actor": None, "source": None}
 
 
 def t_status(mem, args):

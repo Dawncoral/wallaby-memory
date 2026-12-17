@@ -1773,8 +1773,7 @@ def _document_reports(root, args, actor):
         effort = os.environ.get("WALLABY_MEMORY_REASONING_EFFORT")
     else:
         host, prefix = _host_signal()
-        label = resolve_actor(actor).casefold()
-        if not host or (host.casefold() != label and not (prefix == "CODEBUDDY" and label == "codebuddy")):
+        if not host or _agent_family(host) != _agent_family(resolve_actor(actor)):
             return []
         source = "host_env"
         model = os.environ.get(prefix + "_CURRENT_MODEL_ID")
@@ -4080,9 +4079,9 @@ def redact(text):
 
 
 # >>> agent_names v1 >>>  (source: extras/shared/agent_names.py | python3 extras/embed.py sync)
-def _host_signal(env=None):
-    """Detect one local host by its markers. Never record session IDs or use a caller-supplied prefix."""
-    env, found = os.environ if env is None else env, {}
+def _host_signals(env):
+    """Collect every host so conflicting evidence cannot disappear. Never record session IDs or use a caller-supplied prefix."""
+    found = {}
     for key, brand in (("OPENCODE", "OpenCode"), ("CURSOR_AGENT", "Cursor")):
         if env.get(key, "").lower() in ("1", "true"):
             found[key.split("_")[0]] = brand
@@ -4102,6 +4101,12 @@ def _host_signal(env=None):
             if not any(env.get(prefix + suffix) for suffix in (companion, "_THREAD_ID", "_CURRENT_MODEL_ID")):
                 continue
         found.setdefault(prefix, "WorkBuddy" if prefix == "CODEBUDDY" else brand.capitalize())
+    return found
+
+
+def _host_signal(env=None):
+    """A model setting needs exactly one namespace, even when aliases have the same owner."""
+    found = _host_signals(os.environ if env is None else env)
     if len(found) != 1:
         return "", ""
     prefix, name = next(iter(found.items()))
@@ -4146,21 +4151,32 @@ _AGENT_FAMILIES = set(KNOWN_AGENT_NAMES.values()) | {agent for agent, _ in AGENT
 
 
 def detect_agent(env=None):
-    """The agent this process runs under, from its environment: AI_AGENT, else the one agent whose own variables
-    are set. None when two agents' variables are set, as in an agent started from another agent's shell."""
+    """All inherited names and markers must identify a single family."""
     return _detect(os.environ if env is None else env)[0]
 
 
-def _detect(env):
+def _agent_candidates(env):
     named = str(env.get(AGENT_ENV) or "").strip()
-    if (re.fullmatch(r"[A-Za-z][A-Za-z0-9_.@ -]{0,63}", named)
-            and named.lower() not in ("true", "false", "unknown", "none", "null", "agent", "cli")):
-        return named, AGENT_ENV
-    found = OrderedDict((agent, agent) for agent, markers in AGENT_ENV_MARKERS if any(env.get(m) for m in markers))
-    host = _host_signal(env)[0]
-    if host:
-        found.setdefault(host.casefold(), host)
-    return (next(iter(found.values())), "host_env") if len(found) == 1 else (None, None)
+    if (re.fullmatch(r"[A-Za-z][A-Za-z0-9_. -]{0,63}(?:@v?[0-9][A-Za-z0-9_.+-]*)?", named)
+            and len(named) <= 64 and named.lower() not in ("true", "false", "unknown", "none", "null", "agent", "cli")):
+        yield named, AGENT_ENV
+    for family, markers in AGENT_ENV_MARKERS:
+        if any(str(env.get(m) or "").strip().lower() not in ("", "0", "false", "off") for m in markers):
+            yield family, "host_env"
+    for name in _host_signals(env).values():
+        yield name, "host_env"
+
+
+def _agent_family(name):
+    key = agent_name(name).casefold()
+    return "workbuddy" if key == "codebuddy" else key
+
+
+def _detect(env):
+    found = {}
+    for name, source in _agent_candidates(env):
+        found.setdefault(_agent_family(name), (name, source))
+    return next(iter(found.values())) if len(found) == 1 else (None, None)
 
 
 def agent_name(name):
@@ -4182,13 +4198,15 @@ ACTOR_ENV = "WALLABY_MEMORY_ACTOR"
 _ACTOR_BAD = re.compile(r"[^A-Za-z0-9_.:@/-]")
 
 
-def actor_identity(value=None):
-    """Who writes, and how we know: --actor, $WALLABY_MEMORY_ACTOR, AI_AGENT, or the host's own variables.
+def actor_identity(value=None, *, client=None):
+    """Who writes, and how we know: --actor, $WALLABY_MEMORY_ACTOR, client name, then agreement across environment signals.
     The generic log label cli is not an identity, and the operating-system user name is never used."""
     if value:
         raw, source = value, "argument"
     elif os.environ.get(ACTOR_ENV):
         raw, source = os.environ[ACTOR_ENV], ACTOR_ENV
+    elif client:
+        raw, source = client, "clientInfo"
     else:
         raw, source = _detect(os.environ)
     raw = str(raw or "").strip()
@@ -4201,6 +4219,12 @@ def actor_identity(value=None):
 def resolve_actor(value=None):
     """--actor, else $WALLABY_MEMORY_ACTOR, else the agent this command runs under (actor_identity), else "cli"."""
     return actor_identity(value)["actor"] or "cli"
+
+
+def actor_fields(came_as):
+    """Use the same spelling for status and new events. Keep an alias only when it differs."""
+    name = agent_name(came_as)
+    return {"actor": name, **({"via": came_as} if name != came_as else {})}
 # <<< actor v1 <<<
 
 
@@ -4245,11 +4269,7 @@ def record_event(root: Path, event: str, actor=None, file=None, summary="", ref=
             except (KeyError, TypeError, ValueError):
                 raise GovernanceError(".memory/events.jsonl does not end with a valid event; run events verify")
             prev = sha256_text(last)[:16]
-        came_as = resolve_actor(actor)
-        who = agent_name(came_as)
-        row = OrderedDict(seq=seq, ts=now_iso(), actor=who, event=event)
-        if who != came_as:
-            row["via"] = came_as
+        row = OrderedDict(seq=seq, ts=now_iso(), **actor_fields(resolve_actor(actor)), event=event)
         if file:
             row["file"] = norm_path(file)
             try:
@@ -4382,6 +4402,7 @@ def cmd_events(args):
     root = Path(args.target).resolve()
     if args.action == "whoami":
         identity = actor_identity(args.actor)
+        identity.update(actor_fields(identity["actor"]))
         _emit(identity, args.json, [identity["actor"] or "No host identified"])
         return 0
     if args.action == "verify":
@@ -6764,7 +6785,7 @@ def build_parser():
                 fp.add_argument(flag, action="store_true", help=opt_help)
             else:
                 fp.add_argument(flag, help=opt_help)
-        fp.add_argument("--actor", help=f"who is asking (otherwise ${ACTOR_ENV}, AI_AGENT, detected host or cli)")
+        fp.add_argument("--actor", help=f"who is asking (otherwise ${ACTOR_ENV}, matching environment signals or cli)")
         fp.add_argument("--dry-run", action="store_true", help="show the line and where it would go; write nothing")
         fp.add_argument("--json", action="store_true")
         return fp

@@ -204,7 +204,11 @@ class AgentTests(Base):
 
     def test_detection_reads_names_only(self):
         self.assertIsNone(mg.detect_agent({}))
-        self.assertEqual(mg.detect_agent({"AI_AGENT": " gemini-cli ", "CLAUDECODE": "1"}), "gemini-cli")
+        self.assertIsNone(mg.detect_agent({"AI_AGENT": " gemini-cli ", "CLAUDECODE": "1"}))
+        self.assertEqual(mg.detect_agent({"AI_AGENT": " gemini-cli ", "GEMINI_CLI": "1"}), "gemini-cli")
+        self.assertEqual(mg.detect_agent({"AI_AGENT": "user@example.org", "CLAUDECODE": "1"}), "claude")
+        self.assertIsNone(mg.detect_agent({"AI_AGENT": "codex-cli", "CODEX_THREAD_ID": "id",
+                                           "XONE_AI_SHELL_ID": "a", "XTWO_AI_SHELL_ID": "b"}))
         self.assertEqual(mg.detect_agent({"CLAUDECODE": "1"}), "claude")
         self.assertEqual([mg.agent_name(n) for n in ("gemini-cli", "Cursor-CLI", "gpt_4o", "", None)],
                          ["gemini", "cursor", "gpt_4o", "", None])
@@ -249,7 +253,9 @@ class DocumentTests(Base):
             ({"NEXTEDIT_SESSION_ID": "sensitive-session"}, "cli"),
             ({"NEXTEDIT_AGENT_NAME": "unrelated"}, "cli"),
             ({"OPENCODE": "1", "CURSOR_AGENT": "1"}, "cli"),
-            ({"AI_AGENT": "my-runner", "OPENCODE": "1"}, "my-runner"),
+            ({"AI_AGENT": "my-runner", "OPENCODE": "1"}, "cli"),
+            ({"AI_AGENT": "codex-cli", "CODEX_THREAD_ID": "x", "CODEX_CI": "1"}, "codex"),
+            ({"AI_AGENT": "codex-cli", "OPENCODE": "1", "WALLABY_MEMORY_ACTOR": "kimi-code"}, "kimi"),
             ({"CLAUDECODE": "1", "TRAE_AI_SHELL_ID": "sensitive-session"}, "cli"),
         ]:
             self.cli("write", "log", "Checked", env=env)

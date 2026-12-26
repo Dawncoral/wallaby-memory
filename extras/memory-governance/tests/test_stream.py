@@ -36,9 +36,13 @@ class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix="memory-stream-test-")
         self.root = Path(self.tmp.name)
+        # Uninitialized fixtures keep their write locks outside the project.
+        home = tempfile.TemporaryDirectory()
+        self.addCleanup(home.cleanup)
         self.env = {k: v for k, v in os.environ.items() if not k.startswith("WALLABY_MEMORY_")
                     and k not in mg.AGENT_ENV_NAMES and k not in ("OPENCODE", "CURSOR_AGENT")
                     and not k.endswith(("_AI_SHELL_ID", "_AGENT_NAME", "_SESSION_ID", "_CONVERSATION_ID"))}
+        self.env.update(HOME=home.name, USERPROFILE=home.name)
 
     def tearDown(self):
         self.tmp.cleanup()

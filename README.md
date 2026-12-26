@@ -133,6 +133,8 @@ cd /path/to/your-project
 python3 scripts/memory_governance.py doctor
 ```
 
+Does a skill description need every sentence? Ask your agent to [replay a past routing mistake](extras/memory-governance/README.md#does-a-skill-still-need-this-sentence) with and without one cue. The optional command reads existing records. Your agent runs the comparison in fresh contexts and reports which decisions changed.
+
 Can't fetch URLs? Open [PROMPT.md](PROMPT.md) and paste the section directly — it's plain text.
 
 ## What you get

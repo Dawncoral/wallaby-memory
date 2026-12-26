@@ -6,10 +6,12 @@ Run: python3 -m unittest tests.test_shared_rules   (from extras/memory-governanc
 import importlib.util
 import io
 import json
+import os
 import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 CLI = Path(__file__).resolve().parents[1] / "memory_governance.py"
 SPEC = importlib.util.spec_from_file_location("memory_governance_shared", CLI)
@@ -37,6 +39,12 @@ class SharedRulesTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
+        # Uninitialized fixtures keep their write locks outside the project.
+        home = tempfile.TemporaryDirectory()
+        self.addCleanup(home.cleanup)
+        env = mock.patch.dict(os.environ, HOME=home.name, USERPROFILE=home.name)
+        env.start()
+        self.addCleanup(env.stop)
         (self.root / "docs").mkdir()
         (self.root / "docs/rules.md").write_text(SOURCE, encoding="utf-8")
         (self.root / "AGENTS.md").write_text("# Agents\n\nKeep this line.\n\n" + copy_of(RULE) + "\nTail stays.\n", encoding="utf-8")

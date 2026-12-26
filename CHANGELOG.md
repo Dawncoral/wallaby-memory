@@ -526,3 +526,4 @@ Initial public release (7 commits):
 ## Unreleased
 
 - The Command Code mod in `extras/command-code/` uses the existing project files for `/recall`, `/handoff` and `/memory-check`. The repository now declares its mod entry point in a private root manifest. The npm CLI still lives in `extras/memory-cli/npm/`.
+- Command Code now shares release notices with Memory MCP. The default GitHub install checks for stable releases when an interactive session starts or resumes. Run `cmd mods update` to update all configured mods.

@@ -141,6 +141,18 @@ def check(root):
     return "\n".join(lines)
 
 
+def release_notice():
+    """Use the MCP worker for one check, including its lock and cross-client acknowledgement."""
+    notices = memory.ReleaseNotices()
+    notices.worker.start()
+    try:
+        if notices.ready.wait(memory.CHECK_TIMEOUT + 1):
+            return notices.take()
+        return ""
+    finally:
+        notices.stop()
+
+
 def main():
     action, directory = sys.argv[1:]
     root = Path(directory).resolve(strict=True)
@@ -160,6 +172,10 @@ def main():
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["notice"]:
+        # This process gets no project path, memory or query.
+        print(release_notice())
+        sys.exit(0)
     try:
         output = main()
     except (OSError, ValueError, TypeError, AttributeError, KeyError, RuntimeError, governance.GovernanceError):

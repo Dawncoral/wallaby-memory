@@ -149,7 +149,7 @@ python3 scripts/memory_governance.py doctor
 
 ## 你的工具怎么接
 
-在 [Command Code](extras/command-code/) 里，用 `/recall CSV` 查决策和出处，用 `/handoff` 从项目记录接手工作，用 `/memory-check` 查过期事项。三个命令都在本地按需运行。
+在 [Command Code](extras/command-code/) 里，用 `/recall CSV` 查决策和出处，用 `/handoff` 从项目记录接手工作，用 `/memory-check` 查过期事项。三个命令都在本地按需运行。默认从 GitHub 安装的 Mod 会在启动或恢复交互会话时后台检查[新版](extras/command-code/#release-notices)，与 MCP 共用开关和提醒记录。已有用户运行一次 `cmd mods update` 后重开会话即可用上提醒。该命令会更新所有已配置的 Mod。
 
 入口文件就是集成：每个工具读自己的入口文件，所以记忆文件不需要插件、也不需要服务器就能用，启动面谈会帮你选对文件。`uvx wallaby-memory init` 接上的 [Memory MCP 服务器](extras/memory-mcp/)是可选的：它把同一套文件提供给从不读入口文件的 agent，并提供查找工具；`quickstart.py init` 只建文件，不接它。
 

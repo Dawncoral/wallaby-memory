@@ -3,10 +3,11 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {execFileSync} from 'node:child_process'
 import {createHash} from 'node:crypto'
-import {chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync} from 'node:fs'
-import {tmpdir} from 'node:os'
+import {appendFileSync, chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync,
+  readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync} from 'node:fs'
+import {homedir, tmpdir} from 'node:os'
 import {delimiter, join} from 'node:path'
-import {fileURLToPath} from 'node:url'
+import {fileURLToPath, pathToFileURL} from 'node:url'
 import register from './wallaby-memory.ts'
 
 function load() {
@@ -173,3 +174,153 @@ test('project executables on PATH are ignored', {skip: process.platform === 'win
     assert.match(await run(root, 'handoff'), /Project handoff/)
   } finally { process.env.PATH = previous }
 })
+
+// Recreate a managed checkout. Replace only the GitHub response in the temporary MCP copy.
+async function install(t, {scope = 'user', ref = '', surface = true, release = '99.0.1'} = {}) {
+  const home = project(t, {release})
+  const cwd = project(t, {'MEMORY.md': 'private project note'})
+  const settings = join(scope === 'user' ? home : cwd, '.commandcode')
+  const repo = join(settings, 'mods/.registry/git/github.com/Dawncoral/wallaby-memory')
+  const mcp = 'extras/memory-mcp/wallaby_memory_mcp.py'
+  for (const name of [mcp, 'extras/memory-governance/memory_governance.py', 'templates/health_check.py',
+    'extras/command-code/memory.py', 'extras/command-code/wallaby-memory.ts']) {
+    mkdirSync(join(repo, name, '..'), {recursive: true})
+    copyFileSync(new URL('../../' + name, import.meta.url), join(repo, name))
+  }
+  appendFileSync(join(repo, mcp), `
+def _github_release(timeout):
+    with (Path.home() / "requests").open("a") as log:
+        log.write("GET\\n")
+    return (Path.home() / "release").read_text() or None
+`)
+  const source = 'Dawncoral/wallaby-memory' + ref
+  const sources = scope === 'user' ? [source] : [{source}]
+  writeFileSync(join(settings, 'settings.json'), JSON.stringify({mods: {sources}}))
+  const state = join(home, '.wallaby-memory/updates.json')
+  for (const [key, value] of Object.entries({HOME: home, USERPROFILE: home,
+    WALLABY_MEMORY_NO_NETWORK: '0', CMD_LOCAL_ONLY: '0'})) {
+    const previous = process.env[key]
+    process.env[key] = value
+    t.after(() => {
+      if (previous === undefined) delete process.env[key]
+      else process.env[key] = previous
+    })
+  }
+  assert.equal(homedir(), home)
+  const messages = []
+  const {default: mod} = await import(pathToFileURL(join(repo, 'extras/command-code/wallaby-memory.ts')))
+  const session = (register = mod) => {
+    let hooks
+    register({cwd, addCommand() {}, hooks: h => { hooks = h },
+      ui: {capabilities: {surface}, notify: message => messages.push(message)}})
+    return hooks
+  }
+  const start = (source = 'startup') => session().onSessionStart({source})
+  return {home, cwd, settings, state, start, session, messages, repo}
+}
+
+test('a stable release appears once across sessions, using the MCP cache and a six-hour interval', async t => {
+  const {home, cwd, state, start, messages} = await install(t)
+  const before = snapshot(cwd)
+  await start()
+  assert.equal(messages.length, 1)
+  assert.match(messages[0], /releases\/tag\/v99\.0\.1/)
+  assert.match(messages[0], /cmd mods update.*all configured mods/)
+  const saved = JSON.parse(readFileSync(state))
+  assert.equal(saved.notified, '99.0.1')
+  writeFileSync(join(home, 'release'), '99.0.2')
+  await start('resume')
+  assert.equal(messages.length, 1)
+  assert.equal(readFileSync(join(home, 'requests'), 'utf8'), 'GET\n')
+  writeFileSync(state, JSON.stringify({...saved, checked: saved.checked - 21601, attempt: saved.attempt - 21601}))
+  await start()
+  assert.equal(messages.length, 2)
+  assert.match(messages[1], /v99\.0\.2/)
+  assert.equal(snapshot(cwd), before)
+})
+
+test('project installs share a pending MCP notice and concurrent sessions cannot both claim it', async t => {
+  const {home, state, start, messages} = await install(t, {scope: 'project'})
+  mkdirSync(join(state, '..'), {recursive: true})
+  const now = Math.floor(Date.now() / 1000)
+  writeFileSync(state, JSON.stringify({enabled: true, latest: '99.0.1', checked: now, attempt: now}))
+  await Promise.all([start(), start()])
+  assert.equal(messages.length, 1)
+  assert.equal(existsSync(join(home, 'requests')), false)
+  assert.equal(JSON.parse(readFileSync(state)).notified, '99.0.1')
+})
+
+test('MCP and the mod take turns reporting new versions without duplicating a notice', async t => {
+  const {home, cwd, state, start, messages, repo} = await install(t)
+  const read = () => execFileSync(process.platform === 'win32' ? 'python.exe' : 'python3',
+    ['-I', '-B', '-S', '-X', 'utf8', '-c', `
+import sys
+sys.path.insert(0, sys.argv[1])
+import wallaby_memory_mcp as m
+mem = m.Memory(sys.argv[2])
+m.start_release_checks(mem)
+assert mem.notices.ready.wait(5)
+try:
+    text, error = m.t_read(mem, {})
+    assert not error
+    print(text)
+finally:
+    mem.notices.stop()
+`, join(repo, 'extras/memory-mcp'), cwd], {encoding: 'utf8', timeout: 10000})
+  assert.match(read(), /\[update\].*99\.0\.1/)
+  await start()
+  assert.deepEqual(messages, [])
+  writeFileSync(join(home, 'release'), '99.0.2')
+  writeFileSync(state, JSON.stringify({...JSON.parse(readFileSync(state)), attempt: 1, checked: 1}))
+  await start()
+  assert.match(messages[0], /99\.0\.2/)
+  assert.doesNotMatch(read(), /\[update\]/)
+})
+
+test('the CLI opt-out, offline mode, local-only host and reload leave the shared state alone', async t => {
+  const {home, settings, state, start, session, messages} = await install(t)
+  await start('reload')
+  await session(register).onSessionStart({source: 'startup'}) // local checkout
+  const hooks = session()
+  const starting = hooks.onSessionStart({source: 'startup'})
+  hooks.onSessionEnd()
+  await starting
+  process.env.WALLABY_MEMORY_NO_NETWORK = '1'
+  await start()
+  process.env.WALLABY_MEMORY_NO_NETWORK = '0'
+  process.env.CMD_LOCAL_ONLY = '1'
+  await start()
+  process.env.CMD_LOCAL_ONLY = '0'
+  writeFileSync(join(settings, 'config.json'), '{"localOnly":true}')
+  await start()
+  assert.equal(existsSync(state), false)
+  writeFileSync(join(settings, 'config.json'), '{}')
+  mkdirSync(join(state, '..'), {recursive: true})
+  writeFileSync(state, '{"enabled":false}')
+  await start()
+  assert.equal(readFileSync(state, 'utf8'), '{"enabled":false}')
+  assert.equal(existsSync(join(home, 'requests')), false)
+  assert.deepEqual(messages, [])
+})
+
+for (const options of [{ref: '@v1.5.5'}, {surface: false}]) {
+  test('skip checks for ' + (options.ref ? 'pinned sources' : 'headless sessions'), async t => {
+    const {state, messages, start} = await install(t, options)
+    await start()
+    assert.equal(existsSync(state), false)
+    assert.deepEqual(messages, [])
+  })
+}
+
+const current = readFileSync(new URL('../memory-mcp/wallaby_memory_mcp.py', import.meta.url), 'utf8')
+  .match(/^RULES_VERSION = "([^"]+)"/m)[1]
+for (const release of [current, '']) {
+  test('stay silent when ' + (release ? 'already current' : 'the lookup fails'), async t => {
+    const {state, messages, start} = await install(t, {release})
+    await start()
+    const saved = JSON.parse(readFileSync(state))
+    assert.ok(saved.attempt)
+    assert.equal(saved.notified, undefined)
+    assert.deepEqual(messages, [])
+  })
+}

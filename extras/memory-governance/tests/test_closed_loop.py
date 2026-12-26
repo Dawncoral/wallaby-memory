@@ -5,6 +5,7 @@ Every test builds a synthetic project in a temporary directory; nothing touches 
 Run: python3 -m unittest tests.test_closed_loop   (from extras/memory-governance/)
 """
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -72,12 +73,17 @@ class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix="memory-loop-test-")
         self.root = Path(self.tmp.name)
+        # Uninitialized fixtures keep their write locks outside the project.
+        home = tempfile.TemporaryDirectory()
+        self.addCleanup(home.cleanup)
+        self.env = dict(os.environ, HOME=home.name, USERPROFILE=home.name)
 
     def tearDown(self):
         self.tmp.cleanup()
 
     def cli(self, *args, ok=True):
-        r = subprocess.run([sys.executable, str(CLI), "--target", str(self.root), *args], text=True, capture_output=True)
+        r = subprocess.run([sys.executable, str(CLI), "--target", str(self.root), *args],
+                           text=True, capture_output=True, env=self.env)
         if ok is True:
             self.assertEqual(r.returncode, 0, f"{args}\n{r.stdout}\n{r.stderr}")
         elif ok is not None:

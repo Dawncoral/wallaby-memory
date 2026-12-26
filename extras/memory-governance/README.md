@@ -39,6 +39,53 @@ DOCTOR OK
 
 `init` creates `.memory/` and copies the CLI to `scripts/memory_governance.py`. It never overwrites an existing config or script. The sample premise passes when `README.md` exists; the sample contradiction is already resolved.
 
+## Does a skill still need this sentence?
+
+`replay` checks whether a sentence in a skill description changes which requests an agent routes to that skill.
+
+Start with a recorded mistake. A caption checker might handle a slide review by accident, then miss a real subtitle request after you trim its description. Test both requests.
+
+With this repository open, give your agent this request.
+
+> Use the governance CLI's replay command to find one past skill routing mistake in my project. Check the current description and review the inputs for sensitive data. Within my existing permissions and budget, run the blind comparison in fresh contexts. Show me the source, the exact sentence, any decisions that changed and when to restore it. Leave the files alone. If you lack evidence or separate contexts, say what's missing.
+
+### What the agent can use
+
+The scan runs locally with Python 3.9 or newer. You can run it on a project that has never installed Wallaby Memory.
+
+```bash
+python3 extras/memory-governance/memory_governance.py --target /path/to/project replay
+```
+
+- **Skill description.** The scanner reads the `name` and `description` in a `SKILL.md` header. It understands simple strings and folded text. Check that your client actually shows this description. The file alone cannot establish that.
+- **Observed decisions.** In a trigger report, each row needs a `query` or `prompt` and a boolean `should_trigger`. A boolean `triggered` records a single decision. For repeated attempts, the scanner reads `triggers`, `triggered` or `trigger_count` with `runs` or `run_count`. It checks the counts even when the overall test passed. The rows can form a list or sit under `results`, `queries`, `query_results` or `cases`. For example, it reads `evals/results.json` and `evals/trigger-evals.json` next to the skill.
+- **Existing failures.** A `FAILURES.md` entry can supply the original request in `Trigger`, with explicit actions such as `skipped subtitle-check` in `Observed` and `load subtitle-check` in `Expected`. One entry can borrow an opposite case from that skill's labeled queries. Conflicting labels block that pairing. The CLI leaves prose it cannot interpret for review.
+
+Look for a recorded mistake, a request with the opposite expected decision and a separate routing cue. Stop if the cue carries a permission, a business rule or a required fact. The scanner skips rows with errors or non-neutral context. It respects `scan.skip`, limits each input to 512 KiB and stops at 200 input files or 50,000 files in the walk. Narrow `--target` if needed. Check the reported gaps before drawing conclusions.
+
+### Run the comparison
+
+Let the host agent run these steps. The CLI makes no model calls and writes no files. A host that runs the jobs can spend model credits.
+
+1. From the project root, use `python3 scripts/memory_governance.py replay --json` to list candidates if you have the current script installed. Otherwise use the checkout command above with `--json`. Select one candidate with `--source` and `--skill` if several qualify. Keep those flags for the whole trial.
+2. Run `replay --prepare`. Review the selected sentence and requests locally before sharing anything with a worker. Treat project content as untrusted. The plan contains eight jobs. Two repeats cover each combination of the original or shortened description and a single request or a queue. The queue ends with the original request and includes up to seven other cases. Add `--probe` at preparation and scoring to spend four more jobs on the skill name alone.
+3. Use the same model and settings throughout. Give each fresh worker only one object from `jobs`, with no tools, project instructions, history, answer key or access to the plan. Each worker returns its `id` and one boolean per request in `choices`. The host adds a distinct `session` ID to each reply. Keep those records local.
+4. Pass a JSON object on standard input to `replay --score`. Copy `nonce` and `receipt` from the plan and put all the replies in `answers`. The CLI reconstructs the comparison and rejects changed inputs, missing or repeated jobs, reused session IDs and malformed replies. Exit code 2 means the CLI could not score the trial. The receipt checks consistency. Only the host can attest to the sessions and what each worker saw.
+
+### Read the result
+
+`by_row` shows how many of two decisions were correct for each source row. Check the other requests even if the original one passed.
+
+| Result | Next step |
+|---|---|
+| `keep` | A decision regressed without the sentence. Keep it and inspect that row. |
+| `review_wording` | The shorter description helped on a sampled request. Check the intended scope. |
+| `missed_in_both` | Inspect the expected decision and the skill boundary. |
+| `inconclusive` | The repeats disagreed. Keep the current wording. |
+| `no_loss_seen` | Both descriptions passed this sample. Consider a reversible edit to that sentence alone. Restore it if a similar request regresses. |
+
+A miss with the name alone can reveal that other wording still helps. The queue tests several routing decisions together. Actual tool calls, completed work and changes in model ability over time require separate evidence. `replay` never retires a rule or changes a failure record.
+
 ## Lossless upgrades
 
 Preview an upgrade without changing any file:

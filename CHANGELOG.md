@@ -522,3 +522,7 @@ Initial public release (7 commits):
 - Stakeholder register: PMP-inspired perspective rules for people-facing output.
 - `COLD_START.md`: paste-in bootstrap prompt — recon, build the governance files, adopt standing rules, pick a reconciliation mode (cron / weekly self-check / trigger words), report with a to-confirm list.
 - MIT license.
+
+## Unreleased
+
+- The Command Code mod in `extras/command-code/` uses the existing project files for `/recall`, `/handoff` and `/memory-check`. The repository now declares its mod entry point in a private root manifest. The npm CLI still lives in `extras/memory-cli/npm/`.

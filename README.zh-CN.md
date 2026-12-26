@@ -149,6 +149,8 @@ python3 scripts/memory_governance.py doctor
 
 ## 你的工具怎么接
 
+在 [Command Code](extras/command-code/) 里，用 `/recall CSV` 查决策和出处，用 `/handoff` 从项目记录接手工作，用 `/memory-check` 查过期事项。三个命令都在本地按需运行。
+
 入口文件就是集成：每个工具读自己的入口文件，所以记忆文件不需要插件、也不需要服务器就能用，启动面谈会帮你选对文件。`uvx wallaby-memory init` 接上的 [Memory MCP 服务器](extras/memory-mcp/)是可选的：它把同一套文件提供给从不读入口文件的 agent，并提供查找工具；`quickstart.py init` 只建文件，不接它。
 
 | 工具 | 入口文件 | 备注 |

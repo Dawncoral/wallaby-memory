@@ -1,0 +1,18 @@
+{
+  "name": "wallaby-memory",
+  "private": true,
+  "type": "module",
+  "description": "Look up decisions, prepare a handoff and check project memory in Command Code.",
+  "license": "Apache-2.0",
+  "repository": "https://github.com/Dawncoral/wallaby-memory",
+  "keywords": [
+    "cmd-mod",
+    "cmd-mod-command",
+    "memory"
+  ],
+  "commandcode": {
+    "mods": [
+      "./extras/command-code/wallaby-memory.ts"
+    ]
+  }
+}

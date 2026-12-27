@@ -65,11 +65,27 @@ python3 extras/memory-governance/memory_governance.py --target /path/to/project 
 
 Use `--source` and `--skill` to select one listed candidate. If the scan misses a link between files, the agent can make the selection itself with `--case`. Keep the same options when scoring. Each job can cost model credits. The CLI makes no model calls and writes no files.
 
+### Why did the scan find no candidates?
+
+Start with `discovery` in the JSON result. It covers the scan before any `--source` or `--skill` filter. Check `gaps` for individual files.
+
+| `discovery.state` | What to do next |
+|---|---|
+| `no_recognized_sources` | Check the folder, scan exclusions and filenames. The scanner also reads `evals_*.json` and `evals-*.json`. |
+| `no_usable_rows` | Inspect the skipped inputs. A parse error or a failed run can leave no usable rows. |
+| `behavior_without_routing_evidence` | Keep `input`, `expect` and `forbid` for checking the work. Look for a record of which skill the host loaded. |
+| `select_labeled_rows` | Use `--case` with the original row numbers of the explicitly labeled requests. |
+| `labels_only` | Try `--baseline` if the skill has both a positive and a negative example. |
+| `observations_without_mistakes` | Check the sample size and coverage before changing the description. |
+| `recorded_mistakes` | Review the candidate or the gap. A replay still needs an opposite request and a removable example. |
+
+An agent can pick the right skill and deliver the wrong file. Check the [artifact](#check-one-file-in-a-build) before editing the skill description.
+
 ### How the agent finds evidence
 
 Check which `SKILL.md` the client loads and which fields it displays. The scanner reads the name and a simple, folded or literal description. It can recognize identical copies. Check the reported gaps, especially when the installed copy differs.
 
-- Look for the original `query` or `prompt` and a boolean `should_trigger`. A trigger report can hold a list or use `results`, `queries`, `query_results`, `cases` or `trigger_evals`. A boolean `triggered` records one decision. Counts use `triggers`, `triggered` or `trigger_count` with `runs` or `run_count`.
+- Look for a boolean `should_trigger` and one request field named `query`, `prompt` or `input`. A trigger report can hold a list or use `results`, `queries`, `query_results`, `cases` or `trigger_evals`. A boolean `triggered` records one decision. Counts use `triggers`, `triggered` or `trigger_count` with `runs` or `run_count`.
 - Check individual runs even when the suite passed. The CLI can read boolean `outcomes`, filter failed `calls` and group repeated decisions with an explicit `runs_per_query`. Check the collector if a rate looks truncated. A rate alone cannot establish how many runs took place.
 - In `FAILURES.md`, look for a `Trigger` with explicit decisions such as `skipped subtitle-check` in `Observed` and `load subtitle-check` in `Expected`. A single failure can borrow an opposite case from the same skill's labeled queries.
 
@@ -121,6 +137,22 @@ Check every row in `by_row`. A shorter description can fix the original mistake 
 A baseline reports missed rows and split decisions under `missed` and `unstable`. It gives no advice about removing text. Check for missing project context before changing a label.
 
 These jobs test routing choices. Several independent requests in a batch tell you little about one demanding task. Actual tool use, completed work and changes in model ability over time need separate evidence. `replay` never retires a rule or changes a failure record.
+
+### Check one file in a build
+
+Did the wheel ship the file you tested? From the repository root, give the example your source file, the ZIP or wheel you built and the path inside it.
+
+```bash
+python3 extras/memory-governance/examples/check_archive.py src/app/main.py dist/app.zip app/main.py
+```
+
+The script makes two archives in memory. One contains the source bytes. The other differs by one byte. It runs the same comparison on both controls and your build in random order, then prints JSON with the results and SHA-256 digests.
+
+- `match` with exit code 0 means the named entry occurs once and its bytes match.
+- `mismatch` with exit code 1 means the entry differs, is missing or appears twice.
+- `unknown` with exit code 2 means the check lacks evidence. Examples include an unreadable archive, a reused control or a checker that cannot tell the controls apart.
+
+Try a rebuild. Keep the first result and compare the new digest with the source you meant to ship. Use trusted local inputs up to 16 MiB each. This example checks one file. It cannot establish that the package runs or that anyone authorized release.
 
 ## Lossless upgrades
 
@@ -200,11 +232,42 @@ Four deterministic signal types need no shell execution:
 - `text_contains`: fails when required text is absent from a file.
 - `json_equals`: fails when a nested JSON value differs from the expected value.
 
-`manual` marks a signal that needs human evidence. It cannot produce a silent green result for P0 or P1.
+`manual` marks a signal that needs human evidence. For a manual P0 or P1, `premise check` exits 1 and a matching route receipt stays open until someone supplies the review.
 
 ```bash
 python3 scripts/memory_governance.py premise check
 ```
+
+### Review one receipt
+
+Start with the receipt ID.
+
+```bash
+python3 scripts/memory_governance.py verify --receipt R-000001 --json
+```
+
+If all file checks pass and a required manual review is missing, the command exits 1 with `mechanical: "passed"` and `status: "pending"`. Read `required_reviews` for the premise IDs, assertions, owners when available and where to check. Repeating the command keeps the review visible. A P2 warning stays in `notes`.
+
+The agent can look up the original decision. If the reviewer has approved this change, submit the decision and a path to an existing, nonempty review document in the project. For example, a reviewer recorded an approval for `P-123` in `reviews/decision-73.md`. Save the following as `approval.json`.
+
+```json
+{
+  "receipt": "R-000001",
+  "reviews": [
+    {"id": "P-123", "reviewer": "editor", "approved": true, "evidence": "reviews/decision-73.md"}
+  ]
+}
+```
+
+```bash
+python3 scripts/memory_governance.py verify --receipt R-000001 --review --json < approval.json
+```
+
+Include all required approvals together. The CLI records the reviewer's name, the document path and its SHA-256 digest on the closed receipt. The host must confirm the reviewer's authority and the decision itself. Use a local Markdown file up to 512 KiB without links in its filesystem path. Keep sensitive information out of the approval fields.
+
+A review applies to one receipt. A failing file check still blocks verification. If the receipt stays open, the CLI discards partial approvals. The project's `premise check` and `doctor` still report the standing manual premise for future changes.
+
+An older verification with an explicit `P0 UNVERIFIED` or `P1 UNVERIFIED` note appears as pending again. A successful review adds a new entry and preserves the old one.
 
 ## Contradiction history
 
@@ -265,7 +328,7 @@ python3 scripts/memory_governance.py verify
 `verify` closes the receipt after the change. It passes when three things hold:
 
 - no file still contains the old terms; allow a historical mention with `--allow "archive/**"`;
-- no P0 or P1 premise that depends on the changed paths is failing;
+- each P0 or P1 premise in the receipt's review scope passes or has the [required manual approval](#review-one-receipt).
 - every script, skill, or workflow the card listed under `REGISTER` is in CAPABILITIES.md.
 
 `verify` also prints a `REVIEW` line with the surfaces whose content is the same as when the receipt was opened. That line does not block, because a surface may need no change. With one receipt pending, `verify` takes no argument. With several, name one with `--receipt`.
@@ -379,6 +442,26 @@ python3 scripts/memory_governance.py rules sync --check
 `rules sync` copies the source between the markers of every copy, notes the source path on the copy's first line, and logs one event for each file it writes. Text outside the blocks stays as it is, and so do the file's line endings. `--check` exits 1 on drift and writes nothing. `doctor` prints one `SHARED` line when the project has blocks and fails on drift, two sources with one name, a copy with no source, or a marker without its pair. Markers inside code fences are examples and are skipped. The rules census counts the copies as loaded, since agents read them, but never reports a copy as a repeat of its source. A rule pasted by hand still shows.
 
 Edit the source, never a copy: the next `rules sync` overwrites a copy.
+
+### Catch a rule deleted from every copy
+
+Suppose `AGENTS.md` contains `Approval required for public release.` Add this object to the `premises` list in `.memory/premises.json`. Use a unique ID.
+
+```json
+{
+  "id": "P-SCOPE",
+  "level": "P0",
+  "assertion": "The release rule stays visible.",
+  "detection": "Check the source block in AGENTS.md.",
+  "failure_signal": {
+    "type": "text_contains",
+    "path": "AGENTS.md",
+    "value": "Approval required for public release."
+  }
+}
+```
+
+Try this in a temporary copy. With the sentence in place, `premise check` exits 0 if the other premises pass. Remove it from the source and run `rules sync`. All copies now agree. Yet `premise check` exits 2. Restore the sentence and sync again to get back to 0. The check looks for literal text anywhere in the file. It cannot tell whether the team followed the rule.
 
 ### Split memory files that grew too large
 

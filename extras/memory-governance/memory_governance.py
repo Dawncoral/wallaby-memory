@@ -114,6 +114,22 @@ def now_iso():
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+def _strict_json(text):
+    def invalid(_):
+        raise GovernanceError("invalid JSON number")
+
+    def unique(pairs):
+        data = dict(pairs)
+        if len(data) != len(pairs):
+            raise GovernanceError("duplicate JSON key")
+        return data
+
+    try:
+        return json.loads(text, object_pairs_hook=unique, parse_constant=invalid)
+    except (ValueError, RecursionError):
+        raise GovernanceError("unreadable JSON")
+
+
 def load_json(path: Path):
     try:
         with path.open(encoding="utf-8") as f:
@@ -533,8 +549,17 @@ def next_receipt_id(root: Path):
     return take_id(root, "R", record=False)
 
 
+def verified_receipts(rows):
+    # Older clients sometimes closed a receipt with an explicit, unresolved P0/P1 note.
+    # Keep that history and accept a later clean verification for the same receipt.
+    return {r.get("receipt") for r in rows
+            if r.get("type") == "verification" and r.get("status", "verified") == "verified"
+            and not any(re.match(r"^PREMISE .+ P[01] UNVERIFIED:", str(note))
+                        for note in r.get("notes") or [])}
+
+
 def pending_receipts(rows):
-    verified = {r.get("receipt") for r in rows if r.get("type") == "verification"}
+    verified = verified_receipts(rows)
     return [r for r in rows if r.get("type") == "impact" and r.get("receipt") not in verified]
 
 
@@ -566,16 +591,70 @@ def unchanged_surfaces(root: Path, impact):
             if file_sha(surface_path(root, name)) == digest]
 
 
+def _manual_reviews(root, rid, required):
+    """Record an explicit human decision for this receipt. The host authenticates the reviewer."""
+    text = sys.stdin.read(MAX_FILE_BYTES + 1)
+    if len(text) > MAX_FILE_BYTES:
+        raise GovernanceError("review input too large")
+    data = _strict_json(text)
+    if (not isinstance(data, dict) or set(data) != {"receipt", "reviews"} or data["receipt"] != rid
+            or not isinstance(data["reviews"], list) or not data["reviews"]):
+        raise GovernanceError("expected this receipt and a nonempty reviews list")
+    by_id = {}
+    for row in data["reviews"]:
+        if (not isinstance(row, dict) or set(row) != {"id", "reviewer", "evidence", "approved"}
+                or row["approved"] is not True or not isinstance(row["id"], str)
+                or row["id"] not in required or row["id"] in by_id):
+            raise GovernanceError("each approval must name one pending manual premise on this receipt")
+        for field in ("reviewer", "evidence"):
+            value = row[field]
+            if (not isinstance(value, str) or not value.strip() or len(value) > 1024
+                    or not value.isprintable() or redact(value) != value or "[REDACTED" in value
+                    or value.strip().casefold() in {"unknown", "n/a", "none", "pending", "tbd", "todo", "-"}):
+                raise GovernanceError("supply the reviewer and a safe reference to the approval")
+        path = row["evidence"]
+        body = _doc_bytes(root, path, MAX_FILE_BYTES) if _doc_path(path) else None
+        if not body or not body.strip():
+            raise GovernanceError("evidence must name a nonempty local review document")
+        by_id[row["id"]] = dict(row, sha256=hashlib.sha256(body).hexdigest())
+    return by_id
+
+
+def _receipt_premises(root, impact):
+    """Recheck the original scope, even when a dependency or its configuration has gone away."""
+    wanted = [p["id"] for p in impact.get("premises") or []
+              if impact.get("premise_review") or p.get("scope") == "matched"]
+    active = {row[0]["id"]: row for row in premise_rows(root)} if (
+        wanted and config_path(root, "premises.json").exists()) else {}
+    levels = impact.get("premise_levels", {})
+    for pid in wanted:
+        original = levels.get(pid)
+        if pid not in active:
+            # Old receipts have no severity snapshot. A missing check cannot establish success.
+            yield {"id": pid, "level": original or "unknown"}, "failing", "missing or retired premise"
+            continue
+        premise, state, detail = active[pid]
+        if original in {"P0", "P1"} and premise["level"] > original:
+            yield dict(premise, level=original), "failing", "restore the original premise level"
+        else:
+            yield premise, state, detail
+
+
 def cmd_verify(args):
     root = Path(args.target).resolve()
     rows = read_receipts(root)
     rid = args.receipt
+    if args.review and not rid:
+        raise GovernanceError("use --receipt with --review")
     if not rid:
         pending = pending_receipts(rows)
         if not pending:
-            print("No pending receipts.")
+            _emit({"status": "no_pending"}, args.json, ["No pending receipts."])
             return 0
         if len(pending) > 1:
+            if args.json:
+                _emit({"status": "select", "receipts": [r["receipt"] for r in pending]}, True, [])
+                return 2
             for r in pending:
                 print(f"  {r.get('receipt')} {r.get('intent') or r.get('event') or ''}".rstrip())
             raise GovernanceError(f"{len(pending)} receipts are pending; name one with --receipt")
@@ -583,26 +662,27 @@ def cmd_verify(args):
     impacts = [r for r in rows if r.get("type") == "impact" and r.get("receipt") == rid]
     if not impacts:
         raise GovernanceError(f"receipt {rid} not found")
-    verified = any(r.get("type") == "verification" and r.get("receipt") == rid for r in rows)
-    if verified:
-        print(f"{rid} already verified")
+    if rid in verified_receipts(rows):
+        if args.review:
+            raise GovernanceError("cannot add a review to a closed receipt")
+        _emit({"receipt": rid, "status": "already_verified"}, args.json, [f"{rid} already verified"])
         return 0
     impact = impacts[-1]
     terms = impact.get("terms") or []
     matches, truncated, skipped = scan(root, terms, args.allow) if terms else ([], False, [])
-    blocked, notes = [], []
-    if impact.get("source") == "route":   # receipts opened by route --record carry the rest of the check
-        wanted = {p.get("id") for p in impact.get("premises") or []
-                  if isinstance(p, dict) and (impact.get("premise_review") or p.get("scope") == "matched")}
-        if wanted and config_path(root, "premises.json").exists():
-            for premise, state, detail in premise_rows(root):
-                if premise["id"] not in wanted:
-                    continue
-                line = f"PREMISE {premise['id']} {premise['level']} {state.upper()}: {detail}"
-                if state == "failing" and premise["level"] in {"P0", "P1"}:
-                    blocked.append(line)
-                elif state != "ok":
+    blocked, notes, manual = [], [], {}
+    if impact.get("source") == "route":
+        for premise, state, detail in _receipt_premises(root, impact):
+            pid, level = premise["id"], premise["level"]
+            line = f"PREMISE {pid} {level} {state.upper()}: {detail}"
+            if level == "P2":
+                if state != "ok":
                     notes.append(line)
+            elif state == "unverified":
+                manual[pid] = dict(id=pid, level=level, owner=premise.get("owner"),
+                                   detection=premise["detection"], assertion=premise["assertion"])
+            elif state != "ok":
+                blocked.append(line)
         if (root / CAPS_NAME).is_file():
             caps_text = read_text(root / CAPS_NAME)
             for rel in impact.get("register") or []:
@@ -625,22 +705,33 @@ def cmd_verify(args):
     scope = scope_line(root)
     if scope:
         notes.append(scope)
-    if matches or truncated or skipped or blocked:
-        print(f"NOT VERIFIED {rid}: {len(matches)} unresolved and {len(skipped)} unread file(s)"
-              + (f", {len(blocked)} other finding(s)" if blocked else ""))
-        for row in matches:
-            print(f"  {row['path']} ({row['count']})")
+    reviews = _manual_reviews(root, rid, manual) if args.review else {}
+    required = [row for pid, row in manual.items() if pid not in reviews]
+    failed = bool(matches or truncated or skipped or blocked)
+    if failed or required:
+        lines = [f"NOT VERIFIED {rid}: {len(matches)} unresolved and {len(skipped)} unread file(s)"
+                 + (f", {len(blocked)} other finding(s)" if blocked else "")]
+        lines.extend(f"  {row['path']} ({row['count']})" for row in matches)
         if skipped:
-            print(f"  unreadable or oversized: {skipped}")
-        for line in blocked + notes:
-            print(f"  {line}")
+            lines.append(f"  unreadable or oversized: {skipped}")
+        lines.extend("  " + line for line in blocked + notes)
         if matches or truncated or skipped:
-            print("Update the references or allow intentional historical mentions with --allow <glob>.")
+            lines.append("Update the references or allow intentional historical mentions with --allow <glob>.")
+        for item in manual.values():
+            owner = f" ({item['owner']})" if item["owner"] else ""
+            lines.append(f"  PREMISE {item['id']} {item['level']} UNVERIFIED: {item['assertion']}{owner}")
+            lines.append(f"    {item['detection']}")
+        if manual:
+            lines.append(f"Receipt stays open. Submit all human approvals together with verify --receipt {rid} "
+                         "--review on stdin. No reviews saved.")
+        _emit(dict(receipt=rid, status="pending", mechanical="blocked" if failed else "passed",
+                   required_reviews=list(manual.values()), matches=matches, skipped=skipped, truncated=truncated,
+                   blocked=blocked, notes=notes), args.json, lines)
         return 1
-    for line in notes:
-        print(line)
     evidence = "zero unresolved matches" if terms else "no old terms to scan"
     entry = {"type": "verification", "receipt": rid, "status": "verified", "evidence": evidence, "ts": now_iso()}
+    if reviews:
+        entry["reviews"] = list(reviews.values())
     if fresh:
         entry["new_findings"] = fresh
     if impact.get("source") == "route":
@@ -649,7 +740,8 @@ def cmd_verify(args):
             entry["map"] = refresh_map(root)["status"]
     append_receipt(root, entry)
     record_event(root, "receipt.verify", actor=getattr(args, "actor", None), ref=rid, summary=evidence)
-    print(f"VERIFIED {rid}: {evidence}")
+    _emit(dict(entry, mechanical="passed", required_reviews=[]), args.json,
+          notes + [f"VERIFIED {rid}: {evidence}"])
     return 0
 
 
@@ -1540,7 +1632,8 @@ def route_card(root: Path, intent: str, paths=(), events=(), reversible=False, s
         card["domains"] = [{"id": d["id"], "doc": d["doc"]} for d in doms]
     card["_full"] = {"register": list(register), "components": [c["component"] for c in components],
                      "capabilities": [r["capability"] for r in reuse],
-                     "premises": [{"id": p["id"], "scope": p["scope"]} for p in premises]}
+                     "premises": [{"id": p["id"], "scope": p["scope"]} for p in premises],
+                     "premise_levels": {p["id"]: p["level"] for p in premises}}
     if not detail:
         more = {}
         for key in ("reuse", "components", "premises", "register", "old_numbers"):
@@ -1606,7 +1699,8 @@ def open_route_receipt(root: Path, card, full, terms, actor=None):
         matches=matches, truncated=truncated, skipped=skipped, surfaces=card["surfaces"], status="pending", ts=now_iso(),
         components=full["components"], capabilities=full["capabilities"], source="route", intent=card["intent"],
         paths=card["paths"], tier=card["tier"], premise_review=card["premise_review"], premises=full["premises"],
-        register=full["register"], surface_sha256=surface_hashes(root, card["surfaces"]),
+        premise_levels=full["premise_levels"], register=full["register"],
+        surface_sha256=surface_hashes(root, card["surfaces"]),
         findings_before=list(current_findings(root)),
     )
     append_receipt(root, receipt)
@@ -6658,21 +6752,6 @@ def _replay_check(condition, message):
         raise GovernanceError(message)
 
 
-def _replay_json(text):
-    def invalid(_):
-        raise GovernanceError("invalid JSON number")
-
-    def unique(pairs):
-        data = dict(pairs)
-        _replay_check(len(data) == len(pairs), "duplicate JSON key")
-        return data
-
-    try:
-        return json.loads(text, object_pairs_hook=unique, parse_constant=invalid)
-    except (ValueError, RecursionError):
-        raise GovernanceError("unreadable JSON")
-
-
 def _replay_read(path):
     info = path.lstat()
     _replay_check(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, "expected an unlinked regular file")
@@ -6716,7 +6795,7 @@ def _replay_skill(text):
                 val += " " + line.strip()
         val = re.sub(r"^>[-+]?\s+", "", val)
         if val.startswith('"'):
-            val = _replay_json(val)
+            val = _strict_json(val)
         elif val.startswith("'") and val.endswith("'"):
             val = val[1:-1].replace("''", "'")
         else:
@@ -6840,6 +6919,18 @@ def _replay_needs_context(item):
     return item.get("context", "neutral") != "neutral" or item.get("fixture") or item.get("fixtures")
 
 
+def _behavior_row(item):
+    return (isinstance(item, dict) and isinstance(item.get("input"), str)
+            and any(key in item for key in ("expect", "forbid")) and "should_trigger" not in item)
+
+
+def _request_text(item):
+    fields = [item[key] for key in ("query", "prompt", "input") if key in item]
+    _replay_check(len(fields) <= 1, "ambiguous request")
+    _replay_check(fields and isinstance(fields[0], str), "missing request")
+    return fields[0]
+
+
 def _replay_rows(data, notes, selected=None, skill=None):
     """A passing aggregate can hide a missed load or an incorrect load in one run."""
     items = _replay_items(data)
@@ -6851,22 +6942,24 @@ def _replay_rows(data, notes, selected=None, skill=None):
         if skill and any(item.get(k, skill) != skill for k in ("skill", "skill_name")):
             _replay_check(i not in selected, "different skill in selected rows")
             continue
+        if _behavior_row(item):
+            if selected is not None and i not in selected:
+                continue
+            raise GovernanceError("behavior row without should_trigger. Use --case to select labeled rows only")
         _replay_check(type(item.get("should_trigger")) is bool, "need a boolean should_trigger on every row")
         if _replay_needs_context(item):
             excluded += 1
             continue
-        _replay_check(not ("query" in item and "prompt" in item), "ambiguous request")
-        raw = item.get("query", item.get("prompt"))
-        _replay_check(isinstance(raw, str), "missing request")
+        raw = _request_text(item)
         seen[" ".join(raw.casefold().split())].append((i, item))
     for group in seen.values():
         if selected is not None and not any(i in selected for i, _ in group):
             continue
         i, first = group[0]
-        query, want = _replay_query(first.get("query", first.get("prompt"))), first["should_trigger"]
+        query, want = _replay_query(_request_text(first)), first["should_trigger"]
         if len(group) > 1:
             _replay_check(type(repeats) is int and repeats == len(group) and all(
-                item.get("query", item.get("prompt")) == query and item["should_trigger"] is want
+                _request_text(item) == query and item["should_trigger"] is want
                 and item.get("skill") == first.get("skill") and item.get("skill_name") == first.get("skill_name")
                 and type(item.get("triggered")) is bool and "outcomes" not in item for _, item in group),
                 "duplicate or conflicting request")
@@ -7001,7 +7094,7 @@ def _replay_inventory(root, only=None):
     cfg = config_path(root, "impact.json")
     _replay_check(not cfg.parent.is_symlink(), "linked scan config directory")
     if cfg.exists() or cfg.is_symlink():
-        settings = _replay_json(_replay_read(cfg))
+        settings = _strict_json(_replay_read(cfg))
         _replay_check(isinstance(settings, dict) and isinstance(settings.get("scan", {}), dict), "invalid scan config")
         skip = settings.get("scan", {}).get("skip", [])
         _replay_check(isinstance(skip, list) and all(isinstance(s, str) and s.strip() for s in skip)
@@ -7015,6 +7108,7 @@ def _replay_inventory(root, only=None):
             continue
         is_report = path.suffix == ".json" and (
             only is not None or re.search(r"trigger|activation|^trig-|^baseline-", path.name, re.I)
+            or path.stem.startswith(("evals_", "evals-"))
             or path.stem in ("results", "baseline", "evals") and "eval" in rel
             or "evals" in path.parts and ("trigger" in rel or path.parent.name in ("baselines", "results")))
         if not (path.name == "SKILL.md" or rel == "FAILURES.md" or is_report):
@@ -7091,7 +7185,7 @@ def _replay_case(root, spec, baseline):
     _replay_check(set(_replay_inventory(root, paths)) == paths, "case file missing, excluded or unsafe")
     raw = {p: _replay_read(root / p) for p in sorted(paths)}
     name, description = _replay_skill(raw[skill])
-    files = {p: _replay_json(t) for p, t in raw.items() if p != skill}
+    files = {p: _strict_json(t) for p, t in raw.items() if p != skill}
     if "iteration" in spec:
         outer, n = files[source], spec["iteration"]
         _replay_header(outer)
@@ -7124,7 +7218,9 @@ def _replay_case(root, spec, baseline):
             for item in _replay_items(files[path]):
                 if _replay_needs_context(item) or any(item.get(k, name) != name for k in ("skill", "skill_name")):
                     continue
-                q = item.get("query", item.get("prompt"))
+                if _behavior_row(item):
+                    continue
+                q = _request_text(item)
                 key = " ".join(q.casefold().split())
                 _replay_check(key not in wanted or wanted[key] is item["should_trigger"], "conflicting source labels")
     if record:
@@ -7169,6 +7265,7 @@ def _replay_check_loads(rows):
 
 def _replay_sources(root, baseline=False):
     skills, reports, gaps, entries = {}, [], [], {}
+    inventory = dict(sources=0, behavior_rows=0, mixed_reports=0, labeled_requests=0, observed_requests=0, mistakes=0)
     fingerprints = {}
     for rel in _replay_inventory(root):
         if rel is None:
@@ -7176,6 +7273,8 @@ def _replay_sources(root, baseline=False):
             continue
         path = Path(rel)
         is_report = path.suffix == ".json"
+        if is_report or rel == "FAILURES.md":
+            inventory["sources"] += 1
         try:
             raw = _replay_read(root / rel)
             fingerprints[rel] = _replay_digest(raw)
@@ -7183,10 +7282,20 @@ def _replay_sources(root, baseline=False):
                 entries, notes = _replay_failures(raw)
                 gaps.extend(notes)
             elif is_report:
-                if '"should_trigger"' not in raw:
-                    gaps.append(rel + " no row labels here. Look for a nearby query set or recorded counts.")
-                    continue
-                data = _replay_json(raw)
+                data = _strict_json(raw)
+                if not isinstance(data, dict) or "history" not in data:
+                    items = _replay_items(data)
+                    behaviors = sum(_behavior_row(row) for row in items)
+                    inventory["behavior_rows"] += behaviors
+                    if behaviors == len(items):
+                        gaps.append(f"{rel} {behaviors} behavior checks. Look for explicit should_trigger "
+                                    "labels and recorded loads. A failed task does not prove a routing mistake.")
+                        continue
+                    if behaviors and any(isinstance(row, dict) and "should_trigger" in row for row in items):
+                        inventory["mixed_reports"] += 1
+                    if not any(isinstance(row, dict) and "should_trigger" in row for row in items):
+                        gaps.append(rel + " no row labels here. Look for a nearby query set or recorded counts.")
+                        continue
                 notes = []
                 rows = _replay_rows(data, notes)
                 gaps.extend(rel + " " + note for note in notes)
@@ -7213,6 +7322,9 @@ def _replay_sources(root, baseline=False):
     reports.extend(("FAILURES.md", name, rows, None) for name, rows in entries.items())
     candidates, linked = [], set()
     for rel, name, rows, recorded in reports:
+        inventory["labeled_requests"] += len(rows)
+        inventory["observed_requests"] += sum(bool(r["runs"]) for r in rows)
+        inventory["mistakes"] += sum(bool(r["wrong"]) for r in rows)
         if rel == "FAILURES.md" and name in linked:
             continue
         near = [p for p in skills if rel != "FAILURES.md" and Path(p).parent in Path(rel).parents]
@@ -7274,7 +7386,19 @@ def _replay_sources(root, baseline=False):
             summary["failure"] = "FAILURES.md " + original["row"]
             linked.add(skill)
         candidates.append((summary, description, batch))
-    return candidates, gaps
+    if inventory["mistakes"]:
+        state = "recorded_mistakes"
+    elif inventory["observed_requests"]:
+        state = "observations_without_mistakes"
+    elif inventory["labeled_requests"]:
+        state = "labels_only"
+    elif inventory["mixed_reports"]:
+        state = "select_labeled_rows"
+    elif inventory["behavior_rows"]:
+        state = "behavior_without_routing_evidence"
+    else:
+        state = "no_usable_rows" if inventory["sources"] else "no_recognized_sources"
+    return candidates, gaps, dict(inventory, state=state)
 
 
 def _replay_digest(data):
@@ -7390,20 +7514,22 @@ def cmd_replay(args):
     if args.case or args.score:
         text = sys.stdin.read(MAX_FILE_BYTES + 1)
         _replay_check(len(text) <= MAX_FILE_BYTES, "input too large")
-        incoming = _replay_json(text)
+        incoming = _strict_json(text)
         _replay_check(isinstance(incoming, dict), "expected a JSON object")
     if args.case:
         _replay_check(not (args.source or args.skill), "use the source and skill in the case")
         candidates, gaps = _replay_case(root, incoming.get("case"), args.baseline)
     else:
         _replay_check("case" not in incoming, "include --case when scoring a selection")
-        candidates, gaps = _replay_sources(root, args.baseline)
+        candidates, gaps, discovery = _replay_sources(root, args.baseline)
     gaps = list(dict.fromkeys(gaps))
     if args.source:
         candidates = [c for c in candidates if c[0]["source"] == args.source]
     if args.skill:
         candidates = [c for c in candidates if c[0]["name"] == args.skill]
     report = dict(candidates=[c[0] for c in candidates], gaps=gaps, scope="routing decisions only")
+    if not args.case:
+        report["discovery"] = discovery
     if args.prepare or args.score:
         _replay_check(len(candidates) == 1, "select a report with --source and --skill, or use --case for specific rows")
         candidate = candidates[0]
@@ -7431,6 +7557,16 @@ def cmd_replay(args):
     lines.extend("Skipped: " + gap for gap in gaps)
     if candidates:
         lines.append("Review the inputs before --prepare. A fresh context is required for each job.")
+    elif not args.case and (args.source or args.skill):
+        lines.append("No eligible match for this selection. Check the unfiltered scan and the gaps.")
+    elif not args.case and not discovery["sources"]:
+        lines.append("No recognized routing sources in this scan. Check the folder, exclusions and report names.")
+    elif not args.case and discovery["state"] == "labels_only" and not args.baseline:
+        lines.append("No recorded decisions. Use --baseline with both labels to test the current description.")
+    elif not args.case and discovery["state"] == "select_labeled_rows":
+        lines.append("Use --case with the original row numbers of the labeled requests.")
+    elif not args.case and discovery["state"] == "behavior_without_routing_evidence":
+        lines.append("No usable routing evidence. Check the original requests and the host's load records.")
     else:
         if args.baseline:
             lines.append("No eligible baseline. Look for both positive and negative labels without recorded mistakes.")
@@ -7517,6 +7653,11 @@ def build_parser():
     impact.add_argument("--record", action="store_true", help="append a pending impact receipt")
     verify = sub.add_parser("verify", help="close a receipt after the change: old terms, premises, registrations, surfaces")
     verify.add_argument("--receipt", help="defaults to the one pending receipt")
+    verify.add_argument("--json", action="store_true", help="separate mechanical checks and pending human reviews")
+    verify.add_argument("--review", action="store_true",
+                        help="read human approvals for --receipt from stdin as JSON with receipt and reviews "
+                             "(id, reviewer, evidence as a local document path, approved=true). "
+                             "Include all required approvals together.")
     verify.add_argument("--allow", action="append", default=[], help="glob for intentional historical mentions; repeatable")
     verify.add_argument("--actor", help=f"who is asking; defaults to ${ACTOR_ENV}, then cli")
     premise = sub.add_parser("premise", help="evaluate active premise signals")

@@ -58,6 +58,69 @@ class ReplayTests(unittest.TestCase):
                       "choices": [q == TARGET for q in j["requests"]]} for i, j in enumerate(plan["jobs"])]
         return plan, dict(receipt=plan["receipt"], nonce=plan["nonce"], answers=responses)
 
+    def test_discovery_distinguishes_no_data_behavior_labels_and_mistakes(self):
+        self.report.unlink()
+        self.assertEqual(self.call("--json")["discovery"]["state"], "no_recognized_sources")
+        self.assertIn("No recognized", self.call())
+        self.report = self.root / "evals_subtitle-check.json"
+        rows = [dict(input=TARGET, expect=["write a caption"], forbid=["guess"], passed=False),
+                dict(input=CONTROL, expect=["review the deck"])]
+        data = dict(skill="subtitle-check", cases=rows)
+        self.save(data)
+        before = self.snapshot()
+        for options in ([], ["--baseline"]):
+            report = self.call("--json", *options)
+            self.assertEqual(report["candidates"], [])
+            self.assertEqual(report["discovery"]["state"], "behavior_without_routing_evidence")
+            self.assertEqual(report["discovery"]["behavior_rows"], 2)
+            self.assertIn("should_trigger", report["gaps"][0])
+            self.assertNotIn(TARGET, json.dumps(report))
+        self.assertEqual(before, self.snapshot())
+        rows[0]["should_trigger"], rows[1]["should_trigger"] = True, False
+        self.save(data)
+        self.assertEqual(self.call("--json")["discovery"]["state"], "labels_only")
+        self.assertIn("--baseline", self.call())
+        self.assertEqual(len(self.call("--baseline", "--prepare")["jobs"]), 2)
+        del rows[0]["passed"]
+        rows[0]["triggered"] = True
+        self.save(data)
+        self.assertEqual(self.call("--json")["discovery"]["state"], "observations_without_mistakes")
+        rows[0]["triggered"] = False
+        self.save(data)
+        report = self.call("--json")
+        self.assertEqual(report["discovery"]["state"], "recorded_mistakes")
+        self.assertEqual(report["candidates"][0]["wrong"], 1)
+        self.assertFalse(self.call("--baseline", "--json")["candidates"])
+
+    def test_mixed_behavior_suite_needs_explicit_row_selection(self):
+        rows = [dict(input=TARGET, should_trigger=True), dict(input="Check sync", expect=["ok"]),
+                dict(input=CONTROL, should_trigger=False)]
+        self.save(dict(cases=rows))
+        self.assertEqual(self.call("--baseline", "--json")["discovery"]["state"], "select_labeled_rows")
+        self.assertIn("--case", self.call())
+        case = dict(rows=[1, 3], skill="skills/subtitle-check/SKILL.md",
+                    source="skills/subtitle-check/evals/results.json")
+        args = ["--case", "--baseline", "--prepare"]
+        plan = self.call(*args, incoming=json.dumps({"case": case}))
+        self.assertEqual(set(plan["jobs"][0]["requests"]), {TARGET, CONTROL})
+        self.assertNotIn("Check sync", str(plan))
+        bad = dict(case, rows=[2, 3])
+        self.call(*args, incoming=json.dumps({"case": bad}), status=2)
+        rows[0]["prompt"] = TARGET
+        self.save(dict(cases=rows))
+        self.call(*args, incoming=json.dumps({"case": case}), status=2)
+
+    def test_discovery_exclusions_and_broken_eval_files(self):
+        self.report.unlink()
+        bad = self.root / "evals_cut.json"
+        bad.write_text("{", encoding="utf-8")
+        report = self.call("--json")
+        self.assertEqual(report["discovery"]["state"], "no_usable_rows")
+        self.assertEqual(len(report["gaps"]), 1)
+        (self.root / ".memory").mkdir()
+        (self.root / ".memory/impact.json").write_text(json.dumps({"scan": {"skip": [bad.name]}}), encoding="utf-8")
+        self.assertEqual(self.call("--json")["discovery"]["sources"], 0)
+
     def test_aggregate_pass_still_has_a_miss(self):
         summary = self.call("--json")["candidates"][0]
         self.assertEqual((summary["wrong"], summary["runs"], summary["sentence"]), (1, 3, CUE))

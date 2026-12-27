@@ -130,6 +130,8 @@ python3 scripts/memory_governance.py doctor
 
 技能说明里的例子还能删吗？用这个仓库里的脚本，让 agent [复测一次过去的误触发或漏触发](extras/memory-governance/README.md#does-a-skill-still-need-this-sentence)，对比保留和去掉例子后的判断。项目只有标好答案的题目、没有失败记录时，`replay --baseline` 可以先检查现在还会错在哪些题上。
 
+文件已改完，还有谁要确认？用这个仓库里的治理脚本运行 `verify --json`，可以分开看文件检查结果和[这张回执还缺的人工核实](extras/memory-governance/README.md#review-one-receipt)。
+
 不能抓 URL？直接打开 [PROMPT.zh-CN.md](PROMPT.zh-CN.md) 复制对应段落粘贴——纯文本。
 
 ## 你会得到什么

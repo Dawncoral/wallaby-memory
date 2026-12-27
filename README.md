@@ -135,6 +135,8 @@ python3 scripts/memory_governance.py doctor
 
 Can I drop this example from a skill description? Ask your agent to [replay a past routing mistake](extras/memory-governance/README.md#does-a-skill-still-need-this-sentence) with and without the example. If you have labeled requests but no recorded mistake, `replay --baseline` checks which ones the agent misses today. Use the script from this checkout for both tests.
 
+Waiting on an approval? Use the governance script in this checkout with `verify --json` to see [which review keeps a receipt open](extras/memory-governance/README.md#review-one-receipt). The result separates file checks from human decisions.
+
 Can't fetch URLs? Open [PROMPT.md](PROMPT.md) and paste the section directly — it's plain text.
 
 ## What you get

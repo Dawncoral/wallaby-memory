@@ -153,6 +153,8 @@ Then take every finding that `doctor --record` first saw more than seven days ag
 
 If one cannot be cleared this week, write down what it waits for and who it waits on.
 
+For example, `doctor --record` first flagged a missing approval on Monday. The editor revised the draft on Tuesday. Check the [receipt](README.md#review-one-receipt) again. If the approval is still missing, keep Monday as the first observation and name the editor as the reviewer. Record the next check against the review decision. A newer draft alone cannot close the receipt.
+
 ### Step 7: Record and schedule the next review
 
 Write the report using the template below. Close only findings with evidence. Keep the rest open with an owner and a review condition.

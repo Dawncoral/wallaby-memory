@@ -6659,13 +6659,16 @@ def _replay_check(condition, message):
 
 
 def _replay_json(text):
+    def invalid(_):
+        raise GovernanceError("invalid JSON number")
+
     def unique(pairs):
         data = dict(pairs)
         _replay_check(len(data) == len(pairs), "duplicate JSON key")
         return data
 
     try:
-        return json.loads(text, object_pairs_hook=unique)
+        return json.loads(text, object_pairs_hook=unique, parse_constant=invalid)
     except (ValueError, RecursionError):
         raise GovernanceError("unreadable JSON")
 
@@ -6676,7 +6679,10 @@ def _replay_read(path):
     with path.open("rb") as f:
         data = f.read(MAX_FILE_BYTES + 1)
     _replay_check(len(data) <= MAX_FILE_BYTES, "file too large")
-    return data.decode("utf-8-sig")
+    try:
+        return data.decode("utf-8-sig")
+    except UnicodeError:
+        raise GovernanceError("cannot read plain UTF-8")
 
 
 def _replay_text(s):
@@ -6686,7 +6692,7 @@ def _replay_text(s):
 
 
 def _replay_skill(text):
-    """Read just the simple, top-level name and folded description. Never interpret YAML tags."""
+    """Read a top-level name and a simple, folded or literal description. Never interpret YAML tags."""
     lines = text.splitlines()
     _replay_check(lines and lines[0] == "---" and "---" in lines[1:], "missing skill header")
     header = lines[1:lines.index("---", 1)]
@@ -6696,9 +6702,16 @@ def _replay_skill(text):
         _replay_check(len(matches) == 1, "missing or repeated " + key)
         i = matches[0]
         val = header[i].split(":", 1)[1].strip()
+        continuation = []
         for line in header[i + 1:]:
             if line and not line.startswith(" "):
                 break
+            continuation.append(line)
+        if val in ("|", "|-", "|+"):
+            indent = [len(line) - len(line.lstrip(" ")) for line in continuation if line.strip()]
+            _replay_check(indent and indent[0] > 0 and min(indent) == indent[0], "ambiguous block indentation")
+            return _replay_text("\n".join(line[indent[0]:] for line in continuation))
+        for line in continuation:
             if line.strip():
                 val += " " + line.strip()
         val = re.sub(r"^>[-+]?\s+", "", val)
@@ -6717,52 +6730,189 @@ def _replay_skill(text):
 
 def _replay_query(s):
     query = _replay_text(s)
-    _replay_check(not re.search(r"(?i)\b(?:should_trigger|expected answer)\b", query), "possible answer in request")
+    _replay_check(not re.search(r"(?i)\b(?:should[_ -]trigger|expected[_ -](?:answer|decision|label)|(?:label|answer)\s*[:=]\s*(?:true|false))\b", query), "possible answer in request")
     return query
 
 
-def _replay_rows(data, notes):
-    """A passing aggregate can hide a missed load or an incorrect load in one run."""
+def _replay_header(data):
+    if not isinstance(data, dict):
+        return
+    for header in (data, data.get("meta"), data.get("summary")):
+        if isinstance(header, dict):
+            _replay_check(not (header.get("mock") or header.get("simulated") or header.get("invalid")
+                              or header.get("valid") is False or header.get("dry_run") or header.get("error")
+                              or (header is not data.get("summary") and header.get("complete") is False)
+                              or header.get("timed_out")
+                              or str(header.get("mode", "")).lower() in ("mock", "simulated", "dry-run", "synthetic")
+                              or str(header.get("status", "")).lower() in
+                              ("invalid", "failed", "error", "mock", "timeout", "aborted", "incomplete")),
+                          "check the collector before replaying mock, failed or invalid results")
+
+
+def _replay_items(data):
     if isinstance(data, list):
         data = {"queries": data}
     _replay_check(isinstance(data, dict), "expected a trigger report")
-    groups = [data[k] for k in ("queries", "results", "query_results", "cases") if k in data]
+    _replay_header(data)
+    if "history" in data:
+        raise GovernanceError("select one matching history iteration with --case")
+    groups = [data[k] for k in ("queries", "results", "query_results", "cases", "trigger_evals") if k in data]
     _replay_check(len(groups) == 1 and isinstance(groups[0], list) and 0 < len(groups[0]) <= 500,
                   "expected one nonempty list of trigger results")
-    rows, seen = [], set()
-    for i, item in enumerate(groups[0], 1):
-        _replay_check(isinstance(item, dict) and type(item.get("should_trigger")) is bool,
-                      "need a boolean should_trigger on every row")
-        if item.get("error") or item.get("problem") or item.get("context", "neutral") != "neutral":
-            continue   # a project-dependent request cannot be reconstructed from a bare query
+    summary = data.get("summary")
+    if isinstance(summary, dict) and summary.get("complete") is False:
+        missing = summary.get("incomplete_queries")
+        _replay_check(type(missing) is int and missing > 0 and missing == sum(
+            1 for x in groups[0] if isinstance(x, dict) and (
+                x.get("errors") or x.get("errored_runs") or x.get("complete") is False)),
+            "incomplete report without identifiable failed rows")
+    return groups[0]
+
+
+def _replay_observations(item, notes):
+    """Return clean (loads, runs), or None for missing evidence. Never count an execution error as a skip."""
+    if "calls" in item:
+        calls = item["calls"]
+        _replay_check(isinstance(calls, list) and 0 < len(calls) <= 1000
+                      and all(isinstance(c, dict) and type(c.get("exit")) is int for c in calls)
+                      and not any(k in item for k in ("outcomes", "triggered", "trigger_count")),
+                      "unrecognized call records")
+        valid = [c for c in calls if c["exit"] == 0 and c.get("ok", True) is True and not c.get("error")
+                 and not c.get("timed_out") and not c.get("mock")
+                 and str(c.get("status", "")).lower() not in ("error", "timeout", "failed")]
+        _replay_check(all(type(c.get("triggered")) is bool for c in valid), "invalid call decision")
+        if len(valid) != len(calls):
+            notes.append(f"excluded {len(calls) - len(valid)} failed calls")
+        if not valid:
+            return None
+        if "triggers" in item or "rate" in item:
+            _replay_check(all(type(c.get("triggered")) is bool for c in calls), "incomplete call counts")
+            all_hits = sum(c["triggered"] for c in calls)
+            if "triggers" in item:
+                _replay_check(type(item["triggers"]) is int and item["triggers"] == all_hits, "conflicting call counts")
+            if "rate" in item:
+                _replay_rate(item["rate"], all_hits, len(calls), notes)
+        for c in valid:
+            if "skillInputs" in c:
+                _replay_check(isinstance(c["skillInputs"], list) and isinstance(item.get("skill"), str)
+                              and c["triggered"] == (item["skill"] in c["skillInputs"]), "conflicting skill calls")
+        return sum(c["triggered"] for c in valid), len(valid)
+    if "outcomes" in item:
+        outcomes = item["outcomes"]
+        _replay_check(isinstance(outcomes, list) and 0 < len(outcomes) <= 1000
+                      and all(type(v) is bool for v in outcomes)
+                      and item.get("complete", True) is True
+                      and not any(k in item for k in ("triggers", "trigger_count")), "invalid outcomes")
+        if "attempts" in item:
+            attempts = item["attempts"]
+            _replay_check(isinstance(attempts, list) and len(attempts) == len(outcomes), "incomplete attempts")
+            for group, value in zip(attempts, outcomes):
+                _replay_check(isinstance(group, list) and all(isinstance(x, dict) for x in group), "invalid attempts")
+                valid = [x.get("triggered") for x in group if x.get("ok") is True and type(x.get("exit_code")) is int
+                         and x["exit_code"] == 0 and not x.get("error") and not x.get("timed_out")]
+                _replay_check(len(valid) == 1 and valid[0] is value, "missing or conflicting successful attempt")
+        if "triggered" in item:
+            _replay_check(type(item["triggered"]) is bool and item["triggered"] in outcomes,
+                          "conflicting aggregate outcome")
+        return sum(outcomes), len(outcomes)
+    counts = [item[k] for k in ("triggered", "triggers", "trigger_count") if k in item]
+    totals = [item[k] for k in ("runs", "run_count") if k in item]
+    if len(counts) == 1 and type(item.get("triggered")) is bool and not totals:
+        return int(item["triggered"]), 1
+    if not counts and not totals:
+        _replay_check("trigger_rate" not in item and "rate" not in item, "need observed counts, not just a rate")
+        _replay_check(not any(k in item for k in ("attempts", "valid_runs", "completed_runs", "runs_required")),
+                      "missing observed decisions")
+        return None
+    _replay_check(len(counts) == len(totals) == 1 and type(counts[0]) is type(totals[0]) is int
+                  and 0 <= counts[0] <= totals[0] <= 1000000 and totals[0] > 0, "invalid trigger counts")
+    return counts[0], totals[0]
+
+
+def _replay_rate(rate, hits, runs, notes):
+    _replay_check(type(rate) in (float, int) and 0 <= rate <= 1, "invalid trigger rate")
+    if abs(rate - hits / runs) > 0.005:
+        _replay_check(rate == (100 * hits // runs) / 100, "conflicting trigger rate")
+        notes.append("using counts. Check that the collector truncates rates to two decimals")
+
+
+def _replay_needs_context(item):
+    return item.get("context", "neutral") != "neutral" or item.get("fixture") or item.get("fixtures")
+
+
+def _replay_rows(data, notes, selected=None, skill=None):
+    """A passing aggregate can hide a missed load or an incorrect load in one run."""
+    items = _replay_items(data)
+    repeats = data.get("runs_per_query") if isinstance(data, dict) else None
+    rows, seen = [], defaultdict(list)
+    excluded = 0
+    for i, item in enumerate(items, 1):
+        _replay_check(isinstance(item, dict), "invalid request row")
+        if skill and any(item.get(k, skill) != skill for k in ("skill", "skill_name")):
+            _replay_check(i not in selected, "different skill in selected rows")
+            continue
+        _replay_check(type(item.get("should_trigger")) is bool, "need a boolean should_trigger on every row")
+        if _replay_needs_context(item):
+            excluded += 1
+            continue
         _replay_check(not ("query" in item and "prompt" in item), "ambiguous request")
-        query, want = _replay_query(item.get("query", item.get("prompt"))), item["should_trigger"]
-        key = " ".join(query.casefold().split())
-        _replay_check(key not in seen, "duplicate or conflicting request")
-        seen.add(key)
-        counts = [item[k] for k in ("triggered", "triggers", "trigger_count") if k in item]
-        totals = [item[k] for k in ("runs", "run_count") if k in item]
-        if len(counts) == 1 and type(item.get("triggered")) is bool and not totals:
-            hits, runs = int(item["triggered"]), 1
-            wrong = int(item["triggered"] != want)
-        elif not counts and not totals:
-            wrong = runs = None
-        else:
-            _replay_check(len(counts) == len(totals) == 1 and type(counts[0]) is type(totals[0]) is int
-                          and 0 <= counts[0] <= totals[0] <= 1000000 and totals[0] > 0, "invalid trigger counts")
-            hits, runs = counts[0], totals[0]
-            wrong = runs - hits if want else hits
-        if runs and "trigger_rate" in item:
-            rate = item["trigger_rate"]
-            _replay_check(type(rate) in (float, int) and 0 <= rate <= 1
-                          and abs(rate - hits / runs) <= 0.005, "conflicting trigger rate")
-        if runs == 1:
-            for k in ("pass", "passed", "match"):
-                _replay_check(k not in item or item[k] is (wrong == 0), "conflicting single-run outcome")
-        rows.append(dict(row=i, query=query, want=want, wrong=wrong, runs=runs))
+        raw = item.get("query", item.get("prompt"))
+        _replay_check(isinstance(raw, str), "missing request")
+        seen[" ".join(raw.casefold().split())].append((i, item))
+    for group in seen.values():
+        if selected is not None and not any(i in selected for i, _ in group):
+            continue
+        i, first = group[0]
+        query, want = _replay_query(first.get("query", first.get("prompt"))), first["should_trigger"]
+        if len(group) > 1:
+            _replay_check(type(repeats) is int and repeats == len(group) and all(
+                item.get("query", item.get("prompt")) == query and item["should_trigger"] is want
+                and item.get("skill") == first.get("skill") and item.get("skill_name") == first.get("skill_name")
+                and type(item.get("triggered")) is bool and "outcomes" not in item for _, item in group),
+                "duplicate or conflicting request")
+        if repeats is not None:
+            _replay_check(type(repeats) is int and 0 < repeats <= 1000000, "invalid runs_per_query")
+            if type(first.get("triggered")) is bool and "outcomes" not in first:
+                _replay_check(len(group) == repeats, "incomplete repeated request")
+        counts = []
+        for _, item in group:
+            if (any(item.get(k) for k in ("error", "problem", "errors", "execution_errors", "errored_runs",
+                                          "error_messages", "timed_out", "mock", "invalid", "simulated", "dry_run"))
+                    or item.get("complete", True) is not True or item.get("valid", True) is not True
+                    or str(item.get("status", "")).lower() in ("error", "timeout", "mock", "invalid", "incomplete")
+                    or str(item.get("mode", "")).lower() in ("mock", "simulated", "synthetic", "dry-run")
+                    or any(k in item and (type(item[k]) is not int or item[k] != 0) for k in ("exit", "exit_code"))):
+                break
+            observed = _replay_observations(item, notes)
+            if observed is None:
+                if "calls" in item:
+                    break
+                counts.append((0, 0))
+                continue
+            hits, runs = observed
+            if any(k in item and (type(item[k]) is not int or item[k] != runs)
+                   for k in ("valid_runs", "completed_runs", "runs_required", "runs", "run_count")):
+                break
+            if repeats is not None and len(group) == 1 and runs != repeats:
+                break
+            if "trigger_rate" in item:
+                _replay_rate(item["trigger_rate"], hits, runs, notes)
+            if "rate" in item and "calls" not in item:
+                _replay_rate(item["rate"], hits, runs, notes)
+            if runs == 1 and "calls" not in item:
+                for k in ("pass", "passed", "match"):
+                    _replay_check(k not in item or item[k] is (bool(hits) == want), "conflicting single-run outcome")
+            counts.append((hits, runs))
+        if len(counts) != len(group):
+            excluded += len(group)
+            continue
+        hits, runs = map(sum, zip(*counts))
+        wrong = (runs - hits if want else hits) if runs else None
+        row = i if len(group) == 1 else ",".join(str(n) for n, _ in group)
+        rows.append(dict(row=row, query=query, want=want, wrong=wrong, runs=runs or None))
     _replay_check(rows, "no usable requests in a neutral context")
-    if len(rows) != len(groups[0]):
-        notes.append(f"excluded {len(groups[0]) - len(rows)} context-dependent or errored rows")
+    if excluded:
+        notes.append(f"excluded {excluded} context-dependent or errored rows")
     return rows
 
 
@@ -6797,6 +6947,13 @@ def _replay_failures(text):
     return entries, gaps
 
 
+def _replay_protected(text):
+    return re.search(r"\b(approv\w*|authori[sz]\w*|permission\w*|forbidden|must|safety|consent|private|secret|"
+                     r"required|require[sd]?|prohibited|credential\w*|unless|explicitly|mandatory|restricted)\b|"
+                     r"\bnever (?:use|load|run|call|send|share|write|publish|push|delete|access|allow)\b|"
+                     r"授权|批准|同意|禁止|隐私|凭据|必须|不得|权限", text, re.I)
+
+
 def _replay_sentence(description, target):
     # Only nominate a routing cue. Keep the definition and any action constraints in both arms.
     positive = r"(?:use|load|activate|triggers?|invoke)\b.*?\b(?:when|whenever|for|if|on|to)\b"
@@ -6804,8 +6961,7 @@ def _replay_sentence(description, target):
     cues = []
     for match in re.finditer(r"(?:^|(?<=[.!?]) )(.+?(?:[.!?](?= |$)|$))", description):
         sentence = match[1]
-        if (re.search(r"\b(approval|authori[sz]\w*|permission\w*|forbidden|must|safety|consent|private|secret)\b"
-                      r"|\bnever (?:use|load|run|call|send|share|write|publish|push|delete|access|allow)\b", sentence, re.I)
+        if (_replay_protected(sentence)
                 or len(description) - len(sentence) < 20 or description.count(sentence) != 1):
             continue
         # An example can attract an unrelated request that starts with the very same phrase.
@@ -6839,34 +6995,187 @@ def _replay_select(rows, description):
     return batch + [target], cue
 
 
-def _replay_sources(root):
-    """Bound the scan. Skip linked files, secret names and project exclusions before reading content."""
+def _replay_inventory(root, only=None):
+    """Resolve paths through the same bounded project walk, including host-selected files."""
     _replay_check(root.is_dir(), "project not found")
     cfg = config_path(root, "impact.json")
+    _replay_check(not cfg.parent.is_symlink(), "linked scan config directory")
     if cfg.exists() or cfg.is_symlink():
         settings = _replay_json(_replay_read(cfg))
         _replay_check(isinstance(settings, dict) and isinstance(settings.get("scan", {}), dict), "invalid scan config")
         skip = settings.get("scan", {}).get("skip", [])
-        _replay_check(isinstance(skip, list) and all(isinstance(s, str) for s in skip), "invalid scan exclusions")
+        _replay_check(isinstance(skip, list) and all(isinstance(s, str) and s.strip() for s in skip)
+                      and scan_skips(root) == skip, "invalid scan exclusions")
 
-    skills, reports, gaps, entries = {}, [], [], {}
-    fingerprints = {}
     total = 0
     for i, rel in enumerate(walk_files(root, limit=50001)):
         _replay_check(i < 50000, "scan limit reached, narrow --target")
         path = Path(rel)
+        if only is not None and rel not in only:
+            continue
         is_report = path.suffix == ".json" and (
-            "trigger" in path.name or path.name.startswith(("trig-", "baseline-"))
+            only is not None or re.search(r"trigger|activation|^trig-|^baseline-", path.name, re.I)
             or path.stem in ("results", "baseline", "evals") and "eval" in rel
             or "evals" in path.parts and ("trigger" in rel or path.parent.name in ("baselines", "results")))
         if not (path.name == "SKILL.md" or rel == "FAILURES.md" or is_report):
             continue
         if (SECRET_PATH_RX.search(rel) or any(SECRET_NAME_RE.search(part) for part in path.parts)
                 or not rel.isprintable() or redact(rel) != rel):
-            gaps.append("skipped a sensitive path")
+            yield None
             continue
         total += 1
         _replay_check(total <= 200, "too many input files, narrow --target")
+        yield rel
+
+
+def _replay_baseline(rows):
+    """Make a small check of today's decisions. This does not create a failure record."""
+    _replay_check(not any(r["wrong"] for r in rows), "observed mistakes belong in a replay")
+    other = next((r for r in rows if r["want"] != rows[0]["want"]), None)
+    _replay_check(other, "missing opposite control")
+    batch = rows[:_REPLAY_LIMIT]
+    if other not in batch:
+        batch[-1] = other
+    return batch
+
+
+def _replay_record(data, keys, item, target):
+    """Link a label to an existing load fraction by exact ID or one unabridged quotation."""
+    _replay_check(target["runs"] is None and isinstance(keys, list) and 0 < len(keys) <= 12,
+                  "need a label without observations and a record key path")
+    for key in keys:
+        _replay_header(data)
+        _replay_check(isinstance(data, dict) and isinstance(key, str) and key in data, "missing record key")
+        data = data[key]
+    _replay_check(any(re.search(r"(?:^|[_-])(?:loads?|triggers?)(?:[_-]|$)", key, re.I) for key in keys[:-1]),
+                  "need a load or trigger count record")
+    _replay_check(isinstance(data, str), "expected recorded loads/runs")
+    fraction = r"(\d{1,7})/(\d{1,7})"
+    if item.get("id") and keys[-1] == item["id"]:
+        match = re.fullmatch(fraction, data)
+    else:
+        query = target["query"]
+        _replay_check(data.count(query) == 1, "need exactly one full request in the record")
+        match = re.search(r"""(['"])""" + re.escape(query) + r"\1\s+(\d{1,7})/(\d{1,7})(?![\w/]|[.]\d)", data)
+    _replay_check(match, "cannot tie a recorded load fraction to this request")
+    hits, runs = map(int, match.groups()[-2:])
+    _replay_check(0 <= hits <= runs <= 1000000 and runs, "invalid recorded counts")
+    target.update(wrong=runs - hits if target["want"] else hits, runs=runs)
+
+
+def _replay_case(root, spec, baseline):
+    """The host identifies evidence. The CLI reads the questions, labels and observations itself."""
+    fields = {"skill", "source", "rows", "cue", "context", "record", "iteration"}
+    _replay_check(isinstance(spec, dict) and set(spec) <= fields,
+                  "expected a case with project paths and row references")
+    skill, source, picks = (spec.get(k) for k in ("skill", "source", "rows"))
+    _replay_check(isinstance(skill, str) and Path(skill).name == "SKILL.md"
+                  and isinstance(picks, list) and 2 <= len(picks) <= _REPLAY_LIMIT, "need a SKILL.md and 2-8 rows")
+    selected, refs = defaultdict(set), []
+    for pick in picks:
+        if type(pick) is int:
+            pick = dict(row=pick)
+        _replay_check(isinstance(pick, dict) and set(pick) <= {"source", "row"}
+                      and type(pick.get("row")) is int and 1 <= pick["row"] <= 500, "expected 1-based row numbers")
+        path = pick.get("source", source)
+        _replay_check(isinstance(path, str) and path.endswith(".json"), "expected a project JSON report")
+        refs.append((path, pick["row"]))
+        selected[path].add(pick["row"])
+    _replay_check(source in selected if isinstance(source, str) else False, "select rows from the source")
+    paths = set(selected) | {skill}
+    record = spec.get("record")
+    if "record" in spec:
+        _replay_check(isinstance(record, dict) and set(record) == {"source", "keys"}
+                      and isinstance(record["source"], str) and record["source"].endswith(".json"), "invalid record")
+        paths.add(record["source"])
+    _replay_check(set(_replay_inventory(root, paths)) == paths, "case file missing, excluded or unsafe")
+    raw = {p: _replay_read(root / p) for p in sorted(paths)}
+    name, description = _replay_skill(raw[skill])
+    files = {p: _replay_json(t) for p, t in raw.items() if p != skill}
+    if "iteration" in spec:
+        outer, n = files[source], spec["iteration"]
+        _replay_header(outer)
+        history = outer.get("history") if isinstance(outer, dict) else None
+        _replay_check(type(n) is int and n > 0 and isinstance(history, list)
+                      and all(isinstance(g, dict) and type(g.get("iteration")) is int for g in history)
+                      and all(outer.get(k, name) == name for k in ("skill", "skill_name")),
+                      "need a numbered history for this skill")
+        matches = [g for g in history if g["iteration"] == n]
+        _replay_check(len(matches) == 1 and matches[0].get("description") == description,
+                      "choose one iteration matching the current description")
+        files[source] = matches[0]
+    notes, lookup = [], {}
+    for path, data in files.items():
+        if isinstance(data, dict):
+            _replay_check(all(data.get(k, name) == name for k in ("skill", "skill_name")), "different skill in report")
+        if path not in selected:
+            continue
+        for row in _replay_rows(data, notes, selected[path], name):
+            lookup[path, int(str(row["row"]).split(",")[0])] = row
+    _replay_check(all(ref in lookup for ref in refs), "selected row missing, incomplete or not first in its group")
+    rows = [dict(lookup[ref]) for ref in refs]
+    _replay_check(len({" ".join(r["query"].casefold().split()) for r in rows}) == len(rows),
+                  "duplicate or conflicting request")
+    _replay_check(len({r["want"] for r in rows}) == 2, "missing opposite control")
+    target = rows[-1]
+    if len(selected) > 1:
+        wanted = {" ".join(r["query"].casefold().split()): r["want"] for r in rows}
+        for path in selected:
+            for item in _replay_items(files[path]):
+                if _replay_needs_context(item) or any(item.get(k, name) != name for k in ("skill", "skill_name")):
+                    continue
+                q = item.get("query", item.get("prompt"))
+                key = " ".join(q.casefold().split())
+                _replay_check(key not in wanted or wanted[key] is item["should_trigger"], "conflicting source labels")
+    if record:
+        path, number = refs[-1]
+        items = _replay_items(files[path])
+        item = items[number - 1]
+        _replay_check(not item.get("id") or sum(i.get("id") == item["id"] for i in items) == 1,
+                      "duplicate request ID")
+        _replay_record(files[record["source"]], record["keys"], item, target)
+    summary = dict(name=name, source=source, skill=skill, batch=len(rows), match="host-selected sources",
+                   inputs={p: _replay_digest(t) for p, t in raw.items()}, selection=_replay_digest(spec),
+                   references=[dict(source=p, row=r["row"]) for (p, _), r in zip(refs, rows)])
+    if "context" in spec:
+        summary["context"] = _replay_query(spec["context"])
+    if baseline:
+        _replay_check("cue" not in spec and not record, "baseline does not remove text or use historical errors")
+        _replay_baseline(rows)
+        summary.update(baseline=True)
+    else:
+        _replay_check(target["wrong"], "last case row must have an observed mistake")
+        cue = spec.get("cue")
+        _replay_check(isinstance(cue, str) and len(cue.strip()) >= 3 and description.count(cue) == 1
+                      and len(description) - len(cue) >= 20 and not _replay_protected(cue),
+                      "need one exact, separate cue without permissions or required conditions")
+        left, right = description.split(cue)
+        _replay_check(not (left and left[-1].isalnum() and cue[0].isalnum()
+                           or right and right[0].isalnum() and cue[-1].isalnum()
+                           or re.search(r"\b(?:not|never|no|only|without|don't|always)\b", cue, re.I)
+                           or re.fullmatch(r"\W*(?:avoid|skip)\W*", cue, re.I)),
+                      "select a complete routing example")
+        _replay_check_loads(rows)
+        summary.update(row=target["row"], sentence=cue, wrong=target["wrong"], runs=target["runs"])
+    return [(summary, description, rows)], notes
+
+
+def _replay_check_loads(rows):
+    positives = [r for r in rows if r["want"] and r["runs"]]
+    if len(positives) >= 2 and all(r["wrong"] == r["runs"] for r in positives) and not any(
+            r["wrong"] for r in rows if not r["want"]):
+        raise GovernanceError("no loads recorded. Check the collector and skill installation first")
+
+
+def _replay_sources(root, baseline=False):
+    skills, reports, gaps, entries = {}, [], [], {}
+    fingerprints = {}
+    for rel in _replay_inventory(root):
+        if rel is None:
+            gaps.append("skipped a sensitive path")
+            continue
+        path = Path(rel)
+        is_report = path.suffix == ".json"
         try:
             raw = _replay_read(root / rel)
             fingerprints[rel] = _replay_digest(raw)
@@ -6874,15 +7183,25 @@ def _replay_sources(root):
                 entries, notes = _replay_failures(raw)
                 gaps.extend(notes)
             elif is_report:
-                if '"should_trigger"' not in raw and "trigger" not in path.name:
+                if '"should_trigger"' not in raw:
+                    gaps.append(rel + " no row labels here. Look for a nearby query set or recorded counts.")
                     continue
                 data = _replay_json(raw)
                 notes = []
                 rows = _replay_rows(data, notes)
                 gaps.extend(rel + " " + note for note in notes)
                 name = data.get("skill_name", data.get("skill")) if isinstance(data, dict) else None
-                _replay_check(name is None or isinstance(name, str) and name.strip(), "invalid skill identity")
+                names = [v[k] for v in [data] + _replay_items(data) if isinstance(v, dict)
+                         for k in ("skill", "skill_name") if k in v]
+                if names:
+                    name = names[0]
+                    _replay_check(isinstance(name, str) and name.strip() and all(x == name for x in names),
+                                  "mixed or invalid skill names. Use --case for a single skill")
                 recorded = data.get("description") if isinstance(data, dict) else None
+                if isinstance(data, dict) and isinstance(data.get("meta"), dict):
+                    candidate = data["meta"].get("candidate")
+                    if isinstance(candidate, dict) and not recorded:
+                        recorded = candidate.get("description")
                 reports.append((rel, name, rows, recorded))
             else:
                 skills[rel] = _replay_skill(raw)
@@ -6900,10 +7219,15 @@ def _replay_sources(root):
         if near:
             near = [max(near, key=len)]
         else:
+            if name is None and rel != "FAILURES.md" and not recorded:
+                name = Path(rel).parent.name
             near = [p for p in skills if skills[p][0] == name]
             if not near and recorded:
                 # Some reports use the project name. Require an exact, unique description match.
                 near = [p for p in skills if skills[p][1] == recorded]
+        if len(near) > 1 and name and all(skills[p][0] == name for p in near) and len({fingerprints[p] for p in near}) == 1:
+            gaps.append(rel + " identical skill copies. Check which one your host loads.")
+            near = [min(near, key=lambda p: (len(p), p))]
         if len(near) != 1 or (name and name != skills[near[0]][0] and (
                 recorded != skills[near[0]][1] or sum(d == recorded for _, d in skills.values()) != 1)):
             gaps.append(rel + " missing or ambiguous matching SKILL.md")
@@ -6923,9 +7247,22 @@ def _replay_sources(root):
                 continue
             rows = incident + [r for r in rows if r not in same]
         try:
+            if baseline:
+                batch = _replay_baseline(rows)
+                candidates.append((dict(source=rel, skill=path, name=skill, baseline=True, batch=len(batch),
+                                        inputs=[fingerprints[rel], fingerprints[path]]), description, batch))
+                continue
+            _replay_check_loads(rows)
             batch, sentence = _replay_select(rows, description)
         except GovernanceError as exc:
-            gaps.append(rel + " " + str(exc))
+            reason = str(exc)
+            if reason in ("no recorded mistakes", "labels only, no recorded mistake"):
+                reason += ". Try --baseline" if len({r["want"] for r in rows}) == 2 else ". Find an opposite label"
+            elif reason == "no separate routing cue":
+                reason += ". Review a short example with --case"
+            elif reason == "missing opposite control":
+                reason += ". Look for a labeled opposite request for this skill"
+            gaps.append(rel + " " + reason)
             continue
         target = batch[-1]
         summary = dict(source=rel, skill=path, name=skill, sentence=sentence, row=target["row"],
@@ -6946,20 +7283,24 @@ def _replay_digest(data):
 
 def _replay_jobs(candidate, nonce, probe):
     summary, text, batch = candidate
-    cue = summary["sentence"]
-    before, after = text.split(cue)
-    short = (before + after.lstrip()).strip()
-    versions = {"kept": text, "omitted": short}
-    if probe:
-        versions["name_only"] = ""
+    versions = {"kept": text}
+    sizes = [("batch", batch)]
+    if not summary.get("baseline"):
+        before, after = text.split(summary["sentence"])
+        versions["omitted"] = (before + after.lstrip()).strip()
+        sizes.insert(0, ("single", batch[-1:]))
+        if probe:
+            versions["name_only"] = ""
     receipt = _replay_digest(["replay-1", nonce, probe, candidate, _REPLAY_TASK])
     jobs, key = [], {}
     for arm, description in versions.items():
-        for size, rows in [("single", batch[-1:]), ("batch", batch)]:
+        for size, rows in sizes:
             for repeat in range(2):
                 ticket = _replay_digest([receipt, arm, size, repeat])[:20]
                 jobs.append(dict(id=ticket, task=_REPLAY_TASK, skill=summary["name"], description=description,
                                  requests=[r["query"] for r in rows]))
+                if "context" in summary:
+                    jobs[-1]["context"] = summary["context"]
                 key[ticket] = (arm, size, [r["want"] for r in rows])
     return dict(nonce=nonce, receipt=receipt, jobs=sorted(jobs, key=lambda j: j["id"])), key
 
@@ -6986,6 +7327,17 @@ def _replay_score(candidate, answers, probe):
                       and all(type(x) is bool for x in picks), "need one boolean for every decision")
         scores[arm][size].append([a == b for a, b in zip(picks, expected)])
 
+    refs = candidate[0].get("references", [])
+    if candidate[0].get("baseline"):
+        checks = [dict(row=row["row"], correct=sum(pair)) for row, pair in zip(candidate[2], zip(*scores["kept"]["batch"]))]
+        for check, ref in zip(checks, refs):
+            check["source"] = ref["source"]
+        missed = [row["row"] for row in checks if row["correct"] == 0]
+        unstable = [row["row"] for row in checks if row["correct"] == 1]
+        action = ("Check the label and project context for each miss or split decision." if missed or unstable
+                  else "No misses in this sample. Keep the current description.")
+        return dict(measurement="current routing only", by_row=checks, receipt=plan["receipt"],
+                    missed=missed, unstable=unstable, action=action)
     totals, patterns = {}, {}
     for arm, tests in scores.items():
         batch = tests["batch"]
@@ -7005,12 +7357,22 @@ def _replay_score(candidate, answers, probe):
     elif 0 in kept:
         verdict, action = "missed_in_both", "Check the skill boundary and the expected decisions. Neither version passed."
     else:
-        verdict, action = "no_loss_seen", "Review this sentence only. Restore it if a matching request regresses."
+        verdict, action = "no_loss_seen", "Review this cue only. Restore it if a matching request regresses."
     rows = candidate[2]
     checks = [dict(case="single" if i == 0 else "batch", row=row["row"],
                    correct={arm: values[i] for arm, values in patterns.items()})
               for i, row in enumerate([rows[-1]] + rows)]
+    for check, ref in zip(checks, refs[-1:] + refs):
+        check["source"] = ref["source"]
     result = dict(verdict=verdict, action=action, correct=totals, by_row=checks, receipt=plan["receipt"])
+    if kept[0] == omitted[0] == 2 and kept[-1] == omitted[-1] == 0:
+        result["batch_only_miss"] = True
+        if verdict == "missed_in_both":
+            result["action"] = "Both versions passed alone and missed in the batch. Check the other requests and order."
+    # A stable loss still matters when a different decision varied between repeats.
+    for check, a, b in zip(checks, kept, omitted):
+        check["change"] = ("unstable" if 1 in (a, b) else "loss" if a > b else "gain" if a < b
+                           else "both_correct" if a else "both_missed")
     if probe:
         bare = patterns["name_only"]
         result["name_only"] = ("inconclusive" if 1 in bare else "all_correct" if min(bare) == 2
@@ -7022,37 +7384,58 @@ def _replay_score(candidate, answers, probe):
 
 
 def cmd_replay(args):
-    candidates, gaps = _replay_sources(Path(args.target).resolve())
+    root = Path(args.target).resolve()
+    _replay_check(not (args.baseline and args.probe), "a baseline only tests the current description")
+    incoming = {}
+    if args.case or args.score:
+        text = sys.stdin.read(MAX_FILE_BYTES + 1)
+        _replay_check(len(text) <= MAX_FILE_BYTES, "input too large")
+        incoming = _replay_json(text)
+        _replay_check(isinstance(incoming, dict), "expected a JSON object")
+    if args.case:
+        _replay_check(not (args.source or args.skill), "use the source and skill in the case")
+        candidates, gaps = _replay_case(root, incoming.get("case"), args.baseline)
+    else:
+        _replay_check("case" not in incoming, "include --case when scoring a selection")
+        candidates, gaps = _replay_sources(root, args.baseline)
+    gaps = list(dict.fromkeys(gaps))
     if args.source:
         candidates = [c for c in candidates if c[0]["source"] == args.source]
     if args.skill:
         candidates = [c for c in candidates if c[0]["name"] == args.skill]
     report = dict(candidates=[c[0] for c in candidates], gaps=gaps, scope="routing decisions only")
     if args.prepare or args.score:
-        _replay_check(len(candidates) == 1, "run replay first, then select one eligible report with --source and --skill")
+        _replay_check(len(candidates) == 1, "select a report with --source and --skill, or use --case for specific rows")
         candidate = candidates[0]
         if args.score:
-            text = sys.stdin.read(MAX_FILE_BYTES + 1)
-            _replay_check(len(text) <= MAX_FILE_BYTES, "answer file too large")
-            report.update(_replay_score(candidate, _replay_json(text), args.probe))
+            report.update(_replay_score(candidate, incoming, args.probe))
         else:
             plan, _ = _replay_jobs(candidate, os.urandom(16).hex(), args.probe)
             report.update(plan)
-            report["instructions"] = ("Review the cue and requests locally. Stop for sensitive data, permissions "
-                                      "or required facts. Send only one job per fresh, tool-free context with the "
-                                      "same model and settings. Add a unique session field to each reply. Score "
-                                      "once with nonce, receipt and answers. Do not edit the project.")
+            report["instructions"] = ("Review requests and any proposed omission locally. Stop for sensitive data, "
+                                      "permissions or required facts. Send only one job per fresh, tool-free context "
+                                      "with the same model and settings. Add a unique session field to each reply. "
+                                      "Score with nonce, receipt and answers. Include the same case if supplied. "
+                                      "Do not edit the project.")
         print(json.dumps(report, ensure_ascii=False))
         return 0
 
-    lines = [f"{s['source']} {s.get('failure', s['row'])} -> {s['skill']} ({s['name']})\n"
-             f"  {s['wrong']}/{s['runs']} wrong in the record ({s['match']}). Review one sentence: {s['sentence']}"
-             for s in report["candidates"]]
+    lines = []
+    for entry in report["candidates"]:
+        lines.append(f"{entry['source']} -> {entry['skill']} ({entry['name']})")
+        if args.baseline:
+            lines.append(f"  Current description only, {entry['batch']} requests. No wording comparison.")
+        else:
+            lines.append(f"  {entry.get('failure', entry['row'])}, {entry['wrong']}/{entry['runs']} wrong in the "
+                         f"record ({entry['match']}). Review the cue: {entry['sentence']}")
     lines.extend("Skipped: " + gap for gap in gaps)
     if candidates:
-        lines.append("Review the cue before --prepare. A fresh context is required for each job.")
+        lines.append("Review the inputs before --prepare. A fresh context is required for each job.")
     else:
-        lines.append("No eligible replay. Look for an original request, a recorded routing error and an opposite case.")
+        if args.baseline:
+            lines.append("No eligible baseline. Look for both positive and negative labels without recorded mistakes.")
+        else:
+            lines.append("No eligible replay. Check related reports with --case or try --baseline for labels alone.")
     _emit(report, args.json, lines)
     return 0
 
@@ -7068,7 +7451,7 @@ every command takes --help, which ends with an example you can copy."""
 HELP_EXAMPLES = {
     "replay": f"{_RUN} replay --json",
     "init": f"{_RUN} --target . init",
-    "impact": f"{_RUN} impact --event rename --terms old-name --record   (prefer: route ... --terms old-plan --record)",
+    "impact": f"{_RUN} impact --event file_move --terms old-name --record   (prefer: route ... --terms old-plan --record)",
     "verify": f"{_RUN} verify",
     "premise": f"{_RUN} premise",
     "contradict": f"{_RUN} contradict list",
@@ -7113,11 +7496,18 @@ def build_parser():
     p.add_argument("--version", action="version", version=VERSION)
     sub = p.add_subparsers(dest="command", required=True)
     sub.add_parser("init", help="create .memory config and copy this CLI without overwriting")
-    replay = sub.add_parser("replay", help="review one skill routing cue against recorded mistakes without edits")
+    replay = sub.add_parser(
+        "replay", help="review skill routing from local records without edits",
+        description="Find recorded mistakes, or use --baseline for labeled requests. The host runs the blind jobs. "
+                    "For --case, provide a JSON object with a case field containing skill (SKILL.md path), source "
+                    "(JSON path), rows (2-8 one-based row numbers, target last) and cue (exact text to omit). "
+                    "Omit cue for --baseline. Pass the same case back with the answers for --score.")
     replay.add_argument("--json", action="store_true", help="list eligible reports and gaps as JSON")
     replay.add_argument("--source", help="select a listed project-relative report path")
     replay.add_argument("--skill", help="select a listed skill name")
     replay.add_argument("--probe", action="store_true", help="also test the name alone, use for both prepare and score")
+    replay.add_argument("--case", action="store_true", help="read host-selected local row references and a cue on stdin")
+    replay.add_argument("--baseline", action="store_true", help="check labeled requests with no recorded mistake")
     mode = replay.add_mutually_exclusive_group()
     mode.add_argument("--prepare", action="store_true", help="print a local JSON plan with blind jobs for your agent")
     mode.add_argument("--score", action="store_true", help="read the agent's JSON replies on stdin and compare them")

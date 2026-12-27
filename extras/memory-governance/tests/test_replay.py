@@ -269,6 +269,314 @@ class ReplayTests(unittest.TestCase):
         self.assertIn(CONTROL, largest)
         self.assertEqual(largest[-1], TARGET)
 
+    def spec(self, **kwargs):
+        case = {"source": self.report.relative_to(self.root).as_posix(),
+                "skill": self.skill.relative_to(self.root).as_posix(), "rows": [2, 1], "cue": CUE}
+        case.update(kwargs)
+        return case
+
+    def prepare(self, spec, *options, status=0):
+        return self.call("--case", "--prepare", *options, incoming=json.dumps({"case": spec}), status=status)
+
+    def replies(self, plan, **fields):
+        replies = [dict(id=j["id"], session=str(i), choices=[q == TARGET for q in j["requests"]])
+                   for i, j in enumerate(plan["jobs"])]
+        return dict(nonce=plan["nonce"], receipt=plan["receipt"], answers=replies, **fields)
+
+    def test_case_can_select_one_phrase_and_share_the_same_context(self):
+        before = self.snapshot()
+        spec = self.spec(cue="for requests ", context="This project contains transcripts and a slide deck.")
+        plan = self.prepare(spec)
+        self.assertEqual(len(plan["jobs"]), 8)
+        self.assertEqual({j["description"] for j in plan["jobs"]}, {DESCRIPTION, DESCRIPTION.replace(spec["cue"], "")})
+        for job in plan["jobs"]:
+            self.assertEqual(job["context"], spec["context"])
+            self.assertEqual(set(job), {"id", "task", "skill", "description", "context", "requests"})
+        data = self.replies(plan, case=spec)
+        result = self.call("--case", "--score", incoming=json.dumps(data))
+        self.assertEqual(result["verdict"], "no_loss_seen")
+        self.assertEqual(result["by_row"][0]["source"], spec["source"])
+        self.assertEqual(self.snapshot(), before)
+        self.call("--score", incoming=json.dumps(data), status=2)
+        for patch in [dict(cue=CUE), dict(context="A different project.")]:
+            self.call("--case", "--score", incoming=json.dumps(dict(data, case=dict(spec, **patch))), status=2)
+
+    def test_case_selection_never_supplies_answers(self):
+        for patch in [dict(rows=[1, 2]), dict(rows=[2, True]), dict(rows=[1, 1]), dict(rows=[1, 3]),
+                      dict(rows=[1] * 9), dict(rows=[0, 1]), dict(rows=[-1, 1]), dict(rows=[1]),
+                      dict(rows=[2, dict(row=1, should_trigger=True)]), dict(cue=""), dict(cue="absent"),
+                      dict(context="expected_answer: true"), dict(context="Label = false"), dict(record=None),
+                      dict(context="someone@example.org"), dict(wrong=1), dict(skill=[]), dict(source=None)]:
+            with self.subTest(patch=patch):
+                self.prepare(self.spec(**patch), status=2)
+        self.prepare(self.spec(), "--skill", "subtitle-check", status=2)
+        self.prepare(self.spec(), "--source", self.spec()["source"], status=2)
+
+    def test_case_must_respect_the_scan_boundary(self):
+        for name in ("../outside.json", self.report.as_posix(), "private-key.json", "SKILL.md"):
+            self.prepare(self.spec(source=name), status=2)
+        (self.root / ".memory").mkdir()
+        config = self.root / ".memory/impact.json"
+        config.write_text('{"scan":{"skip":["skills/"]}}', encoding="utf-8")
+        self.prepare(self.spec(), status=2)
+        for bad in (b"\xff", b'{"scan":{"skip":true}}', b"null", b'{"key":NaN}'):
+            config.write_bytes(bad)
+            self.prepare(self.spec(), status=2)
+        config.unlink()
+        self.report.write_bytes(b"\xff")
+        self.prepare(self.spec(), status=2)
+
+    @unittest.skipIf(os.name == "nt", "symlinks can require extra privileges")
+    def test_case_uses_the_same_link_checks(self):
+        for path in (self.report, self.skill):
+            other = path.with_suffix(".save")
+            path.rename(other)
+            for link in [path.symlink_to, lambda x: os.link(x, path)]:
+                link(other)
+                self.prepare(self.spec(), status=2)
+                path.unlink()
+            other.rename(path)
+        (self.root / ".memory").symlink_to(self.skill.parent)
+        self.prepare(self.spec(), status=2)
+
+    def test_case_rejects_permission_fragments_and_negations(self):
+        self.skill.write_text(HEADER.replace(CUE, "Only when authorized, do not publish without approval."), encoding="utf-8")
+        for cue in ("Only when ", "authorized", "uthorize", "do not ", "not", "without", "approval."):
+            with self.subTest(cue=cue):
+                self.prepare(self.spec(cue=cue), status=2)
+
+    def test_second_source_can_supply_a_control_and_is_bound_to_the_receipt(self):
+        control = self.root / "controls.json"
+        control.write_text(json.dumps([dict(query=CONTROL, should_trigger=False)]), encoding="utf-8")
+        self.save([REPORT["results"][0]])
+        spec = self.spec(rows=[dict(source=control.name, row=1), 1])
+        plan = self.prepare(spec)
+        data = self.replies(plan, case=spec)
+        scored = self.call("--case", "--score", incoming=json.dumps(data))
+        self.assertEqual([r["source"] for r in scored["by_row"]], [spec["source"], control.name, spec["source"]])
+        control.write_bytes(control.read_bytes() + b"\n")
+        self.call("--case", "--score", incoming=json.dumps(data), status=2)
+        control.write_text(json.dumps([REPORT["results"][1], dict(query=TARGET, should_trigger=False)]), encoding="utf-8")
+        self.assertIn("conflicting", self.prepare(spec, status=2))
+
+    def test_explicit_skill_selection_can_use_a_shared_query_file(self):
+        self.save([dict(x, skill="subtitle-check") for x in REPORT["results"]] +
+                  [dict(query=CONTROL, should_trigger=True, skill="slide-check")])
+        self.assertFalse(self.call("--json")["candidates"])
+        self.prepare(self.spec())
+        self.prepare(self.spec(rows=[3, 1]), status=2)
+        for field in ("skill_name", "skill"):
+            self.save(dict(REPORT, **{field: "slide-check"}))
+            self.prepare(self.spec(), status=2)
+            self.save([dict(x, **{field: "slide-check"}) for x in REPORT["results"]])
+            self.prepare(self.spec(), status=2)
+
+    def test_link_an_existing_load_fraction_by_id_or_exact_quote(self):
+        path = self.root / "counts.json"
+        labels = [dict(id="ask", query=TARGET, should_trigger=True), dict(query=CONTROL, should_trigger=False)]
+        self.save(labels)
+        for key, record in [("ask", "1/3"), ("note", "Earlier: '" + TARGET + "' 1/3.")]:
+            path.write_text(json.dumps({"per_query_triggers": {key: record}}), encoding="utf-8")
+            spec = self.spec(record=dict(source=path.name, keys=["per_query_triggers", key]))
+            plan = self.prepare(spec)
+            self.assertEqual(plan["candidates"][0]["wrong"], 2)
+            self.assertEqual(plan["candidates"][0]["runs"], 3)
+            self.assertNotIn("Earlier", json.dumps(plan["jobs"]))
+            path.write_bytes(path.read_bytes() + b"\n")
+            self.call("--case", "--score", incoming=json.dumps(self.replies(plan, case=spec)), status=2)
+        self.save(labels + [dict(id="ask", query="Other", should_trigger=True)])
+        self.prepare(spec, status=2)
+
+    def test_ambiguous_fractions_or_failed_records_are_not_mistakes(self):
+        path = self.root / "counts.json"
+        self.save([dict(id="ask", query=TARGET, should_trigger=True), dict(query=CONTROL, should_trigger=False)])
+        note = '"' + TARGET + '" 1/3'
+        for record in ("1/3", '"' + TARGET[:-2] + '..." 1/3', note * 2, note + "/5", note + "abc",
+                       note + ".5", note.replace("1/3", "2/1"), note.replace("1/3", "0/0")):
+            path.write_text(json.dumps({"loads": {"note": record}}), encoding="utf-8")
+            self.prepare(self.spec(record=dict(source=path.name, keys=["loads", "note"])), status=2)
+        for field, patch in [("scores", {}), ("loads", dict(mock=True)), ("loads", dict(meta={"invalid": True})),
+                             ("loads", dict(status="failed")), ("loads", dict(skill="other"))]:
+            path.write_text(json.dumps({field: {"ask": "1/3"}, **patch}), encoding="utf-8")
+            self.prepare(self.spec(record=dict(source=path.name, keys=[field, "ask"])), status=2)
+
+    def test_history_uses_one_explicit_iteration_with_the_current_description(self):
+        group = dict(REPORT, iteration=3, description=DESCRIPTION)
+        history = [dict(group, iteration=1, description="Old"), group]
+        self.save(dict(history=history))
+        self.assertIn("iteration", self.call())
+        self.prepare(self.spec(iteration=3))
+        for n in (1, 2, 0, "3", True, None):
+            self.prepare(self.spec(iteration=n), status=2)
+        for data in (dict(history=history * 2), dict(history=history, mock=True),
+                     dict(history=history, skill="other"), dict(history=[dict(group, valid=False)])):
+            self.save(data)
+            self.prepare(self.spec(iteration=3), status=2)
+
+    def test_discovery_accepts_identical_mirrors_only_with_a_matching_name(self):
+        path = self.root / "testing/subtitle-check/trigger-results.json"
+        path.parent.mkdir(parents=True)
+        self.report.rename(path)
+        copy_path = self.root / "another/SKILL.md"
+        copy_path.parent.mkdir()
+        copy_path.write_bytes(self.skill.read_bytes())
+        result = self.call("--json")
+        self.assertEqual(len(result["candidates"]), 1)
+        self.assertIn("identical", str(result["gaps"]))
+        copy_path.write_bytes(copy_path.read_bytes() + b"Different instructions")
+        self.assertFalse(self.call("--json")["candidates"])
+
+    def test_current_baseline_has_two_jobs_and_no_retirement_verdict(self):
+        self.save([dict(query=TARGET, should_trigger=True), dict(query=CONTROL, should_trigger=False)])
+        self.assertIn("--baseline", self.call())
+        plan = self.call("--baseline", "--prepare")
+        self.assertEqual(len(plan["jobs"]), 2)
+        self.assertTrue(all(j["description"] == DESCRIPTION for j in plan["jobs"]))
+        data = self.replies(plan)
+        ok = self.call("--baseline", "--score", incoming=json.dumps(data))
+        self.assertEqual(ok["missed"], [])
+        self.assertNotIn("verdict", ok)
+        self.assertNotIn("sentence", plan["candidates"][0])
+        self.call("--baseline", "--probe", "--prepare", status=2)
+        self.call("--score", incoming=json.dumps(data), status=2)
+        self.prepare(self.spec(), "--baseline", status=2)
+        self.save(REPORT)
+        self.assertFalse(self.call("--baseline", "--json")["candidates"])
+
+    def test_baseline_reports_source_row_numbers_and_split_votes(self):
+        self.save([dict(query="Another request", should_trigger=False), dict(query=TARGET, should_trigger=True),
+                   dict(query=CONTROL, should_trigger=False)])
+        case = self.spec(rows=[3, 2])
+        del case["cue"]
+        plan = self.prepare(case, "--baseline")
+        data = self.replies(plan, case=case)
+        data["answers"][0]["choices"] = [True, False]
+        data["answers"][1]["choices"] = [True, True]
+        result = self.call("--case", "--baseline", "--score", incoming=json.dumps(data))
+        self.assertEqual(result["missed"], [3])
+        self.assertEqual(result["unstable"], [2])
+        self.assertNotIn("verdict", result)
+
+    def test_batch_only_miss_changes_the_diagnosis(self):
+        plan, data = self.trial()
+        for reply in data["answers"]:
+            if len(reply["choices"]) > 1:
+                reply["choices"][-1] = False
+        result = self.call("--score", incoming=json.dumps(data))
+        self.assertEqual(result["verdict"], "missed_in_both")
+        self.assertTrue(result["batch_only_miss"])
+        self.assertIn("order", result["action"])
+        self.assertEqual(result["by_row"][-1]["change"], "both_missed")
+
+
+    def test_failed_calls_never_supply_a_decision(self):
+        calls = [dict(exit=1, triggered=False), dict(exit=0, triggered=True, skillInputs=["subtitle-check"]),
+                 dict(exit=0, error="timeout", triggered=True)]
+        row = dict(query=CONTROL, skill="subtitle-check", should_trigger=False, triggers=2, calls=calls)
+        self.save([row, dict(query=TARGET, should_trigger=True, triggered=True)])
+        plan = self.call("--prepare")
+        self.assertIn("excluded 2 failed calls", str(plan["gaps"]))
+        self.assertEqual((plan["candidates"][0]["wrong"], plan["candidates"][0]["runs"]), (1, 1))
+        for patch in [dict(triggers=1), dict(rate=0.9), dict(calls=calls[::2]), dict(calls=[dict(exit=True)]),
+                      dict(calls=[dict(exit=0, triggered=True, skillInputs=[])], triggers=1)]:
+            self.save([dict(row, **patch), dict(query=TARGET, should_trigger=True, triggered=True)])
+            self.assertFalse(self.call("--json")["candidates"])
+
+    def test_complete_outcomes_bind_to_each_successful_attempt(self):
+        outcomes = [True, False, True]
+        attempts = [[dict(ok=False, exit_code=2), dict(ok=True, exit_code=0, triggered=v)] for v in outcomes]
+        row = dict(query=TARGET, should_trigger=True, triggered=True, outcomes=outcomes,
+                   attempts=attempts, runs_required=3, complete=True)
+        self.save([row, REPORT["results"][1]])
+        claim = self.call("--prepare")["candidates"][0]
+        self.assertEqual((claim["wrong"], claim["runs"]), (1, 3))
+        for patch in [dict(attempts=attempts[1:]), dict(attempts=[attempts[0]] * 3), dict(complete=False),
+                      dict(outcomes=[True, 0, True]), dict(runs_required=4), dict(triggers=2),
+                      dict(attempts=[g * 2 for g in attempts])]:
+            self.save([dict(row, **patch), REPORT["results"][1]])
+            self.prepare(self.spec(), status=2)
+
+    def test_repeated_rows_are_one_request_only_with_a_declared_count(self):
+        rows = [dict(query=TARGET, should_trigger=True, triggered=False),
+                dict(query=CONTROL, should_trigger=False, triggered=False)]
+        repeated = rows + [dict(rows[0], triggered=True), rows[1]]
+        self.save(dict(results=repeated, runs_per_query=2))
+        selected = self.prepare(self.spec())["candidates"][0]
+        self.assertEqual((selected["row"], selected["runs"], selected["wrong"]), ("1,3", 2, 1))
+        self.prepare(self.spec(rows=[2, 3]), status=2)
+        for records in (dict(results=repeated), dict(results=repeated[:-1], runs_per_query=2),
+                        dict(results=repeated, runs_per_query=3),
+                        dict(results=rows + [dict(rows[0], should_trigger=False), rows[1]], runs_per_query=2)):
+            self.save(records)
+            self.prepare(self.spec(), status=2)
+
+    def test_truncated_rate_uses_exact_counts_with_a_notice(self):
+        report = copy.deepcopy(REPORT)
+        report["results"][0]["trigger_rate"] = 0.66
+        self.save(report)
+        plan = self.prepare(self.spec())
+        self.assertIn("truncates", str(plan["gaps"]))
+        self.assertEqual(plan["candidates"][0]["wrong"], 1)
+        for rate in [0.65, 0.68, True, "0.66"]:
+            report["results"][0]["trigger_rate"] = rate
+            self.save(report)
+            self.prepare(self.spec(), status=2)
+        self.save([dict(query=TARGET, should_trigger=True, trigger_rate=0), REPORT["results"][1]])
+        self.prepare(self.spec(), status=2)
+
+    def test_literal_description_and_activation_report_discovery(self):
+        multiline = HEADER.replace(DESCRIPTION, "|-\n  " + DESCRIPTION + "\n  Keep this line intact.")
+        self.skill.write_text(multiline, encoding="utf-8")
+        self.report = self.report.rename(self.report.with_name("activation-rerun.json"))
+        self.assertTrue(self.call("--json")["candidates"])
+        plan = self.prepare(self.spec())
+        self.assertTrue(all(j["description"].endswith("\nKeep this line intact.") for j in plan["jobs"]))
+        self.skill.write_text(multiline.replace("  Keep this", " Keep this"), encoding="utf-8")
+        self.prepare(self.spec(), status=2)
+
+    def test_bad_collector_or_unavailable_fixture_does_not_create_a_replay(self):
+        for patch in (dict(meta={"mode": "simulated"}), dict(mock=True), dict(summary={"valid": False}),
+                      dict(dry_run=True), dict(complete=False)):
+            self.save(dict(REPORT, **patch))
+            self.assertFalse(self.call("--json")["candidates"])
+            self.prepare(self.spec(), status=2)
+        for patch in (dict(status="timeout"), dict(simulated=True), dict(fixture={"file": "data"}),
+                      dict(context="other"), dict(exit_code=1), dict(errors=1), dict(valid_runs=2)):
+            self.save([dict(REPORT["results"][0], **patch), REPORT["results"][1]])
+            self.prepare(self.spec(), status=2)
+            self.assertFalse(self.call("--baseline", "--json")["candidates"])
+
+    def test_multiple_missed_positives_without_a_single_load_need_a_collector_check(self):
+        self.save([dict(query=q, should_trigger=(q != CONTROL), triggered=False)
+                   for q in (TARGET, CONTROL, "Check another transcript")])
+        self.assertIn("collector", self.call())
+        self.assertIn("collector", self.prepare(self.spec(rows=[2, 3, 1]), status=2))
+
+    def test_unrelated_filtered_data_stays_out_of_worker_jobs(self):
+        self.save(REPORT["results"] + [dict(query="someone@example.org", should_trigger=True)])
+        self.assertFalse(self.call("--json")["candidates"])
+        plan = self.prepare(self.spec())
+        self.assertNotIn("someone@", json.dumps(plan))
+        self.prepare(self.spec(rows=[3, 2, 1]), status=2)
+
+
+    def test_incomplete_summary_must_account_for_each_failed_row(self):
+        report = dict(REPORT, summary=dict(complete=False, incomplete_queries=1))
+        self.save(report)
+        self.prepare(self.spec(), status=2)
+        self.save(dict(report, results=report["results"] + [dict(query="Other", should_trigger=False, errors=1)]))
+        self.prepare(self.spec())
+        self.prepare(self.spec(rows=[3, 1]), status=2)
+        self.assertIn("excluded 1", str(self.call("--json")["gaps"]))
+
+    def test_project_exclusions_must_survive_config_parsing(self):
+        config = self.root / ".memory/impact.json"
+        config.parent.mkdir()
+        config.write_bytes(b'\xef\xbb\xbf{"scan":{"skip":["skills/"]}}')
+        self.prepare(self.spec(), status=2)
+        config.write_text('{"scan":{"skip":[""]}}', encoding="utf-8")
+        self.prepare(self.spec(), status=2)
+
 
 if __name__ == "__main__":
     unittest.main()

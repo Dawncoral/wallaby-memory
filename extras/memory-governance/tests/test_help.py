@@ -41,6 +41,10 @@ class HelpTests(unittest.TestCase):
                     except SystemExit as e:
                         self.fail(f"example does not parse: {argv} (exit {e.code})")
 
+    def test_impact_example_uses_an_event_available_after_init(self):
+        for argv in examples(mg.HELP_EXAMPLES["impact"]):
+            self.assertIn(mg.build_parser().parse_args(argv).event, mg.DEFAULT_IMPACT["events"])
+
     def test_groups_name_every_command_once(self):
         listed = [w.strip(",") for line in mg.HELP_GROUPS.splitlines()[1:4] for w in line.split()[1:] if w[0].isalpha()]
         listed = [w for w in listed if w not in ("of", "older", "form", "route", "then") or w == "route"]

@@ -128,7 +128,7 @@ cd /path/to/your-project
 python3 scripts/memory_governance.py doctor
 ```
 
-技能说明里的某句话还能不能删？可以让 agent [复测一次过去的误触发或漏触发](extras/memory-governance/README.md#does-a-skill-still-need-this-sentence)。可选命令 `replay` 从已有记录挑题，agent 在独立上下文里对比保留和去掉这句话的结果，告诉你哪些请求的判断变了。
+技能说明里的例子还能删吗？用这个仓库里的脚本，让 agent [复测一次过去的误触发或漏触发](extras/memory-governance/README.md#does-a-skill-still-need-this-sentence)，对比保留和去掉例子后的判断。项目只有标好答案的题目、没有失败记录时，`replay --baseline` 可以先检查现在还会错在哪些题上。
 
 不能抓 URL？直接打开 [PROMPT.zh-CN.md](PROMPT.zh-CN.md) 复制对应段落粘贴——纯文本。
 

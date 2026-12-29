@@ -888,9 +888,9 @@ def document_checks():
         # Exercise one signal in isolation even when a developer runs the tests inside an agent.
         import runpy
         markers = runpy.run_path(SERVER)["AGENT_ENV_NAMES"]
-        env = {k: v for k, v in os.environ.items() if k not in markers and
+        env = {k: v for k, v in os.environ.items() if k not in markers and k != "GEMINI_WORKSPACE_DIR" and
                not k.endswith(("_AI_SHELL_ID", "_AGENT_NAME", "_SESSION_ID", "_CONVERSATION_ID"))}
-        env.update(AI_AGENT="one-shot", WALLABY_MEMORY_ACTOR="")
+        env.update(AI_AGENT="one-shot", WALLABY_MEMORY_ACTOR="", WALLABY_MEMORY_PROCESS_DETECTION="0")
         run = [sys.executable, SERVER, "--root", root, "--call"]
         info = json.loads(subprocess.check_output(run + ["memory_status"], env=env, text=True))
         check("identity: --call identifies the local writer", info["identity"] == {"actor": "one-shot", "source": "AI_AGENT"})
@@ -901,10 +901,14 @@ def document_checks():
 
         for client, override, expected in (
             ("codex-mcp-client", "", {"actor": "codex", "via": "codex-mcp-client", "source": "clientInfo"}),
+            ("workbuddy-mcp-client", "", {"actor": "WorkBuddy", "via": "workbuddy-mcp-client", "source": "clientInfo"}),
             ("codex-mcp-client", "kimi-code", {"actor": "kimi", "via": "kimi-code", "source": "WALLABY_MEMORY_ACTOR"}),
+            ("executor-mcp", "", {"actor": "cli", "source": None}),
+            ("grok-shell-wallaby-memory", "", {"actor": "grok", "source": "clientInfo"}),
             ("", "", {"actor": "cli", "source": None}),
         ):
-            server = Server(root, env={"AI_AGENT": "gemini-cli", "CLAUDECODE": "1", "WALLABY_MEMORY_ACTOR": override})
+            server = Server(root, env={"AI_AGENT": "gemini-cli", "CLAUDECODE": "1", "WALLABY_MEMORY_ACTOR": override,
+                                       "WALLABY_MEMORY_PROCESS_DETECTION": "0"})
             try:
                 server.call("initialize", {"clientInfo": {"name": client}})
                 identity = json.loads(server.tool("memory_status")[0])["identity"]

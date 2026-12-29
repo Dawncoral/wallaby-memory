@@ -61,7 +61,7 @@ ROOT_WHITELIST = {
     "package.json", "package-lock.json", "yarn.lock", "pnpm-lock.yaml",
     "requirements.txt", "pyproject.toml", "setup.py", "setup.cfg", "Pipfile",
     "Cargo.toml", "Cargo.lock", "go.mod", "go.sum", "Gemfile",
-    "tsconfig.json", ".gitignore", ".gitattributes", ".editorconfig",
+    "tsconfig.json", "opencode.json", ".gitignore", ".gitattributes", ".editorconfig",
     ".DS_Store",
 }
 

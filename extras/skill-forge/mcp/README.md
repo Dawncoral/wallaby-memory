@@ -28,6 +28,33 @@ Point any stdio-capable MCP client at the script:
 | `skill_optimize` | "optimize this skill" | locates the skill → seven machine health checks → failure-ledger history → optimization prompt. Never edits files itself. |
 | `skill_feedback` | (called by the agent) | appends one failure record to the ledger, redacted on write. |
 
+## Compare two runs
+
+Run the failing request against the original and revised skills in a safe test environment. Repeat with a nearby request that should skip the skill. Pass the observed results to `skill_optimize` alongside `skill` and optional `content`.
+
+```json
+{
+  "skill": "triage",
+  "replays": [
+    {"id": "new-ticket", "expected": "BILL", "before": "LOGIN", "after": "BILL"},
+    {"id": "status-only", "expected": "SKIP", "before": "SKIP", "after": "LOGIN"},
+    {"id": "another-inbox", "expected": "OTHER", "before": "OTHER"}
+  ]
+}
+```
+
+The report marks the first case `fixed`, the second `regressed` and the third `untested`. Both outputs matching the expectation gives `passed`. Two misses give `failed`.
+
+Use unique IDs. Supply nonempty strings and omit any observation you don't have. Matching is exact, including case and whitespace. For prose, apply the same scoring rule to both outputs first. The server compares the values you provide and never runs the skill or stores the replay outputs in the failure ledger.
+
+For each of the ten most recent failures, the report points to the trigger description, the steps or a boundary with another skill. An unknown cause needs investigation. Check the proposed cause against the original request before editing.
+
+## Risk hints
+
+A review can lead to an action. For example, reviewing an order and then issuing a refund still needs confirmation. If an action lacks a confirmed environment or limits, keep it out of the executable steps. Risk hints and the seven structural checks use text patterns. They can miss an action or flag a harmless example. They grant no permission.
+
+Check the line number in item 5. For example, `Review the draft, then publish.` triggers a warning. Try `Publish only after approval.` if that matches your policy. Verify who can approve the post and which draft the approval covers.
+
 ## Generated skill forms
 
 - `core` (default): description, project facts, the shortest executable steps, concrete red lines, and key completion criteria in one file.
@@ -41,7 +68,7 @@ Keep the feedback instruction as one unnumbered footer. Move it to a numbered st
 
 - Failure ledger: `~/.skill-forge/ledger.jsonl` (append-only; schema in `../schema/ledger.md`)
 - Ledger lock: `~/.skill-forge/ledger.jsonl.lock`, an empty file that stays; agents writing at the same time take turns
-- Skill search paths: `$SKILL_FORGE_DIRS` (os.pathsep-separated) takes priority, then the current directory, `~/.hermes/skills`, `~/.claude/skills`, `~/.config/hermes/skills`. `skill_optimize` reads only a file named `SKILL.md` inside these folders, after following links, so a skill folder linked in from elsewhere needs its real folder in `SKILL_FORGE_DIRS`. Pasted `content` works anywhere.
+- Skill search paths: `$SKILL_FORGE_DIRS` (os.pathsep-separated) takes priority, then the current directory, its `.agents/skills` folder, `~/.hermes/skills`, `~/.claude/skills`, `~/.config/hermes/skills`. `skill_optimize` reads only a file named `SKILL.md` inside these folders, after following links, so a skill folder linked in from elsewhere needs its real folder in `SKILL_FORGE_DIRS`. Pasted `content` works anywhere.
 
 ## Evaluation evidence
 
@@ -65,4 +92,4 @@ python3 ../../hot_reload_test.py   # both servers, started from a temporary copy
 python3 smoke_test.py
 ```
 
-89 assertions against a live server instance under a temporary HOME — protocol face, both forge stages, core defaults and legacy forms, footer placement, size heuristics, routing lanes, stakes detection, ledger redaction, all seven health checks, idle-ledger warnings, and the maintenance nudge. Your real ledger is never touched.
+The suite starts a server under a temporary home directory and tests both creation stages, feedback, health checks and replay comparisons. It leaves your real ledger alone.

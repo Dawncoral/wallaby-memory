@@ -253,7 +253,7 @@ class AntigravityTests(Base):
 
 
 class MoreHostsTests(Base):
-    """Pi, Kimi Code, OpenCode, Kilo Code, Kiro, Factory Droid, Devin and Amp, each found by its own folder or file."""
+    """Pi, Kimi Code, OpenCode, Kilo Code, Kiro, Factory Droid, Devin, Amp and WorkBuddy, each found by its own folder or file."""
 
     def _args(self, root: Path) -> list:
         return [str((root / "scripts/wallaby_memory_mcp.py").resolve()), "--root", str(root.resolve())]
@@ -263,7 +263,8 @@ class MoreHostsTests(Base):
                  "kimi": (".kimi-code", ".kimi-code/mcp.json", "Kimi Code: run `kimi` in this project"),
                  "kiro": (".kiro", ".kiro/settings/mcp.json", "Kiro: open this folder"),
                  "droid": (".factory", ".factory/mcp.json", "Factory Droid: run `droid`"),
-                 "devin": (".windsurf", ".devin/mcp_config.json", "Devin Desktop, formerly Windsurf, or Devin CLI")}
+                 "devin": (".windsurf", ".devin/mcp_config.json", "Devin Desktop, formerly Windsurf, or Devin CLI"),
+                 "workbuddy": (".workbuddy", ".workbuddy/mcp.json", "WorkBuddy: open this project")}
         for host, (marker, rel, step) in cases.items():
             with self.subTest(host=host):
                 root = self.root / host

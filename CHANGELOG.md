@@ -531,3 +531,4 @@ Initial public release (7 commits):
 - `replay --case` lets the agent select rows from separate reports. If you have labeled requests but no recorded mistakes, `replay --baseline` checks how the current description handles them.
 - `verify --json` separates file checks from pending human reviews. A scoped manual P0 or P1 keeps a route receipt open. Use `--review` with an existing approval to close that receipt.
 - `replay` recognizes behavior suites and explains which routing evidence is missing. The governance examples include a local check for stale files in a ZIP or wheel.
+- `extras/memory-cli/RELEASING.md` now gives the size of the CLI test suite as 77 tests; the 34 it listed came from 1.5.0.

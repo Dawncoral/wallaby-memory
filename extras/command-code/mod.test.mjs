@@ -189,7 +189,7 @@ async function install(t, {scope = 'user', ref = '', surface = true, release = '
   }
   appendFileSync(join(repo, mcp), `
 def _github_release(timeout):
-    with (Path.home() / "requests").open("a") as log:
+    with (Path.home() / "requests").open("a", newline="\\n") as log:
         log.write("GET\\n")
     return (Path.home() / "release").read_text() or None
 `)

@@ -903,6 +903,8 @@ def document_checks():
             ("codex-mcp-client", "", {"actor": "codex", "via": "codex-mcp-client", "source": "clientInfo"}),
             ("workbuddy-mcp-client", "", {"actor": "WorkBuddy", "via": "workbuddy-mcp-client", "source": "clientInfo"}),
             ("codex-mcp-client", "kimi-code", {"actor": "kimi", "via": "kimi-code", "source": "WALLABY_MEMORY_ACTOR"}),
+            ("executor-mcp", "", {"actor": "cli", "source": None}),
+            ("grok-shell-wallaby-memory", "", {"actor": "grok", "source": "clientInfo"}),
             ("", "", {"actor": "cli", "source": None}),
         ):
             server = Server(root, env={"AI_AGENT": "gemini-cli", "CLAUDECODE": "1", "WALLABY_MEMORY_ACTOR": override,

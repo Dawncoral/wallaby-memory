@@ -532,3 +532,4 @@ Initial public release (7 commits):
 - `replay --case` lets the agent select rows from separate reports. If you have labeled requests but no recorded mistakes, `replay --baseline` checks how the current description handles them.
 - `verify --json` separates file checks from pending human reviews. A scoped manual P0 or P1 keeps a route receipt open. Use `--review` with an existing approval to close that receipt.
 - `replay` recognizes behavior suites and explains which routing evidence is missing. The governance examples include a local check for stale files in a ZIP or wheel.
+- When a client reports `executor-mcp` or `mcp-test-client`, Memory MCP now checks which app started the server and falls back to environment variables. Unidentified writers stay under `cli`. Grok writes use `grok` across MCP servers.

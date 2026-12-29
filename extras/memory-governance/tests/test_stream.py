@@ -245,6 +245,24 @@ class HostTests(Base):
         self.assertEqual(self.identity(["/bin/kimi-code", inner, "/Applications/Kimi.app/Contents/MacOS/Kimi"])["via"],
                          "kimi-code")
 
+    def test_executor_mcp_needs_host_evidence(self):
+        self.assertEqual(self.identity(["/opt/bin/opencode"], client="Executor-MCP/1.0"),
+                         {"actor": "opencode", "source": "process"})
+        env = {"CODEBUDDY_SESSION_ID": "private", "WALLABY_MEMORY_PROCESS_DETECTION": "0"}
+        self.assertEqual(self.identity([], env, client="executor-mcp"),
+                         {"actor": "WorkBuddy", "source": "host_env"})
+        self.assertIsNone(self.identity([], client="executor-mcp")["actor"])
+        self.assertEqual(self.identity([], env, client="new-editor")["actor"], "new-editor")
+
+    def test_probe_and_server_names_do_not_create_actors(self):
+        self.assertIsNone(self.identity([], client="mcp-test-client")["actor"])
+        env = {"GEMINI_CLI": "1"}
+        self.assertEqual(self.identity([], env, client="mcp-test-client"),
+                         {"actor": "gemini", "source": "host_env"})
+        for client in ("grok-shell-check-public", "grok-shell-wallaby-memory"):
+            self.assertEqual(self.identity([], env, client=client), {"actor": "grok", "source": "clientInfo"})
+        self.assertEqual(self.identity([], env, client="other-shell-demo")["actor"], "other-shell-demo")
+
     def test_mcp_status_and_governance_event_agree_with_a_generic_handshake(self):
         self.project()
         server = runpy.run_path(str(REPO / "extras/memory-mcp/wallaby_memory_mcp.py"))
@@ -253,7 +271,7 @@ class HostTests(Base):
                    CODEX_THREAD_ID="private", CLAUDECODE="1")
         exe = "/Applications/WorkBuddy.app/Contents/MacOS/WorkBuddy"
         with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(os, "getppid", return_value=42), \
-                mock.patch.dict(server["writer_identity"].__globals__, CLIENT="mcp-client",
+                mock.patch.dict(server["writer_identity"].__globals__, CLIENT="executor-mcp",
                                 _parent_executable=lambda pid: (1, exe)):
             status = json.loads(server["t_status"](mem, {})[0])["identity"]
             self.assertEqual(status, {"actor": "WorkBuddy", "via": "workbuddy-desktop", "source": "process"})

@@ -1,17 +1,15 @@
 # Skill Forge
 
-**Skills that failed you once shouldn't fail you the same way twice.**
+Skill Forge helps you create an agent skill and check whether a change fixed a failure. Start with the request that went wrong.
 
-Skill Forge runs the part of a skill's life that starts after creation: requirement derivation with a high-stakes checklist, generation to a measured spec, a failure ledger that the skill itself writes to, and an optimize loop driven by that evidence. It is an analyst, not a generator: the server does only deterministic work (scaffolds, checks, bookkeeping); the writing belongs to your AI.
-
-Anthropic's skill-creator writes the birth certificate. Skill Forge runs the hospital: checkups, medical records, follow-up visits. The two are complementary — a skill born from skill-creator is exactly what the forge's health checks and ledger serve.
+Keep the original output. Run the same request on both versions of the skill, then try a similar request that should leave the skill alone. Your agent runs these cases. The MCP server can compare the results you supply to `skill_optimize` and flag regressions. See the [replay example](mcp/README.md#compare-two-runs).
 
 ## Three forms, one protocol
 
 | Form | Directory | Install | What you get |
 |---|---|---|---|
-| MCP server | `mcp/` | one stdio entry | everything automated: stakes scan, ledger writes with redaction, idle warnings, byte-exact size checks, seven-item health reports |
-| Prompt pack | `prompt-pack/` | none; paste into any agent chat | the full protocol as Markdown; the five automations become manual checklists |
+| MCP server | `mcp/` | one stdio entry | risk hints, redacted feedback records, idle warnings, size checks, health reports and replay comparisons |
+| Prompt pack | `prompt-pack/` | none; paste into any agent chat | the same steps with manual checks |
 | Skill form | `skill-form/` | drop into any SKILL.md-compatible tool | the protocol as a loadable skill for Hermes and friends |
 
 The protocol is identical across forms. `skill-form/references/` is generated from `prompt-pack/` at release time by `sync_skill_form.sh` — one source, no drift.
@@ -42,7 +40,7 @@ Then three tools are available: `skill_forge` for creating a skill (say "make th
 Verify your copy before trusting it:
 
 ```sh
-python3 mcp/smoke_test.py   # 89 assertions against a live server instance
+python3 mcp/smoke_test.py
 ```
 
 ## Evidence

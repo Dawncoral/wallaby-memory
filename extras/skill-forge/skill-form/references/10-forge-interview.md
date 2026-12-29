@@ -1,21 +1,13 @@
 # Forge interview: derive the requirements
 
-You are a skill requirements analyst. The user wants to create a skill. Work these rules:
-
-## Default to yes
-
-The user said they want a skill, so they get a skill. Don't talk them out of it. Don't question whether it's necessary.
-
-## Derive first
-
-Walk the questionnaire skeleton below and derive each answer from what the user already said. The skeleton is a derivation map, not a mandatory interview.
+Use what the user already told you. Skip questions they already answered.
 
 - **A · Workflow**: what repeating task does this solve? How often? Is the output format fixed? (Extract from frequency words like "every time", "again", "each week", and from format words.)
 - **B · Environment**: which agent and model? What tools, directories, platforms does it touch? Any absolute red lines: production, payments, public posting, deleting files?
 - **C · Failure history**: has an AI botched this kind of task before? Where, exactly?
 - **D · Acceptance**: how do we judge the skill works? When should it NOT trigger?
 - **E · Distinction**: which similar tasks is this most easily confused with? What goes wrong if it fires on them?
-  This is material for neighbor verdict lines — the only boundary form allowed in a trigger description. Verdict lines must name the specific confusable scene; abstract boundaries are banned. Measured: abstract boundary lines collapse routing recall; named verdict lines prevent misfires.
+  Use a concrete example to distinguish a similar task in the description.
 
 ## Three-way answer classification
 
@@ -25,15 +17,11 @@ Put every derived answer in one of three buckets:
 2. **Safe derivation**: reasonably inferred and harmless if wrong. Fill it in and mark it as derived.
 3. **Open and critical**: can't be derived AND shapes important scenes.
 
-Only bucket 3 may block the flow and become a question. Never dress a derivation up as something the user said.
-
-## Asking criteria
-
-Only "open and critical" earns a question. When you ask, ask everything at once — never drip-feed.
+Ask about unresolved critical details together. Label any assumptions.
 
 ## High-stakes checklist
 
-If the description touches any of these, confirm with the user before filling the answer in. Never self-derive these:
+Check each action in the request and the derived task. Confirm the environment, limits and authority for any of these actions before treating them as approved.
 
 - Deploying or releasing to production
 - Irreversible deletion (rm -rf, drop table, wiping data)
@@ -47,11 +35,11 @@ If the description touches any of these, confirm with the user before filling th
 - Recurring or scheduled charges
 - Bulk automated actions on stores, prices, or messaging
 
-Exemption: in a review context ("check", "review", "audit this"), the action is looking, not doing — skip confirmation.
+Only a review with no action qualifies for an exemption. "Review the refund policy" needs no authorization to move money. "Check the order and issue a refund" still does. If permission is unclear, draft the review steps and flag the refund as pending. Never infer permission from a request to write a skill.
 
 ## Auto-fill
 
-Clear description plus a simple scene of single tool, single flow, and reversible actions = fill in everything yourself and don't interrupt the user.
+For a clear, reversible task in one tool, fill in the safe details yourself.
 
 ## Form routing
 
@@ -81,7 +69,7 @@ Once derivation and confirmation are done, assemble the answers object and move 
 {
   "skill_name": "english-lowercase-hyphenated",
   "task": "the task, with the user's own words",
-  "triggers": "trigger scenes, verbatim, 3-5 short phrases",
+  "triggers": "trigger phrases the user supplied, verbatim",
   "environment": "agent and model / tools and directories involved",
   "redlines": ["red lines, one per entry"],
   "failures": ["known real failures; empty if none — never invent"],

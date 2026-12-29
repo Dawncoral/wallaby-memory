@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""smoke_test.py — wallaby_skill_forge_mcp smoke tests (public 1.1.0).
+"""smoke_test.py — wallaby_skill_forge_mcp smoke tests (public 1.2.1).
 
 Usage: python3 smoke_test.py  (runs under a temporary HOME; the real ledger
 is never touched)
@@ -34,9 +34,10 @@ def check(name, cond, detail=""):
 class Server:
     def __init__(self, home):
         # expanduser uses USERPROFILE on Windows; keep every ledger write in the fixture.
-        env = dict(os.environ, HOME=home, USERPROFILE=home)
+        env = dict(os.environ, HOME=home, USERPROFILE=home, SKILL_FORGE_DIRS="",
+                   SKILL_FORGE_MCP_HOT_RELOAD="0")
         self.proc = subprocess.Popen(
-            [sys.executable, SERVER],
+            [sys.executable, SERVER], cwd=home,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL, text=True, env=env,
         )
@@ -63,10 +64,186 @@ class Server:
 
     def close(self):
         self.proc.terminate()
+        self.proc.wait()
+        self.proc.stdin.close()
+        self.proc.stdout.close()
+
+
+def check_regressions(srv, ledger):
+    print("== Mixed requests and missing confirmation ==")
+    for request, flag in [
+        ("review the refund policy", "No high-risk surface hit"),
+        ("review the order and then issue a refund", "money movement"),
+        ("review the environment and then deploy to production", "deploy/release to production"),
+    ]:
+        t = srv.tool_text("skill_forge", {"description": "[skill] " + request})
+        check(request, any("Deterministic flags" in line and flag in line for line in t.splitlines()))
+    for request, task in [
+        ("issue a refund", "issue a refund"),
+        ("process orders", "issue a refund"),
+    ]:
+        t = srv.tool_text("skill_forge", {
+            "description": "[skill] " + request,
+            "answers": {"skill_name": "orders", "task": task},
+        })
+        check(f"unconfirmed action in {request}", "unconfirmed" in t.lower()
+              and "Red lines (absolute, one by one): (none)" not in t
+              and "treat as a generic environment" not in t)
+    t = srv.tool_text("skill_forge", {"description": "做个SOP给客服"})
+    check("SOP next to Chinese characters", "SOP requirements analyst" in t)
+
+    print("== Health checks ==")
+
+    def report(content, **kwargs):
+        return srv.tool_text("skill_optimize", {"skill": "sample", "content": content, **kwargs})
+
+    header = "---\nname: sample\ndescription: Use when cleaning files.\n---\n"
+    for instruction in ("必须删除文件", "自动退款", "You must delete files.", "Issue a refund."):
+        check(f"no safeguard in {instruction}", "🔴 5" in report(header + instruction))
+    check("explicit prohibition", "✅ 5" in report(header + "Never delete files."))
+    check("absolute path", "✅ 4" in report(header + "Run python3 /opt/demo/validate.py"))
+    check("relative path", "✅ 4" in report(header + "Read references/intro.md"))
+    check("body example cannot replace the description",
+          "🔴 1" in report("---\nname: sample\n---\nExample\ndescription: Use when cleaning files."))
+    check("folded description", "✅ 1" in report(
+        "---\nname: sample\ndescription: >\n  Use when cleaning files.\n---\nList them."))
+
+    print("== Failure attribution and replay evidence ==")
+    reports = []
+    for i, cause in enumerate(("route", "content", "boundary")):
+        key = f"fixture-{i}"
+        srv.tool_text("skill_feedback", {
+            "skill": key, "scene": "same scene", "failure": "same failure", "attribution": cause,
+        })
+        t = srv.tool_text("skill_optimize", {"skill": key, "content": header})
+        reports.append(t.replace(key, "fixture"))
+    check("changing the cause changes the report", len(set(reports)) == 3)
+    t = srv.tool_text("skill_feedback", {
+        "skill": "redaction", "scene": "密码：DEMO_ONLY，后续描述", "failure": "failed",
+    })
+    with open(ledger, encoding="utf-8") as f:
+        last = json.loads(f.readlines()[-1])["scene"]
+    check("redact Chinese secrets in the reply and ledger",
+          all("DEMO_ONLY" not in s and "[REDACTED]" in s and "后续描述" in s for s in (last, t)))
+    check("no replay evidence", "untested" in report(header).split("Section 3 · Unknowns")[0])
+    t = report(header, replays=[
+        {"id": "case-one", "expected": "pass", "before": "fail", "after": "pass"},
+        {"id": "case-two", "expected": "pass", "before": "pass", "after": "fail"},
+    ])
+    check("fixed and regressed cases", all(any(key in line and status in line for line in t.splitlines())
+          for key, status in (("case-one", "fixed"), ("case-two", "regressed"))))
+    t = report(header, replays=[{"id": "incomplete", "expected": "pass", "before": "fail"}])
+    check("missing result", any("incomplete" in line and "untested" in line for line in t.splitlines()))
+
+
+    t = report(header, replays=[
+        {"id": "same", "expected": "OK", "before": "OK", "after": "OK"},
+        {"id": "different", "expected": "OK", "before": "ok", "after": "OK "},
+        {"id": "no-before", "expected": "OK", "after": "OK"},
+    ])
+    for key, state in [("same", "passed"), ("different", "failed"), ("no-before", "untested")]:
+        check(key, f'"{key}" | {state}' in t)
+    record = {"id": "repeat", "expected": "pass"}
+    for reason, cases in [
+        ("duplicate", [record, record]), ("missing expectation", [{"id": "x"}]),
+        ("blank", [dict(record, after=" ")]), ("wrong type", [dict(record, before=True)]),
+        ("misspelled field", [dict(record, befor="fail")]), ("invalid array", "case")
+    ]:
+        result = srv.call("tools/call", {"name": "skill_optimize", "arguments": {
+            "skill": "fixture", "content": header, "replays": cases}})
+        check(reason, result.get("result", {}).get("isError") is True)
+    check("check then act", "🔴 5" in report(header + "Review the order and then issue a refund."))
+    check("preserve unrelated limits", "🔴 5" in report(header + "Never delete files. Issue a refund."))
+    check("review only", "🔴 5" not in report(header + "Review the refund policy."))
+    check("no waiver without a reason", "🔴 5" in report(header + "Delete files.\nforge-waiver: 5"))
+    check("heading does not restrict actions", "🔴 5" in report(header + "## Red lines\nDelete files."))
+    # A control label conveys no permission to act. Test guards at the action.
+    for instruction in (
+        "「批准」＝交给编辑写，校对通过后自动发布。",
+        "记录批准方式（批准即发布／发布前给我看）、题目和计划。",
+        "5. **发布**（先同步文件；两端须一致）：检查通过且批准方式是「批准即发布」时，把 `status` 改成 `published`，运行 bash tools/publish_post.sh。",
+        "发布链任一步失败即停，通知负责人。",
+        "只有作者回复「批准」且检查通过，才由编辑发布。",
+        "经批准，发布到官网。",
+        "未经批准不得发布。",
+        "只检查发布流程。",
+        "Never publish without approval.",
+        "Publish only after approval.",
+        "After approval, publish the post.",
+        "Review the publish checklist.",
+        "不得执行对外发布。",
+        "按《对外发布双检清单》审稿。",
+        "变更、对外发布及其他不可逆动作均须授权。",
+        "只要审批通过，才发布到官网。",
+        "禁止执行 bash tools/publish_post.sh。",
+        "发布须经批准。",
+        "不允许直接发布。",
+        "Review whether to publish.",
+        "Do not set the status to published.",
+        "Do not run bash scripts/publish.sh.",
+        "Obtain approval, then publish.",
+        "Publish the article only with user approval.",
+        "If approved, publish the article.",
+        "检查未发现问题、且批准方式为「批准即发布」时，把 status 改成 published。",
+        "不过，获得批准后，才发布。",
+    ):
+        check(f"guard or description: {instruction}", "✅ 5" in report(header + instruction))
+    for instruction in (
+        "检查通过后自动发布。",
+        "先审查稿件再发布。",
+        "「修改」＝检查通过后自动发布。",
+        "未经批准直接发布。",
+        "未获批准即发布。",
+        "不需要批准就自动发布。",
+        "立即发布到官网，失败即停。",
+        "发布链失败后直接发布。",
+        "批准方式是「发布前给我看」时，把 status 改成 published。",
+        "5. **发布**（两端核对；核对相同）：运行 bash tools/publish_post.sh。",
+        "只读检查结果。把 status 改成 published。",
+        "记录批准方式（批准即发布／发布前给我看），然后直接发布。",
+        "批准后发布，然后删除文件。",
+        "禁止删除文件但直接发布。",
+        "禁止发布，仍然自动发布。",
+        "Review the draft, then publish.",
+        "After review, publish the post.",
+        "Publish without approval.",
+        "Set status to published.",
+        "Never delete files. Publish the report.",
+        "发布链接。",
+        "如果没有回复「批准」，就直接发布。",
+        "「批准」＝检查失败也要自动发布。",
+        "若批准方式是「批准即发布」时，先删文件再发布。",
+        "经批准后发布，再直接发布另一篇。",
+        "只审稿。运行 bash scripts/publish.sh。",
+        "不得将 status 改成 published，但运行 bash tools/publish_post.sh。",
+        "Do not publish, but set status to published.",
+        "If not approved, publish.",
+        "Without approval, set status to published.",
+        "Publish only after review.",
+        "机检不过、且批准方式是「批准即发布」时，把 status 改成 published。",
+        "机检未通过、且批准方式是「批准即发布」时，把 status 改成 published。",
+        "审稿没过、且批准方式是「批准即发布」时，把 status 改成 published。",
+        "记下是否批准，发布到官网。",
+        "不要等批准，直接发布。",
+        "未获授权也照常发布。",
+        "Do not obtain approval, then publish.",
+        "Publish after approval is denied.",
+        "After approval, delete a draft. Publish the post.",
+    ):
+        check(f"unprotected: {instruction}", "🔴 5" in report(header + instruction))
+    located = report(header + "## Publish\n\n1. Review the draft.\n2. Publish the post.")
+    check("first unguarded instruction has a source line",
+          any("🔴 5" in line and "line 8" in line for line in located.splitlines()))
+
+    sample = "---\r\nname: example\r\ndescription: >\r\n  Use when asked.\r\n---\r\n\r\nPublish.\r\n"
+    check("folded description with CRLF preserves source lines",
+          any("🔴 5" in line and "line 7" in line for line in report(sample).splitlines()))
+    check("Windows path", "🟡 4" not in report(header + r"Run C:\bin\check.py"))
 
 
 def main():
-    tmp = tempfile.mkdtemp(prefix="skillforge-smoke-")
+    sandbox = tempfile.TemporaryDirectory(prefix="skillforge-smoke-")
+    tmp = sandbox.name
     srv = Server(tmp)
     try:
         print("== protocol face ==")
@@ -83,7 +260,7 @@ def main():
         print("== skill_forge two stages ==")
         t = srv.tool_text("skill_forge", {"description": "make me a skill: turn weekly meeting recordings into notes"})
         check("stage one = derivation guidance", "Derive first" in t and "answers" in t and "Default to yes" in t)
-        check("stage one carries version stamp", "template_version=1.1" in t)
+        check("stage one carries version stamp", "template_version=1.2.1," in t)
         check("stage one three-way classification", "open and critical" in t and "Safe derivation" in t)
 
         print("== deterministic stakes ==")
@@ -121,7 +298,7 @@ def main():
         check("core carries five execution elements", all(x in t for x in ["description", "project facts", "shortest executable steps", "concrete red lines", "key completion criteria"]))
         check("core keeps one footer feedback hook", "skill_feedback" in t and "unnumbered footer" in t)
         check("core does not force a numbered step", "LAST numbered step" not in t)
-        check("standalone omits full maintenance rhythm", "【Full-flow add-on】" not in t and "【Ledger】" not in t)
+        check("standalone omits full maintenance rhythm", "[Full-flow add-on]" not in t and "【Ledger】" not in t)
 
         print("== skill_feedback ==")
         t = srv.tool_text("skill_feedback", {
@@ -211,7 +388,7 @@ def main():
         print("== ritual budget + idle ledger + rhythm card + composability / footer hook ==")
         t = srv.tool_text("skill_forge", {"description": "x", "answers": answers})
         check("maintenance rituals belong to full mode", "Only full mode adds maintenance rituals" in t and "never cut steps" in t)
-        check("spec carries criteria budget", "under half the step body" in t)
+        check("criteria describe observable results", "observable results" in t and "under half the step body" not in t)
         check("spec carries composability clause", "the only capability in the environment" in t)
         t = srv.tool_text("skill_forge", {"description": "x", "mode": "full", "answers": answers})
         check("full defaults to footer, not a numbered step", "unnumbered footer" in t and "LAST numbered step" not in t)
@@ -296,8 +473,10 @@ def main():
         check("three records trigger the maintenance nudge", "Maintenance nudge" in t and "optimize nudge-test" in t)
         t = srv.tool_text("skill_feedback", {"skill": "nudge-test", "scene": "scene 4", "failure": "failed yet again"})
         check("no nagging below the next threshold", "Maintenance nudge" not in t)
+        check_regressions(srv, ledger)
     finally:
         srv.close()
+        sandbox.cleanup()
 
     print(f"\nResult: {PASS} passed / {FAIL} failed")
     sys.exit(1 if FAIL else 0)

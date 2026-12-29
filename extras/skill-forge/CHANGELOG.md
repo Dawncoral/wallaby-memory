@@ -1,5 +1,13 @@
 # Changelog — Skill Forge
 
+## 1.2.1 (unreleased)
+
+The MCP health check now points to the first line that may lack a safeguard. It distinguishes a publish instruction from a heading or an approval option. A review alone gives no permission to publish.
+
+## 1.2.0 (unreleased)
+
+Skill Forge flags actions after a review, such as a refund after an order check. It recognizes file paths. Supply results from both versions of a skill to see which cases improved or regressed. The prompt pack covers manual checks.
+
 ## 1.1.1 — 2026-12-17
 
 - Ledger redaction reads Chinese text. A full-width colon and the Chinese words for password, passphrase, secret key, private key, and token count as a name, and the value stops at Chinese punctuation, so the rest of the sentence stays. An IPv4 address written right after a Chinese word is redacted too: the boundary is now ASCII letters and digits, not `\b`, which treats Chinese characters as word characters.

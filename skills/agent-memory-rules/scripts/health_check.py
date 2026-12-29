@@ -63,6 +63,8 @@ ROOT_WHITELIST = {
     "Cargo.toml", "Cargo.lock", "go.mod", "go.sum", "Gemfile",
     "tsconfig.json", ".gitignore", ".gitattributes", ".editorconfig",
     ".DS_Store",
+    # Client config files the wallaby-memory CLI recognizes at a project root (HOSTS markers in memory-cli).
+    "opencode.jsonc", "kilo.json", "kilo.jsonc",
 }
 
 # Directories never scanned (vendor, VCS, caches, build output).

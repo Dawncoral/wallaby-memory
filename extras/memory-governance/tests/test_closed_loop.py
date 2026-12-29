@@ -543,6 +543,21 @@ class ReaderTests(Base):
         self.assertIn("line 11 (本周)", out[out.index("[7]"):out.index("[8]")])
         self.assertIn("FOUND 3 item(s)", out)
 
+    def test_health_check_accepts_client_configs_the_cli_detects_at_the_project_root(self):
+        """The wallaby-memory CLI counts kilo.json, kilo.jsonc and opencode.jsonc as client markers; none is clutter."""
+        self.write("README.md", "# x\n")
+        self.write("MEMORY.md", "# Memory\n\n## Active\n\n- [2026-12-01] x\n")
+        self.write("NOW.md", "# NOW\n\n## In flight\n")
+        for name in ("kilo.json", "kilo.jsonc", "opencode.jsonc"):
+            self.write(name, "{}\n")
+        self.write("scratch.txt", "x\n")
+        out = self.run_script(HEALTH).stdout
+        scan1 = out[out.index("[1]"):out.index("[2]")]
+        self.assertIn("Stray files in project root (1):", scan1)
+        self.assertIn("scratch.txt", scan1)
+        self.assertNotIn("kilo.json", scan1)
+        self.assertNotIn("opencode.jsonc", scan1)
+
     def test_health_check_counts_volumes_and_index_parts(self):
         self.write("README.md", "# x\n")
         self.write("MEMORY.md", "<!-- wallaby-agent-rules 1.0.1 -->\n# Memory\n\n## Active\n\n- [2026-11-01] x\n")

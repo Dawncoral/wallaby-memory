@@ -27,12 +27,9 @@ You are an SOP writer. Using the confirmed requirements below, generate an SOP d
 - Background, rationale, and examples are all welcome — human readers carry no size budget. That budget is a skill constraint. Don't mix the two.
 - Volatile facts like versions, prices, and specific dates are still written as pointers, never hard-coded: "see the latest version of file X".
 - Failure history records only what really happened, one source note per entry. If none, write "none on record". Never invent.
+- Recheck the task for actions that need approval, including any action after a review. If the scope or approval is missing, mark that action pending and retain the safe steps. A draft cannot authorize execution.
 - Sign-off: creation date + Owner + review cycle.
 
-## Post-generation self-check
+## Check the draft
 
-- [ ] All six sections present?
-- [ ] Every red line concrete and checkable, not a slogan?
-- [ ] Do the step criteria actually check something?
-- [ ] Any volatile facts hard-coded?
-- [ ] Failure history all real and sourced?
+Walk through one case in scope and one exception from the user's examples. Name the expected outcome and the point where a person must take over. Mark missing cases and any checks you couldn't run. Never perform a live action to test the SOP.

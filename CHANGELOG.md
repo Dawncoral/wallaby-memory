@@ -525,10 +525,13 @@ Initial public release (7 commits):
 
 ## Unreleased
 
+- The governance CLI and Memory MCP can now identify the agent that launched them when one agent runs inside another. Check the result with `events whoami --json` or `memory_status`. Set `WALLABY_MEMORY_PROCESS_DETECTION=0` to skip the process check.
 - The Command Code mod in `extras/command-code/` uses the existing project files for `/recall`, `/handoff` and `/memory-check`. The repository now declares its mod entry point in a private root manifest. The npm CLI still lives in `extras/memory-cli/npm/`.
 - Command Code now shares release notices with Memory MCP. The default GitHub install checks for stable releases when an interactive session starts or resumes. Run `cmd mods update` to update all configured mods.
 - The governance CLI now includes `replay`. Your agent can test a past routing mistake with and without one example from a skill description, then check which other requests changed. The CLI scores the replies without editing the project.
 - `replay --case` lets the agent select rows from separate reports. If you have labeled requests but no recorded mistakes, `replay --baseline` checks how the current description handles them.
 - `verify --json` separates file checks from pending human reviews. A scoped manual P0 or P1 keeps a route receipt open. Use `--review` with an existing approval to close that receipt.
 - `replay` recognizes behavior suites and explains which routing evidence is missing. The governance examples include a local check for stale files in a ZIP or wheel.
+- When a client reports `executor-mcp` or `mcp-test-client`, Memory MCP now checks which app started the server and falls back to environment variables. Unidentified writers stay under `cli`. Grok writes use `grok` across MCP servers.
 - `health_check.py` accepts `kilo.json`, `kilo.jsonc` and `opencode.jsonc` in the project root: the `wallaby-memory` CLI counts them as markers for Kilo Code and OpenCode, so they are not reported as stray files.
+- Skill Forge MCP 1.2.1 checks for actions that follow a review and points to the first line that may lack a safeguard. Its optimizer can compare results from two runs and report which cases regressed. See the [Skill Forge example](extras/skill-forge/mcp/README.md#compare-two-runs).

@@ -525,6 +525,7 @@ Initial public release (7 commits):
 
 ## Unreleased
 
+- The governance CLI and Memory MCP can now identify the agent that launched them when one agent runs inside another. Check the result with `events whoami --json` or `memory_status`. Set `WALLABY_MEMORY_PROCESS_DETECTION=0` to skip the process check.
 - The Command Code mod in `extras/command-code/` uses the existing project files for `/recall`, `/handoff` and `/memory-check`. The repository now declares its mod entry point in a private root manifest. The npm CLI still lives in `extras/memory-cli/npm/`.
 - Command Code now shares release notices with Memory MCP. The default GitHub install checks for stable releases when an interactive session starts or resumes. Run `cmd mods update` to update all configured mods.
 - The governance CLI now includes `replay`. Your agent can test a past routing mistake with and without one example from a skill description, then check which other requests changed. The CLI scores the replies without editing the project.

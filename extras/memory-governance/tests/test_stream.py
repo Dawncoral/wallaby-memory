@@ -7,6 +7,7 @@ Run: python3 -m unittest tests.test_stream   (from extras/memory-governance/)
 import hashlib
 import json
 import os
+import runpy
 import shutil
 import subprocess
 import sys
@@ -40,9 +41,10 @@ class Base(unittest.TestCase):
         home = tempfile.TemporaryDirectory()
         self.addCleanup(home.cleanup)
         self.env = {k: v for k, v in os.environ.items() if not k.startswith("WALLABY_MEMORY_")
-                    and k not in mg.AGENT_ENV_NAMES and k not in ("OPENCODE", "CURSOR_AGENT")
+                    and k not in mg.AGENT_ENV_NAMES and k not in ("OPENCODE", "CURSOR_AGENT", "GEMINI_WORKSPACE_DIR")
                     and not k.endswith(("_AI_SHELL_ID", "_AGENT_NAME", "_SESSION_ID", "_CONVERSATION_ID"))}
-        self.env.update(HOME=home.name, USERPROFILE=home.name)
+        # A developer's editor must not supply a parent for the environment-only fixtures.
+        self.env.update(HOME=home.name, USERPROFILE=home.name, WALLABY_MEMORY_PROCESS_DETECTION="0")
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -216,6 +218,142 @@ class AgentTests(Base):
         self.assertEqual(mg.detect_agent({"CLAUDECODE": "1"}), "claude")
         self.assertEqual([mg.agent_name(n) for n in ("gemini-cli", "Cursor-CLI", "gpt_4o", "", None)],
                          ["gemini", "cursor", "gpt_4o", "", None])
+
+
+class HostTests(Base):
+    def identity(self, chain, env=None, **kwargs):
+        parents = [(i + 100, s) for i, s in enumerate(chain)] + [(0, "")]
+        with mock.patch.dict(os.environ, env or {}, clear=True), mock.patch.object(os, "getppid", return_value=42), \
+                mock.patch.object(mg, "_parent_executable", side_effect=parents):
+            result = mg.actor_identity(**kwargs)
+            result.update(mg.actor_fields(result["actor"]))
+            return result
+
+    def test_nearest_host_beats_inherited_environment(self):
+        outer = "/Applications/Cursor.app/Contents/MacOS/Electron"
+        inner = "/opt/bin/opencode"
+        env = {"CLAUDECODE": "1", "CODEX_THREAD_ID": "private"}
+        self.assertEqual(self.identity(["/bin/sh", inner, outer], env),
+                         {"actor": "opencode", "source": "process"})
+        self.assertEqual(self.identity([outer, inner], env),
+                         {"actor": "cursor", "source": "process", "via": "cursor-desktop"})
+        self.assertEqual(self.identity([r"C:\Apps\WorkBuddy.exe"])["actor"], "WorkBuddy")
+        self.assertEqual(self.identity(["/bin/codebuddy", "/Applications/WorkBuddy.app/Contents/MacOS/WorkBuddy"])["actor"],
+                         "CodeBuddy")
+        self.assertEqual(self.identity(["/bin/kimi-code", "/Applications/Kimi.app/Contents/MacOS/Kimi"]),
+                         {"actor": "kimi", "source": "process", "via": "kimi-desktop"})
+        self.assertEqual(self.identity(["/bin/kimi-code", inner, "/Applications/Kimi.app/Contents/MacOS/Kimi"])["via"],
+                         "kimi-code")
+
+    def test_mcp_status_and_governance_event_agree_with_a_generic_handshake(self):
+        self.project()
+        server = runpy.run_path(str(REPO / "extras/memory-mcp/wallaby_memory_mcp.py"))
+        mem = server["Memory"](str(self.root))
+        env = dict(self.env, WALLABY_MEMORY_NO_NETWORK="1", WALLABY_MEMORY_PROCESS_DETECTION="1",
+                   CODEX_THREAD_ID="private", CLAUDECODE="1")
+        exe = "/Applications/WorkBuddy.app/Contents/MacOS/WorkBuddy"
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(os, "getppid", return_value=42), \
+                mock.patch.dict(server["writer_identity"].__globals__, CLIENT="mcp-client",
+                                _parent_executable=lambda pid: (1, exe)):
+            status = json.loads(server["t_status"](mem, {})[0])["identity"]
+            self.assertEqual(status, {"actor": "WorkBuddy", "via": "workbuddy-desktop", "source": "process"})
+            result, error = server["cli_write"](mem, ["log", "Checked"])
+            self.assertIsNone(error)
+            self.assertTrue(result)
+        event = self.events()[-1]
+        for key in ("actor", "via"):
+            self.assertEqual(event[key], status[key])
+        for detail in ("private", exe):
+            self.assertNotIn(detail, json.dumps(event))
+
+    def test_explicit_writer_and_handshake_skip_parent_lookup(self):
+        with mock.patch.dict(os.environ, {}, clear=True), mock.patch.object(
+                mg, "_parent_executable", side_effect=AssertionError("unexpected lookup")):
+            self.assertEqual(mg.actor_identity(client="new-editor"), {"actor": "new-editor", "source": "clientInfo"})
+            os.environ["WALLABY_MEMORY_ACTOR"] = "ops"
+            self.assertEqual(mg.actor_identity(client="new-editor")["actor"], "ops")
+            self.assertEqual(mg.actor_identity("alice", client="new-editor")["actor"], "alice")
+            del os.environ["WALLABY_MEMORY_ACTOR"]
+            os.environ.update(WALLABY_MEMORY_PROCESS_DETECTION="0", CLAUDECODE="1")
+            self.assertEqual(mg.actor_identity(), {"actor": "claude", "source": "host_env"})
+
+    def test_nested_service_and_unknown_editor(self):
+        tail = "/Contents/Helpers/Browser.app/Contents/XPCServices/AgentRuntime.xpc/Contents/MacOS/AgentRuntime"
+        path = "/Applications/DoubaoWork.app" + tail
+        self.assertEqual(self.identity([path], {"DOUBAO_OFFICE_AGENT_NAME": "doubao_moa"}),
+                         {"actor": "Doubao", "source": "process", "via": "DoubaoWork"})
+        self.assertEqual(self.identity(["/Applications/Polar Desk.app" + tail])["actor"], "Polar-Desk")
+        self.assertEqual(self.identity(["/Applications/OrbitWork.app/Contents/MacOS/OrbitWork"],
+                                       {"ORBIT_OFFICE_AGENT_NAME": "orbit_123"})["actor"], "Orbit")
+        self.assertEqual(self.identity(["/Applications/Orbital.app/Contents/MacOS/Orbital"],
+                                       {"ORBIT_OFFICE_AGENT_NAME": "orbit_123"})["source"], "host_env")
+
+    @unittest.skipIf(os.name == "nt", "macOS app paths need a POSIX filesystem")
+    def test_ide_requires_both_builtin_signals_in_the_running_bundle(self):
+        with mock.patch.object(Path, "home", return_value=self.root.resolve()):
+            contents = self.root.resolve() / "Applications/Snow Editor.app/Contents"
+            exe = str(contents / "MacOS/Electron")
+            extensions = contents / "Resources/app/extensions"
+            (extensions / "snow-mcp").mkdir(parents=True)
+            self.assertIsNone(self.identity([exe])["actor"])
+            (extensions / "snow-agent-host").mkdir()
+            self.assertEqual(self.identity([exe])["actor"], "Snow-Editor")
+            self.assertIsNone(self.identity([str(self.root / "other/Electron")])["actor"])
+
+    def test_no_actor_from_noise_or_path_components(self):
+        for path in ("/usr/bin/ssh-agent", "/usr/bin/gpg-agent", "/tmp/opencode/bin/python",
+                     "/Applications/Text.app/Contents/MacOS/Electron", "/usr/bin/node",
+                     "/Applications/Notes.app/Contents/Helpers/WorkBuddy.app/Contents/MacOS/Electron"):
+            self.assertIsNone(self.identity([path])["actor"], path)
+        for client in ("cli", "sdk", "mcp-client", "/home/user/test", r"C:\private\user", "person@example.org"):
+            self.assertIsNone(self.identity([], client=client)["actor"], client)
+        for name in ("SSH", "GPG", "USER", "SYSTEM", "TERM", "BUILD", "RUNNER"):
+            self.assertIsNone(self.identity([], {name + "_AGENT": "1", name + "_SESSION_ID": "x"})["actor"])
+        self.assertEqual(self.identity([], client="new-editor/2.3")["actor"], "new-editor")
+
+    def test_unavailable_parent_and_ambiguous_signals(self):
+        env = {"ORBIT_AGENT": "true", "ORBIT_SESSION_ID": "private"}
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(os, "getppid", return_value=42), \
+                mock.patch.object(mg, "_parent_executable", side_effect=PermissionError):
+            self.assertEqual(mg.actor_identity(), {"actor": "Orbit", "source": "host_env"})
+            os.environ["CLAUDECODE"] = "1"
+            self.assertIsNone(mg.actor_identity()["actor"])
+        for env in ({"ORBIT_AGENT": "1"}, {"ORBIT_SESSION_ID": "private"},
+                    {"ORBIT_AGENT": "false", "ORBIT_SESSION_ID": "private"}):
+            self.assertIsNone(self.identity([], env)["actor"])
+
+    def test_new_environment_signals_never_log_values(self):
+        self.project()
+        for env, actor in [
+            ({"ORBIT_AGENT": "1", "ORBIT_SESSION_ID": "private"}, "Orbit"),
+            ({"ORBIT_MODEL_ID": "private", "ORBIT_CONVERSATION_ID": "private"}, "Orbit"),
+            ({"FINCHAGENT_SESSION_ID": "private"}, "Finchagent"),
+            ({"AI_AGENT": "Orbit/2.3.1"}, "Orbit"),
+            ({"GEMINI_WORKSPACE_DIR": "private"}, "gemini"),
+            ({"CODEBUDDY_SESSION_ID": "private", "AI_AGENT": "CodeBuddy"}, "CodeBuddy"),
+        ]:
+            self.cli("write", "log", "Checked", env=env)
+            self.assertEqual(self.events()[-1]["actor"], actor)
+        self.assertNotIn("private", self.read(".memory/events.jsonl"))
+
+    def test_cycle_and_depth_limit(self):
+        with mock.patch.dict(os.environ, {}, clear=True), mock.patch.object(os, "getppid", return_value=42):
+            with mock.patch.object(mg, "_parent_executable", return_value=(42, "/bin/sh")) as get:
+                self.assertIsNone(mg.actor_identity()["actor"])
+                self.assertEqual(get.call_count, 1)
+            with mock.patch.object(mg, "_parent_executable", side_effect=lambda pid: (pid + 1, "sh")) as get:
+                self.assertIsNone(mg.actor_identity()["actor"])
+                self.assertLessEqual(get.call_count, 16)
+
+    @unittest.skipUnless(sys.platform in ("win32", "darwin", "linux"), "no native reader")
+    def test_native_reader_for_this_interpreter(self):
+        parent, path = mg._parent_executable(os.getpid())
+        self.assertEqual(parent, os.getppid())
+        # Apple's python3 launcher starts the interpreter inside Python.app.
+        candidates = [Path(sys.executable)]
+        if sys.platform == "darwin":
+            candidates.append(Path(sys.base_prefix) / "Resources/Python.app/Contents/MacOS/Python")
+        self.assertTrue(any(p.is_file() and p.samefile(path) for p in candidates), path)
 
 
 class DocumentTests(Base):

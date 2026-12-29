@@ -361,6 +361,7 @@ KNOWN_AGENT_NAMES.update({
     "codebuddy": "CodeBuddy", "dsh": "dsh", "pi": "pi",
 })
 _GENERIC_HOSTS = {
+    "executor-mcp", "mcp-test-client",  # An executor or connection check can run in different hosts.
     "", "unknown", "cli", "client", "mcp", "mcp-client", "mcpclient", "agent", "ai-agent", "sdk",
     "python", "python3", "node", "null", "none", "true", "false", "yes", "no", "on", "off",
     "system", "root", "user", "admin", "ssh-agent", "gpg-agent", "launchd", "ssh", "gpg", "xdg",
@@ -524,6 +525,8 @@ def actor_identity(value=None, *, client=None):
     elif os.environ.get(ACTOR_ENV):
         raw, source = os.environ[ACTOR_ENV], ACTOR_ENV
     elif connected := _host_name(client):
+        if connected.lower().startswith("grok-shell-"):  # Grok appends the configured MCP server name.
+            connected = "grok"
         raw, source = connected, "clientInfo"
     else:
         raw, source = _runtime_actor(os.environ)
@@ -1483,6 +1486,7 @@ ae4092b5b577fff0965aaa4e21e6c50078ec71d240d318ee74c50730c21233e0
 b00987b7c1a0824facda9abdeed1e7f8ebf2293ce8e6bcb8ab92e9703deae2f5
 b06968249b6932f2c0c100fc5617a645eb618865b97c034c6622903aaf914eb7
 b19d50153da2eea097b5930babc8cd868c6a09cfec30e5913cc90d89f1b1cd27
+b9be657204c90acfdede57b5609bc8640080b10a9e1fe2aa7201da29a6e39666
 c1383d78505b3ee6aceec9c8732fe4c3ad862bb9774c2ee08d95f56c5848606e
 c6e5ab87fdc4959cc01549fffc88a54307117c843efaf48e6e96b4c15cb5317a
 c78ffea5b2ea80e2990f16d5946755748eba1683430ca8b6262dc9df8d87b001

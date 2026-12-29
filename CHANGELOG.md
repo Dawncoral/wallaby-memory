@@ -531,3 +531,4 @@ Initial public release (7 commits):
 - `replay --case` lets the agent select rows from separate reports. If you have labeled requests but no recorded mistakes, `replay --baseline` checks how the current description handles them.
 - `verify --json` separates file checks from pending human reviews. A scoped manual P0 or P1 keeps a route receipt open. Use `--review` with an existing approval to close that receipt.
 - `replay` recognizes behavior suites and explains which routing evidence is missing. The governance examples include a local check for stale files in a ZIP or wheel.
+- The installer CLI's shim test keeps the rest of the environment while it empties `PATH`. Node on Windows needs `SystemRoot` to start; without it Node 26 aborts with exit 134 before the shim prints its message.

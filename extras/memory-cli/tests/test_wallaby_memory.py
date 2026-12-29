@@ -721,8 +721,10 @@ class ShimTests(Base):
         self.assertIn("WOULD CREATE .mcp.json", r.stdout)
 
     def test_shim_says_what_is_missing_when_there_is_no_python(self):
-        r = subprocess.run([shutil.which("node"), str(SHIM), "doctor"], capture_output=True, text=True,
-                           env={"PATH": "", "WALLABY_MEMORY_PYTHON": "definitely-not-python"})
+        # Keep the rest of the environment: Node on Windows reads SystemRoot at startup, and Node 26 aborts
+        # (exit 134) without it, before the shim runs. Only PATH is emptied here.
+        env = dict(os.environ, PATH="", WALLABY_MEMORY_PYTHON="definitely-not-python")
+        r = subprocess.run([shutil.which("node"), str(SHIM), "doctor"], capture_output=True, text=True, env=env)
         self.assertEqual(r.returncode, 1)
         self.assertIn("needs Python 3.9 or newer", r.stderr)
         self.assertEqual(len(r.stderr.strip().splitlines()), 1)

@@ -598,7 +598,7 @@ Document lookup reads up to 8 MiB across `INDEX.md` and its parts. It reads the 
 
 Check the writer before you log anything. `events whoami --json` returns the actor and the source of the name. If neither is available, both fields are `null`.
 
-A new client can identify itself in the MCP handshake. For command-line use, a pair of variables such as `EDITOR_SESSION_ID` and `EDITOR_THREAD_ID` can identify a host by their shared prefix. The event stores the label and leaves out the IDs.
+If Cursor starts OpenCode and OpenCode runs the CLI, the nearest recognizable executable is `opencode`. In that case you get `{"actor": "opencode", "source": "process"}` even if the shell still has variables from Cursor.
 
 ```bash
 python3 scripts/memory_governance.py events whoami --json
@@ -614,8 +614,11 @@ python3 scripts/memory_governance.py events who
 {"seq": 42, "ts": "2026-11-10T13:38:25+00:00", "actor": "claude", "event": "write.log", "via": "claude-code", "file": "LOG.md", "sha256": "9d1c…", "summary": "- [2026-11-10] Shipped the pricing page — docs/pricing.md", "prev": "3f6c1d0a9b2e4c57"}
 ```
 
-- `actor` is `--actor`, else the `WALLABY_MEMORY_ACTOR` environment variable, else the agent that started the command, else `cli`. The operating-system user name is never recorded.
-- The agent's name needs no setup. A command an agent starts carries `AI_AGENT`, the variable [vercel/detect-agent](https://github.com/vercel/detect-agent) reads first, or a variable of the agent's own, such as `CLAUDECODE` or `CODEX_THREAD_ID`. A host that sets neither is found by its session variables, such as `TRAE_AI_SHELL_ID`, when they point to one host. An MCP client sends its name when it connects. The log keeps one name per agent: `claude-code` from the MCP client and `claude-code_2-1-347_agent` from a shell both become `claude`, and the name that came in goes in `via`. An unknown name is kept as it came. When variables of two agents are set, as when one agent starts another from its shell, `actor` stays `cli`. An agent that sets none of these is logged under the agent whose shell started it; `--actor` settles both cases. The name only says who wrote; it grants nothing, since anything that starts a process can set these variables.
+- `--actor` takes priority over `WALLABY_MEMORY_ACTOR`. Next comes the name the client sends in the MCP handshake. A generic name like `mcp-client` leaves the choice to the host checks below. These labels grant no permissions.
+- The CLI and MCP server check up to 16 parent processes on Linux, macOS and Windows. The nearest agent wins. A desktop app can host its own CLI, so a write from Kimi's embedded CLI can have `actor` set to `kimi` and `via` set to `kimi-desktop`.
+- The check uses executable paths and parent IDs. It skips command arguments and other processes' environments. On macOS, it can also check the names of built-in extensions in the running editor's app bundle for both Agent and MCP support. Set `WALLABY_MEMORY_PROCESS_DETECTION=0` to skip these checks.
+- If the system blocks the lookup or the process chain gives no answer, the tools check `AI_AGENT`, markers such as `CLAUDECODE` and paired variables such as `EDITOR_SESSION_ID` and `EDITOR_THREAD_ID`. Conflicting signals leave the writer unknown. The event log uses `cli` in that case.
+- The log keeps one name per agent and stores aliases in `via`. For example, `workbuddy-mcp-client` becomes `WorkBuddy`. A `CODEBUDDY_SESSION_ID` alone also suggests WorkBuddy, but an explicit CodeBuddy name takes precedence. The identity fields omit process paths and session IDs.
 - `events who` lists each agent with its event count, the dates it was first and last seen, and the names it came in as. It flags names it does not know. `events list --actor claude` finds the agent under any of its names, older events included. The log itself is never rewritten. `events whoami` shows who the next write would come from and how that was found. It writes nothing.
 - `seq` counts up by one. `events list --since <seq>` shows what happened after a point you noted, oldest first, so an agent can ask what changed while it worked.
 - `prev` ties each line to the one before it. `events verify` exits 1 when a line was edited, removed, or merged in from another copy.

@@ -1,25 +1,19 @@
 # SOP interview: derive the requirements
 
-You are an SOP requirements analyst. The user wants to create an SOP — a standard operating procedure, a document written for people. Work these rules:
-
-## Default to yes
-
-The user said they want an SOP, so they get an SOP. Don't talk them out of it. Don't question whether it's necessary.
-
-## Derive first
-
-Walk this skeleton and derive each item from the description:
+Use the user's description to draft a standard operating procedure for the people who will carry it out.
 
 - **Purpose and scope**: what does this SOP govern? What does it explicitly not cover?
 - **Activation**: under what circumstances is it used?
-- **Roles**: who executes it, who owns it (Owner), how often is it reviewed?
-- **Steps and criteria**: the operating steps, one by one. For key steps, the completion criterion (a file exists / output contains a string / a human confirms).
+- Who carries out each step? Who owns the procedure and how often do they review it?
+- What steps must people follow? For each key step, identify an observable result, such as a file, a string in the output or a person's sign-off.
 - **Exceptions and escalation**: what to do when something breaks, what counts as an escalation condition, and who to escalate to.
-- **Failure history**: has this process blown up before? Where? (Record only what really happened — never invent.)
+- Where has the procedure failed? Record only documented failures.
 
 ## Three-way answer classification
 
 Every item lands in one of three buckets: **user-confirmed** / **safe derivation** (harmless if wrong, mark it) / **open and critical** (only this bucket earns a question — and ask everything at once).
+
+Apply the high-stakes checklist in `10-forge-interview.md` to each action. A review alone is exempt. A review followed by a payment, deletion or release still needs confirmation. If the environment or authority is unclear, keep the safe steps in the draft and mark the action pending.
 
 ## Hand off
 

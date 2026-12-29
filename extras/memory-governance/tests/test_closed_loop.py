@@ -560,6 +560,14 @@ class ReaderTests(Base):
         self.assertIn("[3] Every .md file is registered in INDEX.md.", out)
         self.assertIn("[5] Every INDEX.md registration resolves to a real file.", out)
 
+    def test_health_check_allows_opencode_json_from_the_installer(self):
+        """`init --hosts opencode` writes opencode.json at the project root; the weekly check must not call it stray."""
+        self.write("README.md", "# x\n")
+        self.write("opencode.json", '{"mcp": {"servers": {}}}\n')
+        out = self.run_script(HEALTH).stdout
+        self.assertIn("[1] Root is clean.", out)
+        self.assertNotIn("opencode.json", out)
+
 
 class ClosedLoopTest(Base):
     """The design's loop on one synthetic project, frame by frame."""

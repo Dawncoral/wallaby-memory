@@ -95,6 +95,7 @@ PROJECT_SCRIPTS = {
 # SHA-256 (64 hex digits, CRLF read as LF) of every earlier version of those four files.
 # test_an_earlier_release_of_the_scripts_is_recognized fails until the files of this version are listed here too.
 KNOWN_SCRIPT_HASHES = frozenset("""
+00891bb8baddb006625cc6e553fe48cbaecdff3538ac3270e7a5bbcbe60c9ead
 00ab26343dbd0e01ef19d0aff2bec70357f4057e043cc12804e7aa565846d138
 02686d0af572a2027a967aef9c976a055927107e675572f2239d20bd0c79d413
 053ae9d1d7ec99891fbb97d88cccc644beb1be56167433c6410b7b9fb2ac90ec
@@ -115,6 +116,7 @@ KNOWN_SCRIPT_HASHES = frozenset("""
 49161fdba4983cf0577d365b7328efd15301030d39be5e1f0d8aa21a934818ce
 493c5fece0628aa9b4bbf4fae0a6b2bd5147d20bfa7d55101a20ff8ebe36f557
 5042772897020ada67d77537236839fd2b5dcfa8d5fd50ff7445804112cc9d0b
+50a00cfd6e6548999a57c0d94d2b541fe5585c1636f927712734e431819eeca7
 52496fc7826601eb66435bf6685c2f4cdbb872d49feddbdea0f54f600f3169a4
 52a3b81dffcb055c47e3b960c22b9dba7ab4f582b194873b292664e25863fc69
 53107b4cb8ccf4a9a8fbb52b436c70543211a6b5050857bbb8d23e6d45d47ba0

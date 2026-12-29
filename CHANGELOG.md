@@ -526,9 +526,9 @@ Initial public release (7 commits):
 ## Unreleased
 
 - The Command Code mod in `extras/command-code/` uses the existing project files for `/recall`, `/handoff` and `/memory-check`. The repository now declares its mod entry point in a private root manifest. The npm CLI still lives in `extras/memory-cli/npm/`.
+- `extras/memory-cli/README.md` notes that `opencode mcp list` in OpenCode 2.6.6 on Windows showed the server connected. The other clients have not been checked on Windows yet.
 - Command Code now shares release notices with Memory MCP. The default GitHub install checks for stable releases when an interactive session starts or resumes. Run `cmd mods update` to update all configured mods.
 - The governance CLI now includes `replay`. Your agent can test a past routing mistake with and without one example from a skill description, then check which other requests changed. The CLI scores the replies without editing the project.
 - `replay --case` lets the agent select rows from separate reports. If you have labeled requests but no recorded mistakes, `replay --baseline` checks how the current description handles them.
 - `verify --json` separates file checks from pending human reviews. A scoped manual P0 or P1 keeps a route receipt open. Use `--review` with an existing approval to close that receipt.
 - `replay` recognizes behavior suites and explains which routing evidence is missing. The governance examples include a local check for stale files in a ZIP or wheel.
-- `extras/memory-cli/README.md` notes that `opencode mcp list` in OpenCode 2.6.6 on Windows showed the server connected. The other clients have not been checked on Windows yet.

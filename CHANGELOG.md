@@ -531,3 +531,4 @@ Initial public release (7 commits):
 - `replay --case` lets the agent select rows from separate reports. If you have labeled requests but no recorded mistakes, `replay --baseline` checks how the current description handles them.
 - `verify --json` separates file checks from pending human reviews. A scoped manual P0 or P1 keeps a route receipt open. Use `--review` with an existing approval to close that receipt.
 - `replay` recognizes behavior suites and explains which routing evidence is missing. The governance examples include a local check for stale files in a ZIP or wheel.
+- `wallaby-memory init` writes a `wallaby-memory` entry for WorkBuddy too: the desktop app reads project servers from `.workbuddy/mcp.json` (`mcpServers`), as its MCP guide says. The entry comes from the guide; we have not run WorkBuddy itself. Its WorkBuddy Code CLI reads the project's `.mcp.json`, the file Claude Code already gets.

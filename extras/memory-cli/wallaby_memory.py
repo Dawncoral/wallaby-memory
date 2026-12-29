@@ -200,6 +200,7 @@ HOSTS = {
     "droid": (Path(".factory") / "mcp.json", "json", (".factory",)),
     "devin": (Path(".devin") / "mcp_config.json", "json", (".devin", ".windsurf")),
     "amp": (Path(".amp") / "settings.json", "amp", (".amp",)),
+    "workbuddy": (Path(".workbuddy") / "mcp.json", "json", (".workbuddy",)),
 }
 
 # The one thing each client still asks of the user after the file is written.
@@ -229,6 +230,7 @@ NEXT_STEP = {
              "first time it asks.",
     "amp": "Amp: run `amp mcp approve wallaby-memory` in this project, or approve the server when Amp first asks. "
            "Amp does not start servers from .amp/settings.json before that.",
+    "workbuddy": "WorkBuddy: open this project. WorkBuddy reads .workbuddy/mcp.json as this project's config.",
 }
 
 

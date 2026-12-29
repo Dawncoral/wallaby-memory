@@ -28,6 +28,7 @@ backups back.
 | Factory Droid | `.factory/mcp.json` | `mcpServers` |
 | Devin Desktop, formerly Windsurf, and Devin CLI | `.devin/mcp_config.json` | `mcpServers` |
 | Amp | `.amp/settings.json` | `amp.mcpServers` |
+| WorkBuddy | `.workbuddy/mcp.json` | `mcpServers` |
 | Antigravity | `.agents/mcp_config.json`, only with `--hosts antigravity` | `mcpServers`, under a name of its own per project, plus the rule `.agents/rules/wallaby-memory.md` |
 
 [`extras/memory-cli/`](../extras/memory-cli/) lists what each client still asks
@@ -76,6 +77,7 @@ the whole file would drop the other servers.
 | Cursor | `.cursor/mcp.json` (project) or the user MCP file |
 | Gemini CLI | `.gemini/settings.json` (project) or `~/.gemini/settings.json` (user) |
 | Antigravity | `.agents/mcp_config.json` (project) or `~/.gemini/config/mcp_config.json` (global). Give each project's entry its own name: the desktop app runs one server per name for all open projects. |
+| WorkBuddy | `.workbuddy/mcp.json` (project) or `~/.workbuddy/mcp.json` (user). Its WorkBuddy Code CLI reads `.mcp.json` (project), the Claude Code row. |
 | Codex and other CLI agents | The client's own MCP configuration |
 
 These locations change between client releases. The command that matters is

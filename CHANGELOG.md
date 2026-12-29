@@ -533,3 +533,4 @@ Initial public release (7 commits):
 - `verify --json` separates file checks from pending human reviews. A scoped manual P0 or P1 keeps a route receipt open. Use `--review` with an existing approval to close that receipt.
 - `replay` recognizes behavior suites and explains which routing evidence is missing. The governance examples include a local check for stale files in a ZIP or wheel.
 - When a client reports `executor-mcp` or `mcp-test-client`, Memory MCP now checks which app started the server and falls back to environment variables. Unidentified writers stay under `cli`. Grok writes use `grok` across MCP servers.
+- Skill Forge MCP 1.2.1 checks for actions that follow a review and points to the first line that may lack a safeguard. Its optimizer can compare results from two runs and report which cases regressed. See the [Skill Forge example](extras/skill-forge/mcp/README.md#compare-two-runs).

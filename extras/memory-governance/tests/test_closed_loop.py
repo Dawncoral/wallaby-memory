@@ -560,6 +560,21 @@ class ReaderTests(Base):
         self.assertIn("[3] Every .md file is registered in INDEX.md.", out)
         self.assertIn("[5] Every INDEX.md registration resolves to a real file.", out)
 
+    def test_health_check_accepts_client_configs_the_cli_detects_at_the_project_root(self):
+        """The wallaby-memory CLI counts kilo.json, kilo.jsonc and opencode.jsonc as client markers; none is clutter."""
+        self.write("README.md", "# x\n")
+        self.write("MEMORY.md", "# Memory\n\n## Active\n\n- [2026-12-01] x\n")
+        self.write("NOW.md", "# NOW\n\n## In flight\n")
+        for name in ("kilo.json", "kilo.jsonc", "opencode.jsonc"):
+            self.write(name, "{}\n")
+        self.write("scratch.txt", "x\n")
+        out = self.run_script(HEALTH).stdout
+        scan1 = out[out.index("[1]"):out.index("[2]")]
+        self.assertIn("Stray files in project root (1):", scan1)
+        self.assertIn("scratch.txt", scan1)
+        self.assertNotIn("kilo.json", scan1)
+        self.assertNotIn("opencode.jsonc", scan1)
+
 
 class ClosedLoopTest(Base):
     """The design's loop on one synthetic project, frame by frame."""

@@ -531,3 +531,4 @@ Initial public release (7 commits):
 - `replay --case` lets the agent select rows from separate reports. If you have labeled requests but no recorded mistakes, `replay --baseline` checks how the current description handles them.
 - `verify --json` separates file checks from pending human reviews. A scoped manual P0 or P1 keeps a route receipt open. Use `--review` with an existing approval to close that receipt.
 - `replay` recognizes behavior suites and explains which routing evidence is missing. The governance examples include a local check for stale files in a ZIP or wheel.
+- `health_check.py` accepts `kilo.json`, `kilo.jsonc` and `opencode.jsonc` in the project root: the `wallaby-memory` CLI counts them as markers for Kilo Code and OpenCode, so they are not reported as stray files.
